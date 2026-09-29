@@ -29,7 +29,7 @@ final class ResultMapper
      * @param mixed $defaultValue
      * @return EvaluationDetails
      */
-    public function map($rawResult, $expectedType, $defaultValue)
+    public function map($rawResult, $expectedType, $defaultValue, $spanEnrichmentEnabled = false)
     {
         if (!EvaluationType::isValid($expectedType)) {
             throw new \InvalidArgumentException('Unknown feature flag value type: ' . (string) $expectedType);
@@ -93,7 +93,7 @@ final class ResultMapper
             $this->read($rawResult, array('variant'), null),
             null,
             null,
-            $this->flagMetadata($rawResult),
+            $this->flagMetadata($rawResult, $spanEnrichmentEnabled),
             $this->exposureData($rawResult),
             $this->providerState($rawResult)
         );
@@ -290,7 +290,7 @@ final class ResultMapper
         return $exposureData;
     }
 
-    private function flagMetadata($rawResult)
+    private function flagMetadata($rawResult, $spanEnrichmentEnabled)
     {
         $metadata = $this->readArray($rawResult, array('flag_metadata', 'flagMetadata', 'metadata'));
         foreach (SplitFeatures::toMetadata($this->read($rawResult, array('features'), null)) as $key => $value) {
@@ -303,6 +303,11 @@ final class ResultMapper
             if ($serialId !== null) {
                 $metadata[SplitFeatures::SERIAL_ID_KEY] = (int) $serialId;
             }
+        }
+
+        $serialId = $this->read($rawResult, array('serial_id', 'serialId'), null);
+        if ($spanEnrichmentEnabled && $serialId !== null) {
+            $metadata[SplitFeatures::SERIAL_ID_KEY] = (int) $serialId;
         }
 
         return $metadata;
