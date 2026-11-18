@@ -721,9 +721,9 @@ static zend_class_entry *register_class_DDTrace_FfeResult(void)
 
 	zval property_dependencyEvaluations_default_value;
 	ZVAL_EMPTY_ARRAY(&property_dependencyEvaluations_default_value);
-	zend_string *property_dependencyEvaluations_name = zend_string_init("dependencyEvaluations", sizeof("dependencyEvaluations") - 1, 1);
+	zend_string *property_dependencyEvaluations_name = zend_string_init("dependencyEvaluations", sizeof("dependencyEvaluations") - 1, true);
 	zend_declare_typed_property(class_entry, property_dependencyEvaluations_name, &property_dependencyEvaluations_default_value, ZEND_ACC_PUBLIC, NULL, (zend_type) ZEND_TYPE_INIT_MASK(MAY_BE_ARRAY));
-	zend_string_release(property_dependencyEvaluations_name);
+	zend_string_release_ex(property_dependencyEvaluations_name, true);
 
 	zval property_providerState_default_value;
 	ZVAL_EMPTY_ARRAY(&property_providerState_default_value);
@@ -733,9 +733,9 @@ static zend_class_entry *register_class_DDTrace_FfeResult(void)
 
 	zval property_exposureCandidates_default_value;
 	ZVAL_EMPTY_ARRAY(&property_exposureCandidates_default_value);
-	zend_string *property_exposureCandidates_name = zend_string_init("exposureCandidates", sizeof("exposureCandidates") - 1, 1);
+	zend_string *property_exposureCandidates_name = zend_string_init("exposureCandidates", sizeof("exposureCandidates") - 1, true);
 	zend_declare_typed_property(class_entry, property_exposureCandidates_name, &property_exposureCandidates_default_value, ZEND_ACC_PUBLIC, NULL, (zend_type) ZEND_TYPE_INIT_MASK(MAY_BE_ARRAY));
-	zend_string_release(property_exposureCandidates_name);
+	zend_string_release_ex(property_exposureCandidates_name, true);
 
 	zval property_errorMessage_default_value;
 	ZVAL_NULL(&property_errorMessage_default_value);
