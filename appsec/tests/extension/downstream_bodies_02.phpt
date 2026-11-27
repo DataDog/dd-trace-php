@@ -1,13 +1,12 @@
 --TEST--
-should_send_downstream_bodies never samples with a sample rate of 0
+should_send_downstream_bodies never samples with a sample rate of 0, and its calls still count
 --INI--
 datadog.appsec.enabled=1
 --ENV--
 DD_API_SECURITY_DOWNSTREAM_BODY_ANALYSIS_SAMPLE_RATE=0
 --FILE--
 <?php
-use function datadog\appsec\testing\{rinit,rshutdown,root_span_get_attributes};
-use function datadog\appsec\should_send_downstream_bodies;
+use function datadog\appsec\testing\{rinit,rshutdown,root_span_get_attributes,should_send_downstream_bodies};
 
 include __DIR__ . '/inc/mock_helper.php';
 
@@ -28,4 +27,4 @@ bool(true)
 bool(false)
 bool(false)
 bool(true)
-NULL
+float(2)
