@@ -54,7 +54,8 @@ class WafSubcontextTests {
         assert_triggering_rule trace, 'CUSTOM-002'
         assert_triggering_snippet trace, 'blocked_response_body'
 
-        // RFC-1062: Verify the downstream request metric is set
+        // RFC-1062: Verify the downstream request metric counts the one
+        // transfer that was evaluated
         Span span = trace.first()
         assert span.metrics.containsKey('_dd.appsec.downstream_request')
         assert span.metrics['_dd.appsec.downstream_request'] == 1.0
@@ -612,10 +613,11 @@ class WafSubcontextTests {
 
         assert_no_blocking trace
 
-        // RFC-1062: Verify the downstream request metric is set
+        // RFC-1062: Verify the downstream request metric counts the two
+        // transfers that were evaluated, though only one body was analysed
         Span span = trace.first()
         assert span.metrics.containsKey('_dd.appsec.downstream_request')
-        assert span.metrics['_dd.appsec.downstream_request'] == 1.0
+        assert span.metrics['_dd.appsec.downstream_request'] == 2.0
     }
 
     @Canonical

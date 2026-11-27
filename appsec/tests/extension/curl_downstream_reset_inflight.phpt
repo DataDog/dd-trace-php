@@ -15,6 +15,8 @@ The result libcurl gives for the handle reset in flight depends on its version
 does whether the rest of the body is then written to the output: the same
 scenario runs first with collection off as a baseline,
 and the output and results of the analysed run must match it.
+The baseline itself, a transfer that is not analysed, leaves the handle's
+slots alone.
 --SKIPIF--
 <?php
 include __DIR__ . '/inc/curl_skipif.php';
@@ -144,6 +146,15 @@ foreach (['between execs', 'from a callback of another transfer'] as $mode) {
     echo "as without the layer: ", var_export($out === $plain, true), "\n";
     echo "installed: ", curl_downstream_installed_count(), "\n";
 }
+
+// the baseline again: nothing of ours sits in the slots of a transfer that is
+// not analysed
+curl_downstream_collect_all(false);
+foreach (['between execs', 'from a callback of another transfer'] as $mode) {
+    list(, , $during) = scenario($base, $other, $mode, false);
+    echo "== baseline $mode\n";
+    echo "ours in a's slots during its transfer: ", var_export(strpos($during, 'ours') !== false, true), "\n";
+}
 ?>
 --EXPECT--
 == reset between execs
@@ -165,3 +176,7 @@ done: a result=N
 a content: NULL
 as without the layer: true
 installed: 0
+== baseline between execs
+ours in a's slots during its transfer: false
+== baseline from a callback of another transfer
+ours in a's slots during its transfer: false
