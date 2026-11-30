@@ -60,14 +60,18 @@ stages:
 
       mkdir -p tmp/artifacts/traces
 
+      # The API calls below fail the job on errors, so give transient ones a few retries
+      GITLAB_CURL_OPTS=(--retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 10 --max-time 60)
+
       # collect failed jobs from a child pipeline (up to 3 pages); scope=failed, as
       # some children have 1000+ jobs and a cap on all jobs misses later failures
       collect_failures() {
         local child_id="$1" trigger_name="$2"
         local failed_jobs="[]"
         for page in 1 2 3; do
-          page_data=$(curl -sf -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
-            "${GITLAB_API}/projects/${CI_PROJECT_ID}/pipelines/${child_id}/jobs?scope=failed&per_page=100&page=${page}") \
+          page_data=$(curl -sf "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+            "${GITLAB_API}/projects/${CI_PROJECT_ID}/pipelines/${child_id}/jobs?scope=failed&per_page=100&page=${page}" \
+            | jq -ec 'if type == "array" then . else error("not a list") end') \
             || { echo "ERROR: could not list failed jobs of pipeline ${child_id}" >&2; return 1; }
           page_failed=$(echo "${page_data}" | jq '[.[] | select(.status == "failed")]')
           failed_jobs=$(jq -n --slurpfile a <(printf '%s' "${failed_jobs}") --slurpfile b <(printf '%s' "${page_failed}") '$a[0] + $b[0]')
@@ -80,9 +84,10 @@ stages:
       wait_for_job() {
         local job_id="$1" label="$2"
         while true; do
-          status=$(curl -sf -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+          status=$(curl -sf "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
             "${GITLAB_API}/projects/${CI_PROJECT_ID}/jobs/${job_id}" \
-            | jq -r '.status')
+            | jq -er '.status') \
+            || { echo "ERROR: could not get job ${job_id}" >&2; exit 1; }
           case "${status}" in
             running|pending|created|waiting_for_resource|preparing)
               sleep 20 ;;
@@ -95,9 +100,10 @@ stages:
 
       echo "Collecting CI results from parent pipeline ${PARENT_PIPELINE_ID}..."
 
-      curl -sf -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+      curl -sf "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
         "${GITLAB_API}/projects/${CI_PROJECT_ID}/pipelines/${PARENT_PIPELINE_ID}/bridges?per_page=100" \
         -o tmp/artifacts/bridges.json \
+        && jq -e 'type == "array"' tmp/artifacts/bridges.json > /dev/null \
         || { echo "ERROR: could not list bridges of pipeline ${PARENT_PIPELINE_ID}" >&2; exit 1; }
 
       echo "[]" > tmp/artifacts/all_failures.json
@@ -130,12 +136,13 @@ stages:
       if [ "${TOTAL_FAILURES}" -gt 0 ] && [ "${TOTAL_FAILURES}" -lt 10 ]; then
         echo "Retrying ${TOTAL_FAILURES} failed job(s) to filter flakiness..."
         echo "" > tmp/artifacts/retried_jobs.tsv
+        : > tmp/artifacts/unretried_jobs.jsonl
 
         while IFS= read -r job_json; do
           orig_id=$(echo "${job_json}" | jq -r '.id')
           trigger=$(echo "${job_json}" | jq -r '.trigger')
           name=$(echo "${job_json}"   | jq -r '.name')
-          new_job=$(curl -sf -X POST -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+          new_job=$(curl -sf -X POST "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
             "${GITLAB_API}/projects/${CI_PROJECT_ID}/jobs/${orig_id}/retry" || echo "{}")
           new_id=$(echo "${new_job}" | jq -r '.id // empty')
           if [ -n "${new_id}" ]; then
@@ -143,7 +150,8 @@ stages:
               >> tmp/artifacts/retried_jobs.tsv
             echo "  Retried: ${name} → job ${new_id}"
           else
-            echo "  Could not retry: ${name} (skipping)"
+            echo "  Could not retry: ${name} (counted as failed)"
+            echo "${job_json}" >> tmp/artifacts/unretried_jobs.jsonl
           fi
         done < <(jq -c '.[]' tmp/artifacts/all_failures.json)
 
@@ -153,12 +161,13 @@ stages:
           wait_for_job "${retried_id}" "${name}"
         done < tmp/artifacts/retried_jobs.tsv
 
-        # Rebuild failure list from jobs that still failed after retry
-        echo "[]" > tmp/artifacts/all_failures.json
+        # Rebuild failure list: jobs that could not be retried, and retried jobs that failed again
+        jq -s '.' tmp/artifacts/unretried_jobs.jsonl > tmp/artifacts/all_failures.json
         while IFS=$'\t' read -r retried_id trigger name; do
           [ -z "${retried_id}" ] && continue
-          job_data=$(curl -sf -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
-            "${GITLAB_API}/projects/${CI_PROJECT_ID}/jobs/${retried_id}" || echo "{}")
+          job_data=$(curl -sf "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+            "${GITLAB_API}/projects/${CI_PROJECT_ID}/jobs/${retried_id}" | jq -ec 'select(.status)') \
+            || { echo "ERROR: could not get job ${retried_id}" >&2; exit 1; }
           status=$(echo "${job_data}" | jq -r '.status')
           if [ "${status}" = "failed" ]; then
             entry=$(echo "${job_data}" | jq --arg t "${trigger}" '. + {trigger: $t}')
