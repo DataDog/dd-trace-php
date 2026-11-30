@@ -1,6 +1,8 @@
 #include "normalized_route_cache.h"
 #include "ddtrace.h"
 #ifndef _WIN32
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 #endif
 
@@ -10,17 +12,48 @@ ZEND_EXTERN_MODULE_GLOBALS(datadog);
  * mapping once in the master; every child inherits it along with this pointer. */
 static struct ddog_sgc_Cache *ddtrace_normalized_route_cache = NULL;
 
-/* FNV-1a 64. Stable across architectures and across pool workers (unlike
- * zend_string_hash_val, which is zend_ulong-wide and so differs between 32
- * and 64 bit builds). Weakness does not matter here: shm_generational_cache
- * uses the hash to pick a bucket and compares keys on hit. */
+/* Per-pool partition folded into every stored key (and so into every SGC
+ * bucket pick), computed in MINIT. The PHP-visible get/set functions accept
+ * arbitrary bytes, so without this a script in pool A could poison the
+ * entries pool B looks up later -- integration prefixes like "laravel\0..."
+ * are predictable, and the previous HashTable isolated them by the process
+ * fork boundary. Pools that trust each other (same uid, gid and root
+ * mount) share the partition and keep the cross-worker warm cache. */
+static uint64_t ddtrace_normalized_route_cache_partition = 0;
+
+/* FNV-1a 64 of the PHP key, then XOR with the pool partition. FNV-1a is
+ * stable across architectures and across pool workers (unlike
+ * zend_string_hash_val, which is zend_ulong-wide and differs between 32-
+ * and 64-bit builds); the partition XOR gives each trust group its own
+ * bucket layout without an extra hash pass. Weakness does not matter here:
+ * shm_generational_cache uses the result to pick a bucket and compares
+ * these 8 bytes on hit. */
 static inline uint64_t ddtrace_normalized_route_cache_hash(const uint8_t *data, size_t len) {
     uint64_t h = 0xcbf29ce484222325ULL;
     for (size_t i = 0; i < len; i++) {
         h ^= data[i];
         h *= 0x100000001b3ULL;
     }
-    return h;
+    return h ^ ddtrace_normalized_route_cache_partition;
+}
+
+/* Combine uid, gid and the root mount's device into one 64-bit identity.
+ * Different Unix users or different chroots separate the partition; pool
+ * workers that share all three see the same partition and can share entries.
+ * On Windows the mapping is private to the process anyway (no fork), so the
+ * partition stays zero. */
+static uint64_t ddtrace_normalized_route_cache_compute_partition(void) {
+#ifdef _WIN32
+    return 0;
+#else
+    uint64_t id = (uint64_t)getuid();
+    id ^= ((uint64_t)getgid()) << 20;
+    struct stat root_stat;
+    if (stat("/", &root_stat) == 0) {
+        id ^= ((uint64_t)root_stat.st_dev) << 40;
+    }
+    return id;
+#endif
 }
 
 static struct ddog_sgc_Participant *ddtrace_normalized_route_cache_participant(void) {
@@ -63,11 +96,16 @@ bool ddtrace_normalized_route_cache_minit(void) {
     if (ddtrace_normalized_route_cache) {
         return true;
     }
+    ddtrace_normalized_route_cache_partition = ddtrace_normalized_route_cache_compute_partition();
     struct ddog_sgc_Config config = {
         /* One slot per thread or per pool worker that will touch the cache
-         * from the master's descendants. 128 covers a typical FPM pool and
-         * every ZTS thread the master is expected to spawn. */
-        .participant_capacity = 128,
+         * from the master's descendants, sized for large FPM deployments
+         * (several pools, each with hundreds of workers). SGC reaps dead
+         * slots on a full registry, so idle live workers are the ceiling;
+         * anything that overshoots stops registering and falls back to
+         * "no cache" (every lookup misses, every insert is a no-op) --
+         * never incorrect, just slower. */
+        .participant_capacity = 1024,
         /* Power of two and a multiple of 8. 1024 buckets with a 70% rotation
          * target gives ~716 entries per arena at the default max_occupancy;
          * we lower max_occupancy below to keep the reachable budget close to
