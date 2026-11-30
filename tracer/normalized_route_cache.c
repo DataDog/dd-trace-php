@@ -73,7 +73,7 @@ bool ddtrace_normalized_route_cache_minit(void) {
          * we lower max_occupancy below to keep the reachable budget close to
          * the previous per-process cache's 500. */
         .bucket_count = 1024,
-        .max_key_size = DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_KEY_SIZE,
+        .max_key_size = DDTRACE_NORMALIZED_ROUTE_CACHE_KEY_SIZE,
         .max_value_size = DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE,
         .record_area_size = 0,
         .max_occupancy = DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_OCCUPANCY,
@@ -122,6 +122,10 @@ PHP_FUNCTION(DDTrace_normalized_route_cache_get) {
         RETURN_FALSE;
     }
 
+    /* The PHP key is hashed to 8 bytes and those 8 bytes are both the SGC
+     * `hash` (bucket pick) and the SGC `key` (compared on hit). Pool workers
+     * are forks of the same binary on the same CPU, so we can pass the native
+     * byte order; no explicit byte-swap. */
     uint64_t hash = ddtrace_normalized_route_cache_hash((const uint8_t *)ZSTR_VAL(key), ZSTR_LEN(key));
 
     /* Stack buffer sized to the configured max value; a hit never exceeds it
@@ -132,8 +136,8 @@ PHP_FUNCTION(DDTrace_normalized_route_cache_get) {
     enum ddog_sgc_Status status = ddog_sgc_lookup(
         participant,
         hash,
-        (const uint8_t *)ZSTR_VAL(key),
-        ZSTR_LEN(key),
+        (const uint8_t *)&hash,
+        sizeof(hash),
         out_words,
         sizeof(out_words),
         &value_len
@@ -157,15 +161,16 @@ PHP_FUNCTION(DDTrace_normalized_route_cache_set) {
         return;
     }
 
+    /* Same 8-byte hash in place of the key as the lookup path. */
     uint64_t hash = ddtrace_normalized_route_cache_hash((const uint8_t *)ZSTR_VAL(key), ZSTR_LEN(key));
 
-    /* Oversized keys/values are dropped; the cache is best-effort and a set
-     * never raises an exception. */
+    /* Oversized values are dropped; the cache is best-effort and a set never
+     * raises an exception. Keys are always 8 bytes. */
     (void)ddog_sgc_insert(
         participant,
         hash,
-        (const uint8_t *)ZSTR_VAL(key),
-        ZSTR_LEN(key),
+        (const uint8_t *)&hash,
+        sizeof(hash),
         (const uint8_t *)ZSTR_VAL(value),
         ZSTR_LEN(value)
     );

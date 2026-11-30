@@ -27,11 +27,15 @@
  * 2 * DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_OCCUPANCY entries at any time. */
 #define DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_OCCUPANCY 500
 
-/* Longest key accepted by normalized_route_cache_set/get. Keys above this
- * return KEY_TOO_LARGE, which normalized_route_cache_get maps to false and
- * normalized_route_cache_set swallows (the cache is best-effort; a set does
- * not raise). */
-#define DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_KEY_SIZE 2048
+/* Stored key size. Fixed, not a maximum: the PHP-visible key may be any
+ * length but is hashed to 8 bytes with FNV-1a 64 before being passed to
+ * shm_generational_cache, so every record reserves exactly 8 bytes for the
+ * key. With ~500 reachable entries at a time the birthday bound for a 64-bit
+ * hash collision is around 10^-14, small enough that two integration keys
+ * colliding (which would serve one route's cached normalization for the
+ * other) is treated as impossible for cache-correctness purposes. Must match
+ * sizeof(uint64_t) in normalized_route_cache.c. */
+#define DDTRACE_NORMALIZED_ROUTE_CACHE_KEY_SIZE 8
 
 /* Longest value accepted by normalized_route_cache_set. Values above this are
  * silently not stored. Normalized routes well over 4 KiB are extreme. */
