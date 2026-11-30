@@ -8,8 +8,8 @@ not there). Sibling entries stored around the dropped one are unaffected.
 
 Keys are hashed to 8 bytes (DDTRACE_NORMALIZED_ROUTE_CACHE_KEY_SIZE) before
 reaching SGC, so a PHP-side key of any length is accepted; what SGC stores
-is the hash, not the original key bytes. A key far above the old 2 KiB limit
-must still round-trip.
+is the hash, not the original key bytes. The test exercises that by writing
+and reading a 16 KiB key.
 
 The value maximum matches DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE in
 tracer/normalized_route_cache.h.
@@ -18,7 +18,7 @@ tracer/normalized_route_cache.h.
 
 const MAX_VALUE = 4096;
 
-$long_php_key    = str_repeat('k', 16 * 1024); // far above the old 2 KiB key limit
+$long_php_key    = str_repeat('k', 16 * 1024);
 $oversized_value = str_repeat('v', MAX_VALUE + 1);
 
 // Insert and read a sentinel on either side of the oversized attempt, to
