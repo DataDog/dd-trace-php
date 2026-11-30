@@ -5,10 +5,6 @@ The in-process sender writes deprecated #[DDTrace\Trace] tags as v0.4 meta strin
 if (strncasecmp(PHP_OS, "WIN", 3) == 0) die('skip: the in-process sender is not available on Windows');
 if (PHP_VERSION_ID < 80000) die('skip: attributes require PHP 8');
 include __DIR__ . '/../includes/skipif_no_dev_env.inc';
-// Clear before seeding, not in FILE: /clear-dumped-data also deletes the /info seed.
-@file_get_contents("http://request-replayer/clear-dumped-data", false, stream_context_create(['http' => [
-    'header' => "X-Datadog-Test-Session-Token: inprocess_sender_traced_attribute_tags",
-]]));
 // Pre-seed a NON-v1 /info (no /v1.0/traces) for this session token so the in-process
 // agent-info reader negotiates the v0.4 downgrade. Done in SKIPIF (separate process)
 // so the reader never observes the default v1-advertising /info.
@@ -36,6 +32,7 @@ datadog.trace.agent_test_session_token=inprocess_sender_traced_attribute_tags
 <?php
 include __DIR__ . '/../includes/request_replayer.inc';
 $rr = new RequestReplayer();
+$rr->clearDumpedData();
 
 dd_trace_internal_fn('await_agent_info');
 

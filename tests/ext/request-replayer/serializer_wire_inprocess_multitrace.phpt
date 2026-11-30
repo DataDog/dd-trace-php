@@ -4,10 +4,6 @@ In-process sender frames every trace of a multi-trace flush (per-trace coms grou
 <?php
 if (strncasecmp(PHP_OS, "WIN", 3) == 0) die('skip: the in-process sender is not available on Windows');
 include __DIR__ . '/../includes/skipif_no_dev_env.inc';
-// Clear before seeding, not in FILE: /clear-dumped-data also deletes the /info seed.
-@file_get_contents("http://request-replayer/clear-dumped-data", false, stream_context_create(['http' => [
-    'header' => "X-Datadog-Test-Session-Token: inproc_multitrace",
-]]));
 // Pre-seed a NON-v1 /info for this session token and warm the connection in a
 // separate process, mirroring the sibling v0.4 wire test. Also doubles as the
 // request-replayer reachability probe.
@@ -35,6 +31,7 @@ datadog.trace.agent_test_session_token=inproc_multitrace
 <?php
 include __DIR__ . '/../includes/request_replayer.inc';
 $rr = new RequestReplayer();
+$rr->clearDumpedData();
 
 dd_trace_internal_fn('await_agent_info');
 
