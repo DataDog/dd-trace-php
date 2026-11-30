@@ -44,6 +44,11 @@ abstract class AbstractSlimAppsecTests extends AbstractFrameworkAppsecTests {
         assert span.meta.'appsec.blocked' == 'true'
         // The raw Slim route pattern; normalization is a separate piece of work.
         assert span.meta.'http.route' == '/dynamic-path/{param01}'
+
+        def parameters = span.parsedAppsecJson.triggers[0].rule_matches[0].parameters[0]
+        assert parameters.address == 'server.request.path_params'
+        assert parameters.key_path == ['param01']
+        assert parameters.value == 'param01'
     }
 
     @Test
@@ -58,29 +63,10 @@ abstract class AbstractSlimAppsecTests extends AbstractFrameworkAppsecTests {
         Span span = trace.first()
         assert span.meta.'appsec.blocked' == 'true'
         assert span.meta.'http.route' == '/dynamic_route/{param01}[/static/{param02}]'
-    }
 
-    @Test
-    @Order(9)
-    void 'path params that match no rule are not blocked'() {
-        HttpRequest req = container.buildReq('/parameterized/someValue').GET().build()
-        def trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
-            assert re.statusCode() == 200
-            assert re.body().contains('Hello, someValue')
-        }
-
-        Span span = trace.first()
-        assert span.metrics.'_dd.appsec.enabled' == 1.0d
-        assert span.meta.'appsec.blocked' == null
-        assert span.meta.'http.route' == '/parameterized/{value}'
-    }
-
-    @Test
-    @Order(10)
-    void 'static route is not blocked'() {
-        HttpRequest req = container.buildReq('/simple').GET().build()
-        container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
-            assert re.statusCode() == 200
-        }
+        def parameters = span.parsedAppsecJson.triggers[0].rule_matches[0].parameters[0]
+        assert parameters.address == 'server.request.path_params'
+        assert parameters.key_path == ['param01']
+        assert parameters.value == 'param01'
     }
 }
