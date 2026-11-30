@@ -107,6 +107,7 @@ stages:
         || { echo "ERROR: could not list bridges of pipeline ${PARENT_PIPELINE_ID}" >&2; exit 1; }
 
       echo "[]" > tmp/artifacts/all_failures.json
+      FAILED_WITHOUT_JOBS=""
 
       while IFS=$'\t' read -r child_id child_status trigger_name; do
         echo ""
@@ -114,7 +115,13 @@ stages:
         failures=$(collect_failures "${child_id}" "${trigger_name}") || exit 1
         count=$(echo "${failures}" | jq 'length')
         if [ "${count}" = "0" ]; then
-          echo "  No failures."
+          # /jobs omits bridges, so a failed grandchild (or a config error) leaves no failed job
+          if [ "${child_status}" = "failed" ]; then
+            echo "  No failed jobs, but the pipeline failed."
+            FAILED_WITHOUT_JOBS="${FAILED_WITHOUT_JOBS} ${trigger_name}"
+          else
+            echo "  No failures."
+          fi
           continue
         fi
         echo "  Failed jobs (${count}):"
@@ -185,16 +192,22 @@ stages:
         echo "Total persistent failures: ${TOTAL_FAILURES}"
         echo ""
         jq -r '.[] | "[\(.trigger)] \(.name)"' tmp/artifacts/all_failures.json
+        [ -z "${FAILED_WITHOUT_JOBS}" ] || echo "Failed pipelines without failed jobs:${FAILED_WITHOUT_JOBS}"
       } > tmp/artifacts/ci_summary.txt
 
-      BUILD_STATUS="$([ "${TOTAL_FAILURES}" = "0" ] \
-        && echo "✅ all passed" || echo "❌ ${TOTAL_FAILURES} job(s) failed")"
+      if [ "${TOTAL_FAILURES}" != "0" ]; then
+        BUILD_STATUS="❌ ${TOTAL_FAILURES} job(s) failed"
+      elif [ -n "${FAILED_WITHOUT_JOBS}" ]; then
+        BUILD_STATUS="❌ pipeline(s) failed without failed jobs:${FAILED_WITHOUT_JOBS}"
+      else
+        BUILD_STATUS="✅ all passed"
+      fi
 
       # Clone libdatadog at the tested SHA
       git -C libdatadog checkout "${LIBDATADOG_SHA}"
       (git -C libdatadog log --oneline "${LIBDATADOG_PINNED}..HEAD" 2>/dev/null | head -200 || git -C libdatadog log --oneline -100) > tmp/artifacts/libdatadog_changelog.txt
 
-      if [ "${TOTAL_FAILURES}" = "0" ]; then
+      if [ "${BUILD_STATUS}" = "✅ all passed" ]; then
         # Clean update: write a brief report and skip Claude
         echo "All CI jobs passed — skipping Claude analysis."
         printf '# libdatadog Integration Report\n\n## Overall status\n\n✅ Clean update — all CI jobs passed.\n\n## Build & test summary\n\nAll sub-pipelines (tracer, appsec, profiler, shared, package) passed.\nNo code changes required.\n\n## Non-trivial changes made\n\nNone.\n\n## Identified libdatadog issues\n\nNone.\n\n## Flaky / ignored failures\n\nNone.\n' > tmp/REPORT.md
