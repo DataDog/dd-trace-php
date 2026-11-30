@@ -232,7 +232,6 @@ workflow:
     # ARTIFACTS_DIR pointing at reports/ and on github.com/DataDog being
     # rewritten to gitlab.ddbuild.io for the benchmark checkouts.
     - export ARTIFACTS_DIR="$(pwd)/reports" && (mkdir "${ARTIFACTS_DIR}" || :)
-    - git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.ddbuild.io/DataDog/".insteadOf "https://github.com/DataDog/"
     - |
       # Allows benchmark flakiness monitoring pipelines to run this job.
       # See https://github.com/DataDog/benchmarking-platform-tools/tree/main/scripts/stability#stability-monitoring-ci.
@@ -335,7 +334,6 @@ benchmarks-appsec:
   timeout: 30m
   script:
     - export ARTIFACTS_DIR="$(pwd)/reports" && (mkdir "${ARTIFACTS_DIR}" || :)
-    - git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.ddbuild.io/DataDog/".insteadOf "https://github.com/DataDog/"
     - |
       if [ -f "reports/skip-reason.txt" ] && ! ls reports/candidate*.converted.json >/dev/null 2>&1; then
         echo "Benchmarks were skipped (no relevant file changes) - nothing to report"
