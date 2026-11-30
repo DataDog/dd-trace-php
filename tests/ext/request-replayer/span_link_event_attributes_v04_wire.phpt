@@ -5,6 +5,10 @@ v0.4 native span_links and legacy events JSON carry typed floats and objects as 
 if (strncasecmp(PHP_OS, "WIN", 3) == 0) die('skip: the in-process sender is not available on Windows');
 if (PHP_VERSION_ID < 70100) die('skip: serialize_precision=-1 requires PHP 7.1');
 include __DIR__ . '/../includes/skipif_no_dev_env.inc';
+// Clear before seeding, not in FILE: /clear-dumped-data also deletes the /info seed.
+@file_get_contents("http://request-replayer/clear-dumped-data", false, stream_context_create(['http' => [
+    'header' => "X-Datadog-Test-Session-Token: span_link_event_attributes_v04_wire",
+]]));
 // Pre-seed a non-v1 /info without span_events so the in-process sender downgrades to v0.4 with JSON events.
 $ctx = stream_context_create(['http' => [
     'method' => 'PUT',
@@ -29,7 +33,6 @@ serialize_precision=-1
 <?php
 include __DIR__ . '/../includes/request_replayer.inc';
 $rr = new RequestReplayer();
-$rr->clearDumpedData();
 dd_trace_internal_fn('await_agent_info');
 
 class Pub { public $a = 1; protected $prot = 'p'; private $priv = 'x'; }

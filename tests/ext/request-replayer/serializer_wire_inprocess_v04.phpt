@@ -4,6 +4,10 @@ In-process sender + non-v1 agent serializes the v0.4 wire (/v0.4/traces, no chun
 <?php
 if (strncasecmp(PHP_OS, "WIN", 3) == 0) die('skip: the in-process sender is not available on Windows');
 include __DIR__ . '/../includes/skipif_no_dev_env.inc';
+// Clear before seeding, not in FILE: /clear-dumped-data also deletes the /info seed.
+@file_get_contents("http://request-replayer/clear-dumped-data", false, stream_context_create(['http' => [
+    'header' => "X-Datadog-Test-Session-Token: serializer_wire_v04",
+]]));
 // Pre-seed a NON-v1 /info (no /v1.0/traces) for this session token so the in-process
 // agent-info reader negotiates the v0.4 downgrade. Done in SKIPIF (separate process)
 // so the reader never observes the default v1-advertising /info.
@@ -30,7 +34,6 @@ datadog.trace.agent_test_session_token=serializer_wire_v04
 <?php
 include __DIR__ . '/../includes/request_replayer.inc';
 $rr = new RequestReplayer();
-$rr->clearDumpedData();
 
 // Decide the wire before flushing (reads the non-v1 /info above).
 dd_trace_internal_fn('await_agent_info');
