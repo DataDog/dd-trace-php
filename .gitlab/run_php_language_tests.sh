@@ -126,6 +126,16 @@ if (is_file($posix_kill_test)) {
     file_put_contents($posix_kill_test, $contents);
 }
 
+// bug55509 holds ~2 GiB; its SKIPIF reads the node's /proc/meminfo, not the
+// job's memory limit. Run it alone so parallel tests can't OOM the job.
+$big_memory_test = 'Zend/tests/bug55509.phpt';
+if (is_file($big_memory_test)) {
+    $contents = file_get_contents($big_memory_test);
+    if (!preg_match('/^--CONFLICTS--\r?$/m', $contents)) {
+        file_put_contents($big_memory_test, str_replace('--FILE--', "--CONFLICTS--\nall\n--FILE--", $contents));
+    }
+}
+
 foreach (explode("\0", trim(shell_exec("find . -type f -name '*.phpt' -print0"))) as $f) {
     $c = file_get_contents($f);
     $n = preg_replace(["/\)#[0-9]+ \(/", "/[0-9]+ is not a valid/"], [")#%d (", "%d is not a valid"], $c);
