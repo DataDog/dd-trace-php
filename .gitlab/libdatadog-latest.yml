@@ -107,21 +107,29 @@ stages:
         || { echo "ERROR: could not list bridges of pipeline ${PARENT_PIPELINE_ID}" >&2; exit 1; }
 
       echo "[]" > tmp/artifacts/all_failures.json
-      FAILED_WITHOUT_JOBS=""
+      : > tmp/artifacts/failed_pipelines.tsv
 
       while IFS=$'\t' read -r child_id child_status trigger_name; do
         echo ""
         echo "=== ${trigger_name} (pipeline ${child_id}) status: ${child_status} ==="
         failures=$(collect_failures "${child_id}" "${trigger_name}") || exit 1
         count=$(echo "${failures}" | jq 'length')
+        # /jobs omits bridges, so a failed grandchild pipeline (e.g. system_tests) only shows here
+        failed_bridges=$(curl -sf "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+          "${GITLAB_API}/projects/${CI_PROJECT_ID}/pipelines/${child_id}/bridges?scope=failed&per_page=100" \
+          | jq -ec 'if type == "array" then map(select(.status == "failed" and .allow_failure != true)) else error("not a list") end') \
+          || { echo "ERROR: could not list failed bridges of pipeline ${child_id}" >&2; exit 1; }
+        echo "${failed_bridges}" | jq -r --arg t "${trigger_name}" \
+          '.[] | [$t + "/" + .name, (.downstream_pipeline.web_url // "no downstream pipeline")] | @tsv' \
+          | tee -a tmp/artifacts/failed_pipelines.tsv | sed 's/^/  Failed bridge: /'
+        # A canceled child, or a failed one with no failed job or bridge (e.g. a config error)
+        if [ "${child_status}" = "canceled" ] \
+          || { [ "${child_status}" = "failed" ] && [ "${count}" = "0" ] && [ "${failed_bridges}" = "[]" ]; }; then
+          printf '%s\tpipeline %s\n' "${trigger_name}" "${child_status}" \
+            | tee -a tmp/artifacts/failed_pipelines.tsv | sed 's/^/  Counted as failed: /'
+        fi
         if [ "${count}" = "0" ]; then
-          # /jobs omits bridges, so a failed grandchild (or a config error) leaves no failed job
-          if [ "${child_status}" = "failed" ]; then
-            echo "  No failed jobs, but the pipeline failed."
-            FAILED_WITHOUT_JOBS="${FAILED_WITHOUT_JOBS} ${trigger_name}"
-          else
-            echo "  No failures."
-          fi
+          echo "  No failed jobs."
           continue
         fi
         echo "  Failed jobs (${count}):"
@@ -192,13 +200,13 @@ stages:
         echo "Total persistent failures: ${TOTAL_FAILURES}"
         echo ""
         jq -r '.[] | "[\(.trigger)] \(.name)"' tmp/artifacts/all_failures.json
-        [ -z "${FAILED_WITHOUT_JOBS}" ] || echo "Failed pipelines without failed jobs:${FAILED_WITHOUT_JOBS}"
+        [ ! -s tmp/artifacts/failed_pipelines.tsv ] || { echo ""; echo "Failed or canceled pipelines:"; cat tmp/artifacts/failed_pipelines.tsv; }
       } > tmp/artifacts/ci_summary.txt
 
       if [ "${TOTAL_FAILURES}" != "0" ]; then
         BUILD_STATUS="❌ ${TOTAL_FAILURES} job(s) failed"
-      elif [ -n "${FAILED_WITHOUT_JOBS}" ]; then
-        BUILD_STATUS="❌ pipeline(s) failed without failed jobs:${FAILED_WITHOUT_JOBS}"
+      elif [ -s tmp/artifacts/failed_pipelines.tsv ]; then
+        BUILD_STATUS="❌ pipeline(s) failed or canceled: $(cut -f1 tmp/artifacts/failed_pipelines.tsv | paste -sd ' ')"
       else
         BUILD_STATUS="✅ all passed"
       fi
