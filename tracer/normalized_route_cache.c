@@ -13,13 +13,18 @@ ZEND_EXTERN_MODULE_GLOBALS(datadog);
 static struct ddog_sgc_Cache *ddtrace_normalized_route_cache = NULL;
 
 /* Per-pool partition folded into every stored key (and so into every SGC
- * bucket pick), computed in MINIT. The PHP-visible get/set functions accept
- * arbitrary bytes, so without this a script in pool A could poison the
- * entries pool B looks up later -- integration prefixes like "laravel\0..."
- * are predictable, and the previous HashTable isolated them by the process
- * fork boundary. Pools that trust each other (same uid, gid and root
- * mount) share the partition and keep the cross-worker warm cache. */
+ * bucket pick), computed lazily on the first participant registration in
+ * each process (not in MINIT: the FPM master runs MINIT before forking and
+ * before pool workers drop to their configured uid/gid/chroot, so computing
+ * it there would give every pool the master's identity and defeat the
+ * partition). The PHP-visible get/set functions accept arbitrary bytes, so
+ * without this a script in pool A could poison the entries pool B looks up
+ * later -- integration prefixes like "laravel\0..." are predictable, and the
+ * previous HashTable isolated them by the process fork boundary. Pools that
+ * trust each other (same effective uid, gid and root mount) share the
+ * partition and keep the cross-worker warm cache. */
 static uint64_t ddtrace_normalized_route_cache_partition = 0;
+static pid_t ddtrace_normalized_route_cache_partition_pid = 0;
 
 /* FNV-1a 64 of the PHP key, then XOR with the pool partition. FNV-1a is
  * stable across architectures and across pool workers (unlike
@@ -37,20 +42,27 @@ static inline uint64_t ddtrace_normalized_route_cache_hash(const uint8_t *data, 
     return h ^ ddtrace_normalized_route_cache_partition;
 }
 
-/* Combine uid, gid and the root mount's device into one 64-bit identity.
- * Different Unix users or different chroots separate the partition; pool
- * workers that share all three see the same partition and can share entries.
- * On Windows the mapping is private to the process anyway (no fork), so the
- * partition stays zero. */
+/* Combine effective uid, gid, and the root mount's device + inode into one
+ * 64-bit identity, mixed through FNV-1a so overlapping bit ranges do not
+ * collapse. Different Unix users, groups or chroots give different
+ * partitions; same-filesystem chroots differ on the root inode where st_dev
+ * alone would conflate them. Pool workers that share all four see the same
+ * partition and can share entries. On Windows the mapping is private to
+ * the process anyway (no fork), so the partition stays zero. */
 static uint64_t ddtrace_normalized_route_cache_compute_partition(void) {
 #ifdef _WIN32
     return 0;
 #else
-    uint64_t id = (uint64_t)getuid();
-    id ^= ((uint64_t)getgid()) << 20;
+    /* FNV-1a over the identity fields. Same hash primitive as the key hash,
+     * so collisions would need a specific algebraic match across four
+     * independent inputs -- effectively impossible for distinct pools. */
+    uint64_t id = 0xcbf29ce484222325ULL;
+    id ^= (uint64_t)geteuid(); id *= 0x100000001b3ULL;
+    id ^= (uint64_t)getegid(); id *= 0x100000001b3ULL;
     struct stat root_stat;
     if (stat("/", &root_stat) == 0) {
-        id ^= ((uint64_t)root_stat.st_dev) << 40;
+        id ^= (uint64_t)root_stat.st_dev; id *= 0x100000001b3ULL;
+        id ^= (uint64_t)root_stat.st_ino; id *= 0x100000001b3ULL;
     }
     return id;
 #endif
@@ -68,6 +80,16 @@ static struct ddog_sgc_Participant *ddtrace_normalized_route_cache_participant(v
 #else
         getpid();
 #endif
+
+    /* First call in this process (either the MINIT thread on its first use,
+     * or any thread after pcntl_fork / FPM worker fork). The partition must
+     * reflect the worker's identity, not the master's, so it is computed
+     * here rather than in MINIT. ZTS threads of the same process race here,
+     * all writing the same value; no lock needed. */
+    if (ddtrace_normalized_route_cache_partition_pid != pid) {
+        ddtrace_normalized_route_cache_partition = ddtrace_normalized_route_cache_compute_partition();
+        ddtrace_normalized_route_cache_partition_pid = pid;
+    }
 
     struct ddog_sgc_Participant **p = &DDTRACE_G(nrcache_participant);
     pid_t *recorded_pid = &DDTRACE_G(nrcache_participant_pid);
@@ -96,7 +118,6 @@ bool ddtrace_normalized_route_cache_minit(void) {
     if (ddtrace_normalized_route_cache) {
         return true;
     }
-    ddtrace_normalized_route_cache_partition = ddtrace_normalized_route_cache_compute_partition();
     struct ddog_sgc_Config config = {
         /* One slot per thread or per pool worker that will touch the cache
          * from the master's descendants, sized for large FPM deployments
