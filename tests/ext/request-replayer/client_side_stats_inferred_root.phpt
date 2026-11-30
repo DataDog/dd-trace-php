@@ -67,18 +67,21 @@ $headers = [
 \DDTrace\close_span();
 \DDTrace\flush();
 dd_trace_internal_fn('synchronous_flush', 5000);
-$statsRequest = $rr->waitForStats();
-$payload = json_decode($statsRequest['body'], true);
+// A trace's stats can be split across payloads, and /replay-stats drops what it
+// returns: read every payload until both spans have their stats.
 $hits = 0;
 $traceRoots = [];
-foreach ($payload['Stats'] as $bucket) {
-    foreach ($bucket['Stats'] as $group) {
-        if ($group['Name'] === 'aws.apigateway') $hits += $group['Hits'];
-        if (in_array($group['Name'], ['aws.apigateway', 'web.request'])) {
-            $traceRoots[$group['Name']] = $group['IsTraceRoot'];
+$rr->waitForStats(function ($request) use (&$hits, &$traceRoots) {
+    foreach (json_decode($request['body'], true)['Stats'] ?? [] as $bucket) {
+        foreach ($bucket['Stats'] ?? [] as $group) {
+            if ($group['Name'] === 'aws.apigateway') $hits += $group['Hits'];
+            if (in_array($group['Name'], ['aws.apigateway', 'web.request'])) {
+                $traceRoots[$group['Name']] = $group['IsTraceRoot'];
+            }
         }
     }
-}
+    return isset($traceRoots['aws.apigateway'], $traceRoots['web.request']);
+});
 echo "inferred root hits: $hits\n";
 ksort($traceRoots);
 foreach ($traceRoots as $name => $isTraceRoot) {
