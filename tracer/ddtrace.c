@@ -437,14 +437,10 @@ void ddtrace_mshutdown() {
 
     ddtrace_user_req_shutdown();
 
-    /* Participants must be released while the cache is still mapped. PHP
-     * calls MSHUTDOWN before GSHUTDOWN for the module's own thread (and for
-     * every thread in NTS), so release this thread's participant here and
-     * let ginit/gshutdown handle other ZTS threads (whose GSHUTDOWN runs
-     * before this MSHUTDOWN, so they are already out). Only then free the
-     * mapping; pool workers that MSHUTDOWN first keep the mapping alive for
-     * their siblings via the kernel's reference count. */
-    ddtrace_normalized_route_cache_gshutdown(&DDTRACE_G(nrcache_participant));
+    /* The mapping is reference-counted through a participant counter: the
+     * last gshutdown (or this mshutdown, if no participant is left) frees
+     * the cache. Order between MSHUTDOWN and the various GSHUTDOWN paths is
+     * irrelevant. */
     ddtrace_normalized_route_cache_mshutdown();
 }
 

@@ -1,9 +1,10 @@
 #include "normalized_route_cache.h"
 #include "ddtrace.h"
 #ifndef _WIN32
-#include <sys/stat.h>
-#include <sys/types.h>
+#include <stdatomic.h>
 #include <unistd.h>
+#else
+#include <components/atomic_win32_polyfill.h>
 #endif
 
 ZEND_EXTERN_MODULE_GLOBALS(datadog);
@@ -12,60 +13,42 @@ ZEND_EXTERN_MODULE_GLOBALS(datadog);
  * mapping once in the master; every child inherits it along with this pointer. */
 static struct ddog_sgc_Cache *ddtrace_normalized_route_cache = NULL;
 
-/* Per-pool partition folded into every stored key (and so into every SGC
- * bucket pick), computed lazily on the first participant registration in
- * each process (not in MINIT: the FPM master runs MINIT before forking and
- * before pool workers drop to their configured uid/gid/chroot, so computing
- * it there would give every pool the master's identity and defeat the
- * partition). The PHP-visible get/set functions accept arbitrary bytes, so
- * without this a script in pool A could poison the entries pool B looks up
- * later -- integration prefixes like "laravel\0..." are predictable, and the
- * previous HashTable isolated them by the process fork boundary. Pools that
- * trust each other (same effective uid, gid and root mount) share the
- * partition and keep the cross-worker warm cache. */
-static uint64_t ddtrace_normalized_route_cache_partition = 0;
-static pid_t ddtrace_normalized_route_cache_partition_pid = 0;
+/* Lifecycle, driven by participants instead of by PHP's MSHUTDOWN/GSHUTDOWN
+ * ordering (which differs between the ZTS per-thread GSHUTDOWN path and the
+ * main-thread one, and is easy to get wrong): count live participants, and
+ * free the mapping only when the counter reaches zero after MSHUTDOWN has
+ * flipped the flag. Whichever call -- the last gshutdown or MSHUTDOWN itself
+ * when no participant is left -- is the one that frees. */
+/* int64_t (not int) because the Windows polyfill maps atomic_fetch_add to
+ * _InterlockedExchangeAdd64, which only accepts a 64-bit operand. */
+static _Atomic(int64_t) ddtrace_normalized_route_cache_participants = 0;
+static _Atomic(bool) ddtrace_normalized_route_cache_mshutdown_done = false;
 
-/* FNV-1a 64 of the PHP key, then XOR with the pool partition. FNV-1a is
- * stable across architectures and across pool workers (unlike
+/* FNV-1a 64. Stable across architectures and across pool workers (unlike
  * zend_string_hash_val, which is zend_ulong-wide and differs between 32-
- * and 64-bit builds); the partition XOR gives each trust group its own
- * bucket layout without an extra hash pass. Weakness does not matter here:
- * shm_generational_cache uses the result to pick a bucket and compares
- * these 8 bytes on hit. */
+ * and 64-bit builds). Weakness does not matter here: shm_generational_cache
+ * uses the result both to pick a bucket and as the stored 8-byte key. */
 static inline uint64_t ddtrace_normalized_route_cache_hash(const uint8_t *data, size_t len) {
     uint64_t h = 0xcbf29ce484222325ULL;
     for (size_t i = 0; i < len; i++) {
         h ^= data[i];
         h *= 0x100000001b3ULL;
     }
-    return h ^ ddtrace_normalized_route_cache_partition;
+    return h;
 }
 
-/* Combine effective uid, gid, and the root mount's device + inode into one
- * 64-bit identity, mixed through FNV-1a so overlapping bit ranges do not
- * collapse. Different Unix users, groups or chroots give different
- * partitions; same-filesystem chroots differ on the root inode where st_dev
- * alone would conflate them. Pool workers that share all four see the same
- * partition and can share entries. On Windows the mapping is private to
- * the process anyway (no fork), so the partition stays zero. */
-static uint64_t ddtrace_normalized_route_cache_compute_partition(void) {
-#ifdef _WIN32
-    return 0;
-#else
-    /* FNV-1a over the identity fields. Same hash primitive as the key hash,
-     * so collisions would need a specific algebraic match across four
-     * independent inputs -- effectively impossible for distinct pools. */
-    uint64_t id = 0xcbf29ce484222325ULL;
-    id ^= (uint64_t)geteuid(); id *= 0x100000001b3ULL;
-    id ^= (uint64_t)getegid(); id *= 0x100000001b3ULL;
-    struct stat root_stat;
-    if (stat("/", &root_stat) == 0) {
-        id ^= (uint64_t)root_stat.st_dev; id *= 0x100000001b3ULL;
-        id ^= (uint64_t)root_stat.st_ino; id *= 0x100000001b3ULL;
+static void ddtrace_normalized_route_cache_try_free(void) {
+    if (!atomic_load(&ddtrace_normalized_route_cache_mshutdown_done)) {
+        return;
     }
-    return id;
-#endif
+    if (atomic_load(&ddtrace_normalized_route_cache_participants) != 0) {
+        return;
+    }
+    struct ddog_sgc_Cache *cache = ddtrace_normalized_route_cache;
+    ddtrace_normalized_route_cache = NULL;
+    if (cache) {
+        ddog_sgc_cache_free(cache);
+    }
 }
 
 static struct ddog_sgc_Participant *ddtrace_normalized_route_cache_participant(void) {
@@ -81,16 +64,6 @@ static struct ddog_sgc_Participant *ddtrace_normalized_route_cache_participant(v
         getpid();
 #endif
 
-    /* First call in this process (either the MINIT thread on its first use,
-     * or any thread after pcntl_fork / FPM worker fork). The partition must
-     * reflect the worker's identity, not the master's, so it is computed
-     * here rather than in MINIT. ZTS threads of the same process race here,
-     * all writing the same value; no lock needed. */
-    if (ddtrace_normalized_route_cache_partition_pid != pid) {
-        ddtrace_normalized_route_cache_partition = ddtrace_normalized_route_cache_compute_partition();
-        ddtrace_normalized_route_cache_partition_pid = pid;
-    }
-
     struct ddog_sgc_Participant **p = &DDTRACE_G(nrcache_participant);
     pid_t *recorded_pid = &DDTRACE_G(nrcache_participant_pid);
 
@@ -99,8 +72,10 @@ static struct ddog_sgc_Participant *ddtrace_normalized_route_cache_participant(v
             return *p;
         }
         /* Inherited by pcntl_fork. The crate's unregister on an inherited
-         * handle "only frees the handle" without touching the parent's slot.
-         * Re-register below for the child's own slot. */
+         * handle "only frees the handle" without touching the parent's slot,
+         * and the child's participant count must not reflect the parent's,
+         * so release without decrementing. Register below for the child's
+         * own slot. */
         ddog_sgc_participant_unregister(*p);
         *p = NULL;
     }
@@ -111,6 +86,7 @@ static struct ddog_sgc_Participant *ddtrace_normalized_route_cache_participant(v
     }
     *p = registered;
     *recorded_pid = pid;
+    atomic_fetch_add(&ddtrace_normalized_route_cache_participants, (int64_t)1);
     return registered;
 }
 
@@ -144,14 +120,14 @@ bool ddtrace_normalized_route_cache_minit(void) {
         return false;
     }
     ddtrace_normalized_route_cache = cache;
+    atomic_store(&ddtrace_normalized_route_cache_participants, 0);
+    atomic_store(&ddtrace_normalized_route_cache_mshutdown_done, false);
     return true;
 }
 
 void ddtrace_normalized_route_cache_mshutdown(void) {
-    if (ddtrace_normalized_route_cache) {
-        ddog_sgc_cache_free(ddtrace_normalized_route_cache);
-        ddtrace_normalized_route_cache = NULL;
-    }
+    atomic_store(&ddtrace_normalized_route_cache_mshutdown_done, true);
+    ddtrace_normalized_route_cache_try_free();
 }
 
 void ddtrace_normalized_route_cache_ginit(struct ddog_sgc_Participant **participant) {
@@ -165,8 +141,10 @@ void ddtrace_normalized_route_cache_gshutdown(struct ddog_sgc_Participant **part
          * is left alone); in the registering thread it also releases the
          * slot, which is what we want. */
         ddog_sgc_participant_unregister(*participant);
+        atomic_fetch_sub(&ddtrace_normalized_route_cache_participants, (int64_t)1);
     }
     *participant = NULL;
+    ddtrace_normalized_route_cache_try_free();
 }
 
 /* DDTrace\normalized_route_cache_get(string $key): string|false */
