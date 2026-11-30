@@ -60,14 +60,15 @@ stages:
 
       mkdir -p tmp/artifacts/traces
 
-      # collect failed jobs from a child pipeline (up to 3 pages)
+      # collect failed jobs from a child pipeline (up to 3 pages); scope=failed, as
+      # some children have 1000+ jobs and a cap on all jobs misses later failures
       collect_failures() {
         local child_id="$1" trigger_name="$2"
         local failed_jobs="[]"
         for page in 1 2 3; do
           page_data=$(curl -sf -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
-            "${GITLAB_API}/projects/${CI_PROJECT_ID}/pipelines/${child_id}/jobs?per_page=100&page=${page}" \
-            || echo "[]")
+            "${GITLAB_API}/projects/${CI_PROJECT_ID}/pipelines/${child_id}/jobs?scope=failed&per_page=100&page=${page}") \
+            || { echo "ERROR: could not list failed jobs of pipeline ${child_id}" >&2; return 1; }
           page_failed=$(echo "${page_data}" | jq '[.[] | select(.status == "failed")]')
           failed_jobs=$(jq -n --slurpfile a <(printf '%s' "${failed_jobs}") --slurpfile b <(printf '%s' "${page_failed}") '$a[0] + $b[0]')
           [ "$(echo "${page_data}" | jq 'length')" -lt 100 ] && break
@@ -96,14 +97,15 @@ stages:
 
       curl -sf -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
         "${GITLAB_API}/projects/${CI_PROJECT_ID}/pipelines/${PARENT_PIPELINE_ID}/bridges?per_page=100" \
-        -o tmp/artifacts/bridges.json
+        -o tmp/artifacts/bridges.json \
+        || { echo "ERROR: could not list bridges of pipeline ${PARENT_PIPELINE_ID}" >&2; exit 1; }
 
       echo "[]" > tmp/artifacts/all_failures.json
 
       while IFS=$'\t' read -r child_id child_status trigger_name; do
         echo ""
         echo "=== ${trigger_name} (pipeline ${child_id}) status: ${child_status} ==="
-        failures=$(collect_failures "${child_id}" "${trigger_name}")
+        failures=$(collect_failures "${child_id}" "${trigger_name}") || exit 1
         count=$(echo "${failures}" | jq 'length')
         if [ "${count}" = "0" ]; then
           echo "  No failures."
