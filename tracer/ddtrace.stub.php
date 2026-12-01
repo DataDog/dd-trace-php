@@ -977,8 +977,9 @@ namespace DDTrace {
      * @param int $expectedType One of the DDTrace\FFE_* constants.
      * @param string|null $targetingKey The targeting key for evaluation context.
      * @param array $attributes Flat key-value map of evaluation context attributes (string keys, primitive values).
-     * @param bool $recordExposure Whether to process exposure-eligible assignments.
-     * @param bool $deferExposures Collect eligible assignments for later finalization instead of recording them now.
+     * @param bool $recordMetric Record the requested flag's native metric. Reached prerequisites always record metrics when DD_METRICS_OTEL_ENABLED is enabled.
+     * @param bool $recordExposure Process the requested flag's exposure and, unless deferred, its eligible prerequisite exposures.
+     * @param bool $deferExposures Collect eligible prerequisite exposures for later finalization, plus the requested flag when recordExposure is true.
      * @return FfeResult|null Object with the native evaluation result fields. Null only if evaluation engine is unavailable.
      *
      * @internal Used by the Datadog feature flag client.

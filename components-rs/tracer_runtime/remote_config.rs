@@ -173,10 +173,8 @@ pub unsafe extern "C" fn ddog_init_remote_config(flags: RemoteConfigFlags) {
         DATADOG_REMOTE_CONFIG_PRODUCTS.push(RemoteConfigProduct::FfeFlags);
         DATADOG_REMOTE_CONFIG_CAPABILITIES
             .push(RemoteConfigCapabilities::FfeFlagConfigurationRules);
-        if crate::ffe::supports_dependent_flags() {
-            DATADOG_REMOTE_CONFIG_CAPABILITIES
-                .push(RemoteConfigCapabilities::FfeFlagDependentFlagVariantKeyV1);
-        }
+        DATADOG_REMOTE_CONFIG_CAPABILITIES
+            .push(RemoteConfigCapabilities::FfeFlagDependentFlagVariantKeyV1);
     }
 
     if live_debugging_enabled {
@@ -1028,4 +1026,36 @@ pub unsafe extern "C" fn ddog_send_debugger_diagnostics<'a>(
     );
 
     ddog_sidecar_send_debugger_diagnostics(transport, payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dependent_flag_capability_follows_ffe_subscription() {
+        const DEPENDENT_FLAGS_CAPABILITY_BIT: u32 = 50;
+        // This is the only unit test mutating the process-wide RC subscription.
+        // Assert the configured capabilities, rather than a support helper.
+        for enabled in [false, true, false] {
+            unsafe {
+                ddog_init_remote_config(RemoteConfigFlags {
+                    live_debugging_enabled: false,
+                    appsec_activation: false,
+                    appsec_config: false,
+                    ffe_enabled: enabled,
+                });
+                assert_eq!(
+                    DATADOG_REMOTE_CONFIG_PRODUCTS.contains(&RemoteConfigProduct::FfeFlags),
+                    enabled
+                );
+                assert_eq!(
+                    DATADOG_REMOTE_CONFIG_CAPABILITIES
+                        .iter()
+                        .any(|capability| { *capability as u32 == DEPENDENT_FLAGS_CAPABILITY_BIT }),
+                    enabled
+                );
+            }
+        }
+    }
 }

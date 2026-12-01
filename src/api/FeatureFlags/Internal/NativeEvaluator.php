@@ -62,7 +62,7 @@ final class NativeEvaluator implements Evaluator
             $targetingKey,
             $normalizedAttributes,
             $this->recordMetrics,
-            $this->recordExposures || $this->exposureRecorder !== null,
+            $this->recordExposures,
             $this->exposureRecorder !== null
         );
 
@@ -93,10 +93,7 @@ final class NativeEvaluator implements Evaluator
         if ($this->exposureRecorder !== null && is_object($rawResult)
             && !empty($rawResult->exposureCandidates) && !$details->isError()) {
             try {
-                $candidates = array_filter($rawResult->exposureCandidates, function ($candidate) use ($flagKey) {
-                    return $this->recordExposures || $candidate['flagKey'] !== $flagKey;
-                });
-                ($this->exposureRecorder)(array(array_values($candidates), $targetingKey, $normalizedAttributes));
+                ($this->exposureRecorder)(array($rawResult->exposureCandidates, $targetingKey, $normalizedAttributes));
             } catch (\Throwable $ignored) {
                 // Exposure reporting must not change the evaluation result.
             }

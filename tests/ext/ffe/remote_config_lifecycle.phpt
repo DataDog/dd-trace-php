@@ -69,6 +69,18 @@ $path = put_ffe_config_file($config);
 
 show('loaded', wait_for_ffe_config(true));
 show('has_config_after_add', \DDTrace\ffe_has_config());
+const FFE_DEPENDENT_FLAG_VARIANT_KEY_V1 = 50;
+$rr = new RequestReplayer();
+$request = $rr->waitForRcRequest(function ($request) {
+    return strpos($request['uri'], '/v0.7/config') !== false
+        && isset(json_decode($request['body'], true)['client']['capabilities']);
+});
+$capabilities = json_decode($request['body'], true)['client']['capabilities'];
+$bytes = is_array($capabilities) ? $capabilities : array_map('ord', str_split(base64_decode($capabilities)));
+$bytes = array_reverse($bytes);
+$byte = FFE_DEPENDENT_FLAG_VARIANT_KEY_V1 >> 3;
+show('dependent_capability', isset($bytes[$byte])
+    && (($bytes[$byte] >> (FFE_DEPENDENT_FLAG_VARIANT_KEY_V1 & 7)) & 1) === 1);
 show('success', \DDTrace\ffe_evaluate('string.flag', 0, 'user-1', array()));
 
 $version = \DDTrace\ffe_config_version();
@@ -97,6 +109,7 @@ reset_request_replayer();
 before=false
 loaded=true
 has_config_after_add=true
+dependent_capability=true
 success={"valueJson":"\"blue\"","variant":"blue","allocationKey":"alloc-string","reason":0,"errorCode":0,"doLog":true,"observeFullEvaluationData":false,"serialId":7,"features":[],"dependencyEvaluations":[],"providerState":[],"exposureCandidates":[],"errorMessage":null,"hasConfig":null,"configVersion":null}
 removed=true
 has_config_after_remove=false

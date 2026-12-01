@@ -1,5 +1,5 @@
 /* This is a generated file, edit ddtrace.stub.php instead.
- * Stub hash: 1ac8b98829fc297fc694a301a019ae100c32ffec */
+ * Stub hash: 4ce373ab94df582d9ce70d5aa1c205c7702b4796 */
 
 #include "zend_constants.h"
 

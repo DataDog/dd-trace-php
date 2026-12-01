@@ -45,6 +45,12 @@ DDTrace\install_hook('DDTrace\\Internal\\record_ffe_exposure', function ($hook) 
 $provider = new DDTrace\OpenFeature\DataDogProvider();
 $hook = new FfeOutcomeHook();
 $client = ffeOutcomeClient($provider, $hook);
+$customerExposures = [];
+OpenFeature\OpenFeatureAPI::getInstance()->addHooks(new DDTrace\OpenFeature\ExposureHook(
+    function ($evaluation) use (&$customerExposures) {
+        $customerExposures[] = [$evaluation->getFlagKey(), $evaluation->isExposure(), $evaluation->getFeatures()];
+    }
+));
 $context = new OpenFeature\implementation\flags\EvaluationContext('same-subject', new OpenFeature\implementation\flags\Attributes(['plan' => 'pro']));
 $hook->onAfter = function () use (&$committed) {
     if ($committed !== []) throw new LogicException('exposures committed before after hooks');
@@ -52,9 +58,11 @@ $hook->onAfter = function () use (&$committed) {
 };
 $details = $client->getStringDetails('root', 'fallback', $context);
 echo 'after_error='; var_dump($details->getValue() === 'fallback' && $committed === [] && queuedExposureCount() === 0
-    && array_map(function ($r) { return [$r[0], $r[5]]; }, $ffeRecords) === [['parent', null], ['root', 'GENERAL']]);
+    && array_map(function ($r) { return [$r[0], $r[5]]; }, $ffeRecords) === [['parent', null], ['root', 'GENERAL']]
+    && $customerExposures === [['root', false, []]]);
 
 $ffeRecords = [];
+$customerExposures = [];
 $hook->onAfter = function () use (&$committed) {
     if ($committed !== []) throw new LogicException('exposures committed before after hooks');
 };
@@ -62,6 +70,7 @@ $details = $client->getStringDetails('root', 'fallback', $context);
 echo 'retry='; var_dump($details->getValue() === 'on' && count($committed) === 2 && queuedExposureCount() === 2
     && $committed[0] === ['parent', 'same-subject', ['plan' => 'pro'], 'parent-allocation', 'on', 7, ['parent-exposure' => true]]
     && $committed[1] === ['root', 'same-subject', ['plan' => 'pro'], 'root-allocation', 'on', 0, ['root-exposure' => true]]);
+echo 'root_only_hook='; var_dump($customerExposures === [['root', true, ['root-hook' => 'root']]]);
 
 $committed = [];
 $ffeRecords = [];
@@ -120,6 +129,7 @@ echo 'graph_error='; var_dump($details->getValue() === 'fallback' && $committed 
 --EXPECT--
 after_error=bool(true)
 retry=bool(true)
+root_only_hook=bool(true)
 features_and_cache=bool(true)
 before_error=bool(true)
 nested=bool(true)

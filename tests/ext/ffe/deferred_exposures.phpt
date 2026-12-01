@@ -19,6 +19,13 @@ echo 'candidates='; var_dump($deferred->exposureCandidates === [
     ['flagKey' => 'root', 'variant' => 'on', 'allocationKey' => 'root-allocation', 'serialId' => 0, 'hasSerialId' => true, 'features' => []]
 ]);
 echo 'deferred='; var_dump(strpos(read_log_snapshot(__DIR__ . '/deferred_exposures.log'), 'exposure queued') === false);
+$prerequisites = DDTrace\ffe_evaluate('root', DDTrace\FFE_BOOL, 'subject', [], false, false, true);
+echo 'prerequisites_only='; var_dump(array_column($prerequisites->exposureCandidates, 'flagKey') === ['parent']);
+$rootOnly = DDTrace\ffe_evaluate('parent', DDTrace\FFE_BOOL, 'subject', [], false, false, true);
+echo 'no_root_candidate='; var_dump($rootOnly->exposureCandidates === []);
+$disabled = DDTrace\ffe_evaluate('root', DDTrace\FFE_BOOL, 'subject', [], false, false, false);
+echo 'exposures_disabled='; var_dump($disabled->exposureCandidates === []
+    && strpos(read_log_snapshot(__DIR__ . '/deferred_exposures.log'), 'exposure queued') === false);
 $failed = DDTrace\ffe_evaluate('missing', DDTrace\FFE_BOOL, 'subject', [], false, true, true);
 echo 'failed='; var_dump($failed->exposureCandidates === [] && $failed->errorCode === 7);
 $direct = DDTrace\ffe_evaluate('root', DDTrace\FFE_BOOL, 'subject', [], false);
@@ -28,6 +35,9 @@ echo 'direct='; var_dump($direct->exposureCandidates === [] && $direct->valueJso
 --EXPECT--
 candidates=bool(true)
 deferred=bool(true)
+prerequisites_only=bool(true)
+no_root_candidate=bool(true)
+exposures_disabled=bool(true)
 failed=bool(true)
 direct=bool(true)
 --CLEAN--

@@ -534,6 +534,8 @@ typedef struct ddog_DslString ddog_DslString;
  */
 typedef struct ddog_FfeCdnConfig ddog_FfeCdnConfig;
 
+typedef struct ddog_FfeEvaluation ddog_FfeEvaluation;
+
 typedef struct ddog_FfeFeatures ddog_FfeFeatures;
 
 /**
@@ -599,6 +601,30 @@ typedef struct ddog_DsmIdentity {
   ddog_CharSlice base_hash;
 } ddog_DsmIdentity;
 
+/**
+ * All slices and features are borrowed until ddog_ffe_evaluation_drop.
+ * NULL slices mean absent strings; non-NULL empty slices mean empty strings.
+ */
+typedef struct ddog_FfeResultView {
+  ddog_CharSlice value_json;
+  ddog_CharSlice variant;
+  ddog_CharSlice allocation_key;
+  int32_t reason;
+  int32_t error_code;
+  int32_t serial_id;
+  bool has_serial_id;
+  bool do_log;
+  bool observe_full_evaluation_data;
+  bool valid;
+  const struct ddog_FfeFeatures *features;
+} ddog_FfeResultView;
+
+typedef struct ddog_FfeDependencyView {
+  ddog_CharSlice key;
+  struct ddog_FfeResultView result;
+  bool exposure_eligible;
+} ddog_FfeDependencyView;
+
 typedef struct ddog_FfeFeature {
   ddog_CharSlice key;
   /**
@@ -611,23 +637,6 @@ typedef struct ddog_FfeFeature {
   uintptr_t destinations_count;
 } ddog_FfeFeature;
 
-typedef struct ddog_FfeResult {
-  _zend_string * value_json;
-  _zend_string * variant;
-  _zend_string * allocation_key;
-  int32_t reason;
-  int32_t error_code;
-  int32_t serial_id;
-  bool has_serial_id;
-  bool do_log;
-  bool observe_full_evaluation_data;
-  bool valid;
-  /**
-   * NULL when the selected split has no features. Release with ddog_ffe_features_drop.
-   */
-  struct ddog_FfeFeatures *features;
-} ddog_FfeResult;
-
 typedef struct ddog_FfeAttribute {
   ddog_CharSlice key;
   int32_t value_type;
@@ -635,8 +644,6 @@ typedef struct ddog_FfeAttribute {
   double number_value;
   bool bool_value;
 } ddog_FfeAttribute;
-
-typedef void (*ddog_FfeDependencyCallback)(void*, ddog_CharSlice, struct ddog_FfeResult, bool);
 
 /**
  * Flags selecting which Remote Config products/capabilities to subscribe to.
