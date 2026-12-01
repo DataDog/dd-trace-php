@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace DDTrace\OpenFeature;
 
+use DDTrace\FeatureFlags\EvaluationReason;
+use DDTrace\FeatureFlags\Internal\Metric\EvaluationMetric;
+use DDTrace\FeatureFlags\Internal\Metric\EvaluationMetricRecorder;
 use DDTrace\FeatureFlags\Internal\NativeEvaluator;
 use OpenFeature\interfaces\flags\EvaluationContext;
 use OpenFeature\interfaces\hooks\Hook;
@@ -18,6 +21,8 @@ final class FlagEvaluationHook implements Hook
     private object $scope;
     /** @var callable|null */
     private $exposureRecorder;
+    private ?EvaluationMetricRecorder $metricRecorder;
+    private ?EvaluationMetric $metric = null;
     private ?self $previous = null;
     private ?array $observation = null;
     private ?array $exposure = null;
@@ -26,10 +31,14 @@ final class FlagEvaluationHook implements Hook
     private int $startedAtMs;
     private static ?\WeakMap $exposureEvaluations = null;
 
-    public function __construct(object $scope, ?callable $exposureRecorder = null)
-    {
+    public function __construct(
+        object $scope,
+        ?callable $exposureRecorder = null,
+        ?EvaluationMetricRecorder $metricRecorder = null
+    ) {
         $this->scope = $scope;
         $this->exposureRecorder = $exposureRecorder;
+        $this->metricRecorder = $metricRecorder;
         $this->startedAtMs = (int) (microtime(true) * 1000);
     }
 
@@ -58,6 +67,11 @@ final class FlagEvaluationHook implements Hook
     public function capture(array $observation): void
     {
         $this->observation = $observation;
+    }
+
+    public function captureMetric(EvaluationMetric $metric): void
+    {
+        $this->metric = $metric;
     }
 
     public function captureExposures(array $exposures): void
@@ -104,12 +118,24 @@ final class FlagEvaluationHook implements Hook
             ? $error->getResolutionError()->getResolutionErrorCode()->getValue() : 'GENERAL';
         $this->observation[6] = true;
         $this->observation[10] = [];
+        $this->metric = EvaluationMetric::create(
+            $context->getFlagKey(),
+            null,
+            EvaluationReason::ERROR,
+            $this->observation[5],
+            null
+        );
         $this->successful = false;
     }
 
     public function finally(HookContext $context, HookHints $hints): void
     {
         try {
+            // Unlike after, finally runs after every application after hook.
+            // error() replaces a staged success if the SDK returns a default.
+            if ($this->metric !== null && $this->metricRecorder !== null) {
+                $this->metricRecorder->record($this->metric);
+            }
             if ($this->successful && $this->exposures !== null && $this->exposureRecorder !== null) {
                 NativeEvaluator::submitExposures($this->exposures, $this->exposureRecorder);
             }
@@ -120,6 +146,7 @@ final class FlagEvaluationHook implements Hook
         } finally {
             $this->claim();
             $this->observation = null;
+            $this->metric = null;
             $this->exposure = null;
             $this->exposures = null;
             $this->successful = false;
