@@ -379,9 +379,7 @@ unsafe fn alloc_prof_malloc_impl<const CUSTOM: bool>(len: size_t) -> *mut c_void
 
     let globals = module_globals::get_profiler_globals();
     if let Some(reported_len) = allocation_size_class(len) {
-        let remaining = (*globals).allocation_next_sample.get() - reported_len as i64;
-        (*globals).allocation_next_sample.set(remaining);
-        if remaining <= 0 {
+        if ProfilerGlobals::advance_next_sample(globals, reported_len) {
             return alloc_prof_malloc_slow::<CUSTOM>(globals, len, reported_len);
         }
     }
@@ -593,9 +591,7 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
 
     if !UNTRACK {
         if let Some(reported_len) = allocation_size_class(len) {
-            let remaining = (*globals).allocation_next_sample.get() - reported_len as i64;
-            (*globals).allocation_next_sample.set(remaining);
-            if remaining <= 0 {
+            if ProfilerGlobals::advance_next_sample(globals, reported_len) {
                 return alloc_prof_realloc_slow::<CUSTOM>(globals, prev_ptr, len, reported_len);
             }
         }

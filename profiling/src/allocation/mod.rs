@@ -199,17 +199,6 @@ impl AllocationProfilingStats {
     pub(super) fn next_sampling_interval(&mut self) -> i64 {
         sample_exponential_interval(&mut self.rng, self.mean) as i64
     }
-
-    #[cfg(test)]
-    fn should_collect_allocation(&mut self, next_sample: &mut i64, len: size_t) -> bool {
-        *next_sample -= len as i64;
-        if *next_sample > 0 {
-            return false;
-        }
-
-        *next_sample = self.next_sampling_interval();
-        true
-    }
 }
 
 /// Collect an allocation sample and optionally track it for live heap profiling.
@@ -368,6 +357,38 @@ fn initialization_panic() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profiling::module_globals::ProfilerGlobals;
+    use core::mem::MaybeUninit;
+
+    struct TestProfilerGlobals(MaybeUninit<ProfilerGlobals>);
+
+    impl TestProfilerGlobals {
+        fn new(mean: u64, seed: u64) -> Self {
+            let mut storage = MaybeUninit::<ProfilerGlobals>::uninit();
+            let globals = storage.as_mut_ptr();
+            let mut stats = AllocationProfilingStats::new(NonZeroU64::new(mean).unwrap());
+            stats.rng = StdRng::seed_from_u64(seed);
+            let next_sample = stats.next_sampling_interval();
+            // SAFETY: initializes the two sampling fields accessed by ProfilerGlobals sampling methods.
+            unsafe {
+                ptr::addr_of_mut!((*globals).allocation_next_sample).write(Cell::new(next_sample));
+                ptr::addr_of_mut!((*globals).allocation_profiling_stats)
+                    .write(core::cell::UnsafeCell::new(MaybeUninit::new(stats)));
+            }
+            Self(storage)
+        }
+
+        fn as_mut_ptr(&mut self) -> *mut ProfilerGlobals {
+            self.0.as_mut_ptr()
+        }
+    }
+
+    impl Drop for TestProfilerGlobals {
+        fn drop(&mut self) {
+            // SAFETY: `allocation_profiling_stats` was initialized in `new` and not yet dropped.
+            unsafe { profiling_stats::gshutdown(self.0.as_mut_ptr()) };
+        }
+    }
 
     #[test]
     fn allocation_sizes_use_initialized_os_page_size() {
@@ -397,11 +418,10 @@ mod tests {
             (1.0, 4),
             (4.0, 4),
         ] {
-            let mut stats = AllocationProfilingStats::new(NonZeroU64::new(mean as u64).unwrap());
-            stats.rng = StdRng::seed_from_u64(42);
-            let mut next_sample = stats.next_sampling_interval();
+            let mut test_globals = TestProfilerGlobals::new(mean as u64, 42);
+            let globals = test_globals.as_mut_ptr();
             let sampled = (0..trials)
-                .filter(|_| stats.should_collect_allocation(&mut next_sample, size))
+                .filter(|_| unsafe { ProfilerGlobals::should_collect(globals, size) })
                 .count();
             let probability = 1.0 - (-(size as f64) / mean).exp();
             let expected = trials as f64 * probability;

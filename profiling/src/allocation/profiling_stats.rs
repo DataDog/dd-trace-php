@@ -9,6 +9,22 @@ use std::num::NonZeroU64;
 use std::sync::atomic::Ordering;
 
 impl ProfilerGlobals {
+    /// Subtracts `len` from `allocation_next_sample` and returns `true` when a
+    /// sample is due (`remaining <= 0`). Callers taking the slow path must call
+    /// [`Self::refill_sampling_interval`] regardless of whether the sample is
+    /// ultimately recorded.
+    ///
+    /// # Safety
+    /// `globals` must point to initialized module globals for the current
+    /// thread, and no other access to its allocation profiling state may be
+    /// active.
+    #[inline(always)]
+    pub unsafe fn advance_next_sample(globals: *mut ProfilerGlobals, len: size_t) -> bool {
+        let remaining = (*globals).allocation_next_sample.get() - len as i64;
+        (*globals).allocation_next_sample.set(remaining);
+        remaining <= 0
+    }
+
     /// Updates the allocation sampling state from the PHP globals.
     ///
     /// # Safety
@@ -17,9 +33,7 @@ impl ProfilerGlobals {
     /// active.
     #[inline(always)]
     pub unsafe fn should_collect(globals: *mut ProfilerGlobals, len: size_t) -> bool {
-        let remaining = (*globals).allocation_next_sample.get() - len as i64;
-        (*globals).allocation_next_sample.set(remaining);
-        if remaining > 0 {
+        if !Self::advance_next_sample(globals, len) {
             return false;
         }
 
