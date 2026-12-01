@@ -22,15 +22,17 @@ static mut GC_MEM_CACHES_HANDLER: zend::InternalFunctionHandler = None;
 type ZendHeapPrepareFn = unsafe fn(heap: *mut zend::_zend_mm_heap) -> c_int;
 type ZendHeapRestoreFn = unsafe fn(heap: *mut zend::_zend_mm_heap, custom_heap: c_int);
 
+/// `#[repr(C)]` fixes field order and keeps struct alignment at 8 bytes.
+/// The preceding fields occupy 48 bytes (`heap_live_enabled` + 7 bytes padding +
+/// three 8-byte function pointers + the 16-byte `(prepare, restore)` pair),
+/// placing `heap` last at offset 48 (`16 * 3`). Together with
+/// `ProfilerGlobals::allocation_profiling_stats.next_sample` right after at
+/// offset 56 (`56..64`), both hot fields sit in one 16-byte-aligned `[48..64)`
+/// block, so any 16-byte-aligned `pemalloc` allocation (`x86_64` and `aarch64`)
+/// keeps them on the same cache line.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct ZendMMState {
-    /// The heap installed in ZendMM at the time we install our custom
-    /// handlers, this is also the heap our custom handlers are installed in.
-    /// We need this in case there is no custom handlers installed prior to us,
-    /// in order to forward our allocation calls to this heap.
-    /// Kept first so it shares a cache line with `ProfilerGlobals::allocation_next_sample`.
-    heap: Option<NonNull<zend::zend_mm_heap>>,
     /// Selects the free/realloc handlers installed for this request.
     heap_live_enabled: bool,
     /// The engine's previous custom allocation function, if there is one.
@@ -40,18 +42,23 @@ pub struct ZendMMState {
     /// The engine's previous custom free function, if there is one.
     prev_custom_mm_free: Option<zend::VmMmCustomFreeFn>,
     prepare_restore_zend_heap: (ZendHeapPrepareFn, ZendHeapRestoreFn),
+    /// The heap installed in ZendMM at the time we install our custom
+    /// handlers, this is also the heap our custom handlers are installed in.
+    /// We need this in case there is no custom handlers installed prior to us,
+    /// in order to forward our allocation calls to this heap.
+    pub(crate) heap: Option<NonNull<zend::zend_mm_heap>>,
 }
 
 impl ZendMMState {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> ZendMMState {
         ZendMMState {
-            heap: None,
             heap_live_enabled: false,
             prev_custom_mm_alloc: None,
             prev_custom_mm_realloc: None,
             prev_custom_mm_free: None,
             prepare_restore_zend_heap: (prepare_zend_heap, restore_zend_heap),
+            heap: None,
         }
     }
 }

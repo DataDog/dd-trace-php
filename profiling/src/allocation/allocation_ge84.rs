@@ -17,15 +17,16 @@ use libc::c_uint;
 #[cfg(feature = "debug_stats")]
 use crate::profiling::allocation::{ALLOCATION_PROFILING_COUNT, ALLOCATION_PROFILING_SIZE};
 
+/// `#[repr(C)]` fixes field order and keeps struct alignment at 8 bytes.
+/// The preceding fields occupy 64 bytes (`heap_live_enabled` + 7 bytes padding +
+/// seven 8-byte function pointers), placing `heap` last at offset 64 (`16 * 4`).
+/// Together with `ProfilerGlobals::allocation_profiling_stats.next_sample` right
+/// after at offset 72 (`72..80`), both hot fields sit in one 16-byte-aligned
+/// `[64..80)` block, so any 16-byte-aligned `pemalloc` allocation (`x86_64` and
+/// `aarch64`) keeps them on the same cache line.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct ZendMMState {
-    /// The heap installed in ZendMM at the time we install our custom
-    /// handlers, this is also the heap our custom handlers are installed in.
-    /// We need this in case there is no custom handlers installed prior to us,
-    /// in order to forward our allocation calls to this heap.
-    /// Kept first so it shares a cache line with `ProfilerGlobals::allocation_next_sample`.
-    heap: Option<NonNull<zend::zend_mm_heap>>,
     /// Selects the free/realloc handlers installed for this request.
     heap_live_enabled: bool,
     /// The engine's previous custom allocation function, if there is one.
@@ -48,6 +49,11 @@ pub struct ZendMMState {
     /// `ZEND_MM_STATE.prev_custom_mm_shutdown` is initialised to a valid function
     /// pointer, otherwise there will be dragons.
     shutdown: unsafe fn(bool, bool),
+    /// The heap installed in ZendMM at the time we install our custom
+    /// handlers, this is also the heap our custom handlers are installed in.
+    /// We need this in case there is no custom handlers installed prior to us,
+    /// in order to forward our allocation calls to this heap.
+    pub(crate) heap: Option<NonNull<zend::zend_mm_heap>>,
 }
 
 unsafe fn alloc_prof_panic_gc() -> size_t {
@@ -62,7 +68,6 @@ impl ZendMMState {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> ZendMMState {
         ZendMMState {
-            heap: None,
             heap_live_enabled: false,
             prev_custom_mm_alloc: None,
             prev_custom_mm_realloc: None,
@@ -71,6 +76,7 @@ impl ZendMMState {
             prev_custom_mm_shutdown: None,
             gc: alloc_prof_panic_gc,
             shutdown: alloc_prof_panic_shutdown,
+            heap: None,
         }
     }
 }
