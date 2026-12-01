@@ -407,6 +407,29 @@ mod tests {
     }
 
     #[test]
+    fn sampling_boundaries_and_overshoot_refill_above_zero() {
+        let mut test_globals = TestProfilerGlobals::new(100, 42);
+        let globals = test_globals.as_mut_ptr();
+
+        unsafe { (*globals).allocation_next_sample.set(10) };
+
+        assert!(!unsafe { ProfilerGlobals::should_collect(globals, 4) });
+        assert_eq!(unsafe { (*globals).allocation_next_sample.get() }, 6);
+
+        // Exact 0 boundary must trigger and refill to a positive countdown.
+        assert!(unsafe { ProfilerGlobals::should_collect(globals, 6) });
+        assert!(unsafe { (*globals).allocation_next_sample.get() } > 0);
+
+        // A huge allocation driving `next_sample` deeply negative must still
+        // refill to `> 0`, not add onto the negative remainder.
+        unsafe { (*globals).allocation_next_sample.set(8) };
+        assert!(unsafe { ProfilerGlobals::advance_next_sample(globals, 10 * 1024 * 1024) });
+        assert!(unsafe { (*globals).allocation_next_sample.get() } < 0);
+        unsafe { ProfilerGlobals::refill_sampling_interval(globals) };
+        assert!(unsafe { (*globals).allocation_next_sample.get() } > 0);
+    }
+
+    #[test]
     fn allocation_sampling_matches_upscaling_probability() {
         let default_mean = DEFAULT_ALLOCATION_SAMPLING_INTERVAL.get() as f64;
         let trials = 100_000;
