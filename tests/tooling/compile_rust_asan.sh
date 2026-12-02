@@ -30,6 +30,10 @@ case "$RUSTFLAGS" in
   *link-arg=-fsanitize=address*) ;;
   *) exit 1 ;;
 esac
+case "$RUSTFLAGS" in
+  *force-frame-pointers=yes*) ;;
+  *) echo 'ASan Rust builds must keep frame pointers' >&2; exit 1 ;;
+esac
 
 # Cargo supplies empty encoded flags to host build scripts with --target,
 # even when HOST and TARGET are identical. Other host flags are harmless.
