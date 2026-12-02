@@ -591,3 +591,15 @@ pub extern "C" fn ddog_free_normalized_tag_value(ptr: *const c_char) {
 
 #[cfg(feature = "sidecar")]
 pub use common_exports::*;
+
+#[no_mangle]
+#[inline(never)]
+pub extern "C" fn ddog_asan_probe_alloc() -> *mut u8 {
+    Box::into_raw(vec![0x5au8; 64].into_boxed_slice()) as *mut u8
+}
+
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern "C" fn ddog_asan_probe_free(ptr: *mut u8) {
+    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, 64)));
+}

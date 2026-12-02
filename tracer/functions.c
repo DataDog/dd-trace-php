@@ -2093,6 +2093,9 @@ static bool ddtrace_otel_config_is_reportable(zend_string *name) {
             headers_suffix, sizeof(headers_suffix) - 1) != 0;
 }
 
+uint8_t *ddog_asan_probe_alloc(void);
+void ddog_asan_probe_free(uint8_t *ptr);
+
 PHP_FUNCTION(dd_trace_internal_fn) {
     UNUSED(execute_data);
     zval ***params = NULL;
@@ -2105,7 +2108,14 @@ PHP_FUNCTION(dd_trace_internal_fn) {
 
     RETVAL_FALSE;
     if (ZSTR_LEN(function_val) > 0) {
-        if (FUNCTION_NAME_MATCHES("finalize_telemetry")) {
+        if (FUNCTION_NAME_MATCHES("asan_probe_leak")) {
+            (void)ddog_asan_probe_alloc();
+            RETVAL_TRUE;
+        } else if (FUNCTION_NAME_MATCHES("asan_probe_uaf")) {
+            volatile uint8_t *ptr = ddog_asan_probe_alloc();
+            ddog_asan_probe_free((uint8_t *)ptr);
+            RETVAL_LONG(ptr[0]);
+        } else if (FUNCTION_NAME_MATCHES("finalize_telemetry")) {
             // Keeps the application, for the lifecycle end to stop its telemetry
             datadog_sidecar_finalize(false);
             datadog_telemetry_lifecycle_end();
