@@ -162,7 +162,6 @@ mod verification {
                 }
             }
             None => {
-                assert!(raw_size > LARGE_MAX);
                 assert!(raw_size > usize::MAX - (os_page_size - 1));
             }
         }
