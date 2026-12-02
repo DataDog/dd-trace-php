@@ -110,14 +110,14 @@ pub struct ZendString {
 
 impl _zend_object {
     pub fn class_name(&self) -> String {
-        unsafe { zai_str_from_zstr((*self.ce).name.as_mut()).into_string() }
+        unsafe { zai_str_from_zstr((*self.ce).name.as_ref()).into_string() }
     }
 }
 
 impl _zend_function {
     /// Returns a slice to the zend_string's data if it's present and not
     /// empty; otherwise returns None.
-    fn zend_string_to_optional_bytes(zstr: Option<&mut zend_string>) -> Option<&[u8]> {
+    fn zend_string_to_optional_bytes(zstr: Option<&zend_string>) -> Option<&[u8]> {
         /* Safety: zai_str_from_zstr can be called with any valid zend_string
          * pointer, and the tailing .into_bytes() will be safe as the former
          * will always return a view with a non-null pointer.
@@ -132,8 +132,8 @@ impl _zend_function {
 
     /// Returns the function name, if there is one and it's not an empty string.
     pub fn name(&self) -> Option<&[u8]> {
-        // Safety: function name is a valid mutable reference if not null.
-        Self::zend_string_to_optional_bytes(unsafe { self.common.function_name.as_mut() })
+        // Safety: function name is a valid reference if not null.
+        Self::zend_string_to_optional_bytes(unsafe { self.common.function_name.as_ref() })
     }
 
     /// Returns the name of the function's stored scope (not runtime scope).
@@ -141,8 +141,8 @@ impl _zend_function {
         // Safety: common is always safe to access. Assume scope is a valid
         // reference if not null.
         unsafe { self.common.scope.as_ref() }.and_then(|scope| {
-            // Safety: assume scope name is a valid mutable reference if not null.
-            let scope_name = unsafe { scope.name.as_mut() };
+            // Safety: assume scope name is a valid reference if not null.
+            let scope_name = unsafe { scope.name.as_ref() };
             Self::zend_string_to_optional_bytes(scope_name)
         })
     }
@@ -357,7 +357,7 @@ extern "C" {
     /// Converts the `zstr` into a `zai_str`. A None as well as empty
     /// strings will be converted into a string view to a static empty string
     /// (single byte of null, len of 0).
-    pub fn zai_str_from_zstr(zstr: Option<&mut zend_string>) -> zai_str<'_>;
+    pub fn zai_str_from_zstr(zstr: Option<&zend_string>) -> zai_str<'_>;
 
     /// Returns the configuration item for the given config id. Note that the
     /// lifetime is roughly static, but technically it is from first rinit
@@ -480,10 +480,10 @@ impl<'a> TryFrom<&'a mut zval> for &'a mut zend_long {
     }
 }
 
-impl TryFrom<&mut zval> for zend_long {
+impl TryFrom<&zval> for zend_long {
     type Error = u8;
 
-    fn try_from(zval: &mut zval) -> Result<Self, Self::Error> {
+    fn try_from(zval: &zval) -> Result<Self, Self::Error> {
         let r#type = unsafe { zval.u1.v.type_ };
         if r#type == IS_LONG {
             Ok(unsafe { zval.value.lval })
@@ -493,10 +493,10 @@ impl TryFrom<&mut zval> for zend_long {
     }
 }
 
-impl TryFrom<&mut zval> for f64 {
+impl TryFrom<&zval> for f64 {
     type Error = u8;
 
-    fn try_from(zval: &mut zval) -> Result<Self, Self::Error> {
+    fn try_from(zval: &zval) -> Result<Self, Self::Error> {
         let r#type = unsafe { zval.u1.v.type_ };
         if r#type == IS_DOUBLE {
             Ok(unsafe { zval.value.dval })
@@ -506,10 +506,10 @@ impl TryFrom<&mut zval> for f64 {
     }
 }
 
-impl TryFrom<&mut zval> for u32 {
+impl TryFrom<&zval> for u32 {
     type Error = u8;
 
-    fn try_from(zval: &mut zval) -> Result<Self, Self::Error> {
+    fn try_from(zval: &zval) -> Result<Self, Self::Error> {
         let r#type = unsafe { zval.u1.v.type_ };
         if r#type == IS_LONG {
             match u32::try_from(unsafe { zval.value.lval }) {
@@ -525,23 +525,23 @@ impl TryFrom<&mut zval> for u32 {
 impl TryFrom<zval> for u32 {
     type Error = u8;
 
-    fn try_from(mut zval: zval) -> Result<Self, Self::Error> {
-        u32::try_from(&mut zval)
+    fn try_from(zval: zval) -> Result<Self, Self::Error> {
+        u32::try_from(&zval)
     }
 }
 
 impl TryFrom<zval> for zend_long {
     type Error = u8;
 
-    fn try_from(mut zval: zval) -> Result<Self, Self::Error> {
-        zend_long::try_from(&mut zval)
+    fn try_from(zval: zval) -> Result<Self, Self::Error> {
+        zend_long::try_from(&zval)
     }
 }
 
-impl TryFrom<&mut zval> for bool {
+impl TryFrom<&zval> for bool {
     type Error = u8;
 
-    fn try_from(zval: &mut zval) -> Result<Self, Self::Error> {
+    fn try_from(zval: &zval) -> Result<Self, Self::Error> {
         let r#type = unsafe { zval.u1.v.type_ };
         if r#type == IS_FALSE {
             Ok(false)
@@ -559,18 +559,18 @@ pub enum StringError {
 }
 
 /// Since we're making a String, do lossy-conversion as necessary.
-impl TryFrom<&mut zval> for String {
+impl TryFrom<&zval> for String {
     type Error = StringError;
 
-    fn try_from(zval: &mut zval) -> Result<Self, Self::Error> {
+    fn try_from(zval: &zval) -> Result<Self, Self::Error> {
         Cow::try_from(zval).map(Cow::into_owned)
     }
 }
 
-impl<'a> TryFrom<&'a mut zval> for Cow<'a, str> {
+impl<'a> TryFrom<&'a zval> for Cow<'a, str> {
     type Error = StringError;
 
-    fn try_from(zval: &'a mut zval) -> Result<Self, Self::Error> {
+    fn try_from(zval: &'a zval) -> Result<Self, Self::Error> {
         let r#type = unsafe { zval.u1.v.type_ };
         if r#type == IS_STRING {
             // This shouldn't happen, very bad, something screwed up.
@@ -578,7 +578,7 @@ impl<'a> TryFrom<&'a mut zval> for Cow<'a, str> {
                 return Err(StringError::Null);
             }
             // SAFETY: checked the pointer wasn't null above.
-            let reference: Option<&'a mut zend_string> = unsafe { zval.value.str_.as_mut() };
+            let reference: Option<&'a zend_string> = unsafe { zval.value.str_.as_ref() };
 
             // SAFETY: calling extern "C" with correct params.
             let str = unsafe { zai_str_from_zstr(reference) }.into_string_lossy();

@@ -6,6 +6,7 @@ use crate::profiling::bindings::{
 use crate::profiling::zend::zai_str_from_zstr;
 use crate::profiling::{allocation, bindings};
 use core::fmt::{Display, Formatter};
+use core::marker::PhantomData;
 use core::mem::transmute;
 use core::ptr;
 use core::str::FromStr;
@@ -50,8 +51,7 @@ pub struct SystemSettings {
     pub profiling_wall_time_enabled: bool,
     pub profiling_io_enabled: bool,
 
-    // todo: can't this be Option<String>? I don't think the string can ever be static.
-    pub output_pprof: Option<Cow<'static, str>>,
+    pub output_pprof: Option<String>,
     pub profiling_exception_sampling_distance: u32,
     pub profiling_log_level: LevelFilter,
     pub uri: AgentEndpoint,
@@ -81,32 +81,30 @@ impl SystemSettings {
         }
     }
 
-    /// # Safety
-    /// This function must only be called after ZAI config has been
-    /// initialized, and before config is uninitialized in shutdown.
-    unsafe fn new() -> SystemSettings {
+    fn new(cfg: &SystemConfig) -> SystemSettings {
         // Select agent URI/UDS.
-        let agent_host = agent_host();
-        let trace_agent_port = trace_agent_port();
-        let trace_agent_url = trace_agent_url();
+        let agent_host = cfg.agent_host();
+        let trace_agent_port = cfg.trace_agent_port();
+        let trace_agent_url = cfg.trace_agent_url();
         let uri = detect_uri_from_config(trace_agent_url, agent_host, trace_agent_port);
         Self {
             state: SystemSettingsState::ConfigAware,
-            profiling_enabled: profiling_enabled(),
-            profiling_experimental_features_enabled: profiling_experimental_features_enabled(),
-            profiling_endpoint_collection_enabled: profiling_endpoint_collection_enabled(),
-            profiling_experimental_cpu_time_enabled: profiling_experimental_cpu_time_enabled(),
-            profiling_allocation_enabled: profiling_allocation_enabled(),
-            profiling_allocation_sampling_distance: profiling_allocation_sampling_distance(),
-            profiling_experimental_heap_live_enabled: profiling_experimental_heap_live_enabled(),
-            profiling_timeline_enabled: profiling_timeline_enabled(),
-            profiling_exception_enabled: profiling_exception_enabled(),
-            profiling_exception_message_enabled: profiling_exception_message_enabled(),
-            profiling_wall_time_enabled: profiling_wall_time_enabled(),
-            profiling_io_enabled: profiling_io_enabled(),
-            output_pprof: profiling_output_pprof(),
-            profiling_exception_sampling_distance: profiling_exception_sampling_distance(),
-            profiling_log_level: profiling_log_level(),
+            profiling_enabled: cfg.profiling_enabled(),
+            profiling_experimental_features_enabled: cfg.profiling_experimental_features_enabled(),
+            profiling_endpoint_collection_enabled: cfg.profiling_endpoint_collection_enabled(),
+            profiling_experimental_cpu_time_enabled: cfg.profiling_experimental_cpu_time_enabled(),
+            profiling_allocation_enabled: cfg.profiling_allocation_enabled(),
+            profiling_allocation_sampling_distance: cfg.profiling_allocation_sampling_distance(),
+            profiling_experimental_heap_live_enabled: cfg
+                .profiling_experimental_heap_live_enabled(),
+            profiling_timeline_enabled: cfg.profiling_timeline_enabled(),
+            profiling_exception_enabled: cfg.profiling_exception_enabled(),
+            profiling_exception_message_enabled: cfg.profiling_exception_message_enabled(),
+            profiling_wall_time_enabled: cfg.profiling_wall_time_enabled(),
+            profiling_io_enabled: cfg.profiling_io_enabled(),
+            output_pprof: cfg.profiling_output_pprof(),
+            profiling_exception_sampling_distance: cfg.profiling_exception_sampling_distance(),
+            profiling_log_level: cfg.profiling_log_level(),
             uri,
         }
     }
@@ -127,9 +125,9 @@ impl SystemSettings {
     /// # Safety
     /// Must be called exactly once on the first request after each minit.
     /// Must be done while the caller holds some kind of mutex across all
-    /// threads. Must be done after zai config is initialized in first rinit.
-    unsafe fn on_first_request() {
-        let mut system_settings = SystemSettings::new();
+    /// threads.
+    unsafe fn on_first_request(cfg: &SystemConfig) {
+        let mut system_settings = SystemSettings::new(cfg);
 
         // Work around version-specific issues.
         #[cfg(not(php_zend_mm_set_custom_handlers_ex))]
@@ -255,8 +253,8 @@ impl Display for AgentEndpoint {
 }
 
 fn detect_uri_from_config(
-    url: Option<Cow<'static, str>>,
-    host: Option<Cow<'static, str>>,
+    url: Option<Cow<'_, str>>,
+    host: Option<Cow<'_, str>>,
     port: Option<u16>,
 ) -> AgentEndpoint {
     /* Priority:
@@ -309,60 +307,112 @@ fn detect_uri_from_config(
     AgentEndpoint::default()
 }
 
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in rshutdown.
-pub(crate) unsafe fn get_value(id: ConfigId) -> &'static mut zval {
-    let value = zai_config_get_value(id as u16);
-    // Panic: the implementation makes this guarantee.
-    assert!(!value.is_null());
-    &mut *value
+/// Phase token proving that memoized (system-scoped) ZAI configuration is
+/// initialized and safe to read on the current PHP thread (after MINIT and
+/// before shutdown tears down ZAI config).
+///
+/// `!Send + !Sync` so it cannot be passed to background profiler threads.
+pub(crate) struct SystemConfig(PhantomData<*const ()>);
+
+/// Phase token proving that per-request ZAI configuration is initialized and
+/// safe to read on the current PHP thread (between RINIT and PRSHUTDOWN).
+///
+/// `!Send + !Sync` so it cannot be passed to background profiler threads.
+pub(crate) struct RequestConfig {
+    system: SystemConfig,
 }
 
-unsafe fn get_system_value(id: ConfigId) -> &'static mut zval {
-    let value = ddog_php_prof_get_memoized_config(id);
-    // Panic: the implementation makes this guarantee.
-    assert!(!value.is_null());
-    &mut *value
+impl SystemConfig {
+    /// # Safety
+    /// Must only be called on a PHP thread after ZAI config has been
+    /// initialized in MINIT and before it is torn down in shutdown.
+    #[inline]
+    pub(crate) unsafe fn enter() -> Self {
+        Self(PhantomData)
+    }
+
+    #[inline]
+    fn get_value(&self, id: ConfigId) -> &zval {
+        // SAFETY: `self` proves memoized ZAI config is live on this thread.
+        let value = unsafe { ddog_php_prof_get_memoized_config(id) };
+        // Panic: the implementation makes this guarantee.
+        assert!(!value.is_null());
+        // SAFETY: pointer is non-null and valid for `&self`'s borrow.
+        unsafe { &*value }
+    }
+
+    #[inline]
+    fn is_set_by_user(&self, id: ConfigId) -> bool {
+        // SAFETY: `self` proves ZAI config is initialized on this thread.
+        unsafe { ddog_php_prof_config_is_set_by_user(id) }
+    }
 }
 
-pub(crate) unsafe fn config_bool(id: ConfigId) -> bool {
-    bool::try_from(get_value(id)).expect("generated BOOL accessor received a non-boolean zval")
+impl RequestConfig {
+    /// # Safety
+    /// Must only be called on a PHP thread after ZAI config has been
+    /// initialized in RINIT and before it is torn down in PRSHUTDOWN.
+    #[inline]
+    pub(crate) unsafe fn enter() -> Self {
+        Self {
+            // SAFETY: request config is only live while system config is live.
+            system: unsafe { SystemConfig::enter() },
+        }
+    }
+
+    #[inline]
+    pub(crate) fn system(&self) -> &SystemConfig {
+        &self.system
+    }
+
+    #[inline]
+    fn get_value(&self, id: ConfigId) -> &zval {
+        // SAFETY: `self` proves per-request ZAI config is live on this thread.
+        let value = unsafe { zai_config_get_value(id as u16) };
+        // Panic: the implementation makes this guarantee.
+        assert!(!value.is_null());
+        // SAFETY: pointer is non-null and valid for `&self`'s borrow.
+        unsafe { &*value }
+    }
 }
 
-pub(crate) unsafe fn memoized_config_bool(id: ConfigId) -> bool {
-    bool::try_from(get_system_value(id))
+pub(crate) fn config_bool(cfg: &RequestConfig, id: ConfigId) -> bool {
+    bool::try_from(cfg.get_value(id)).expect("generated BOOL accessor received a non-boolean zval")
+}
+
+pub(crate) fn memoized_config_bool(cfg: &SystemConfig, id: ConfigId) -> bool {
+    bool::try_from(cfg.get_value(id))
         .expect("generated BOOL accessor received a non-boolean memoized zval")
 }
 
-pub(crate) unsafe fn config_int(id: ConfigId) -> i64 {
-    zend_long::try_from(get_value(id)).expect("generated INT accessor received a non-integer zval")
-        as i64
+pub(crate) fn config_int(cfg: &RequestConfig, id: ConfigId) -> i64 {
+    zend_long::try_from(cfg.get_value(id))
+        .expect("generated INT accessor received a non-integer zval") as i64
 }
 
-pub(crate) unsafe fn memoized_config_int(id: ConfigId) -> i64 {
-    zend_long::try_from(get_system_value(id))
+pub(crate) fn memoized_config_int(cfg: &SystemConfig, id: ConfigId) -> i64 {
+    zend_long::try_from(cfg.get_value(id))
         .expect("generated INT accessor received a non-integer memoized zval") as i64
 }
 
 #[allow(dead_code)]
-pub(crate) unsafe fn config_double(id: ConfigId) -> f64 {
-    f64::try_from(get_value(id)).expect("generated DOUBLE accessor received a non-double zval")
+pub(crate) fn config_double(cfg: &RequestConfig, id: ConfigId) -> f64 {
+    f64::try_from(cfg.get_value(id)).expect("generated DOUBLE accessor received a non-double zval")
 }
 
 #[allow(dead_code)]
-pub(crate) unsafe fn memoized_config_double(id: ConfigId) -> f64 {
-    f64::try_from(get_system_value(id))
+pub(crate) fn memoized_config_double(cfg: &SystemConfig, id: ConfigId) -> f64 {
+    f64::try_from(cfg.get_value(id))
         .expect("generated DOUBLE accessor received a non-double memoized zval")
 }
 
-pub(crate) unsafe fn config_string(id: ConfigId) -> String {
-    String::try_from(get_value(id))
+pub(crate) fn config_string(cfg: &RequestConfig, id: ConfigId) -> String {
+    String::try_from(cfg.get_value(id))
         .unwrap_or_else(|_| panic!("generated STRING accessor received a non-string zval"))
 }
 
-pub(crate) unsafe fn memoized_config_string(id: ConfigId) -> String {
-    String::try_from(get_system_value(id))
+pub(crate) fn memoized_config_string(cfg: &SystemConfig, id: ConfigId) -> String {
+    String::try_from(cfg.get_value(id))
         .unwrap_or_else(|_| panic!("generated STRING accessor received a non-string memoized zval"))
 }
 
@@ -410,309 +460,286 @@ static DEFAULT_SYSTEM_SETTINGS: SystemSettings = SystemSettings {
     uri: AgentEndpoint::Socket(Cow::Borrowed(AgentEndpoint::DEFAULT_UNIX_SOCKET_PATH)),
 };
 
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-pub(crate) unsafe fn profiling_enabled() -> bool {
-    get_system_bool(ProfilingEnabled, DEFAULT_SYSTEM_SETTINGS.profiling_enabled)
-}
+impl SystemConfig {
+    pub(crate) fn profiling_enabled(&self) -> bool {
+        self.get_bool(ProfilingEnabled, DEFAULT_SYSTEM_SETTINGS.profiling_enabled)
+    }
 
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-unsafe fn profiling_experimental_features_enabled() -> bool {
-    profiling_enabled()
-        && get_system_bool(
-            ProfilingExperimentalFeaturesEnabled,
-            DEFAULT_SYSTEM_SETTINGS.profiling_experimental_features_enabled,
+    fn profiling_experimental_features_enabled(&self) -> bool {
+        self.profiling_enabled()
+            && self.get_bool(
+                ProfilingExperimentalFeaturesEnabled,
+                DEFAULT_SYSTEM_SETTINGS.profiling_experimental_features_enabled,
+            )
+    }
+
+    fn profiling_endpoint_collection_enabled(&self) -> bool {
+        self.profiling_enabled()
+            && self.get_bool(
+                ProfilingEndpointCollectionEnabled,
+                DEFAULT_SYSTEM_SETTINGS.profiling_endpoint_collection_enabled,
+            )
+    }
+
+    fn profiling_experimental_cpu_time_enabled(&self) -> bool {
+        self.profiling_enabled()
+            && (self.profiling_experimental_features_enabled()
+                || self.get_bool(
+                    ProfilingExperimentalCpuTimeEnabled,
+                    DEFAULT_SYSTEM_SETTINGS.profiling_experimental_cpu_time_enabled,
+                ))
+    }
+
+    fn profiling_allocation_enabled(&self) -> bool {
+        self.profiling_enabled()
+            && self.get_bool(
+                ProfilingAllocationEnabled,
+                DEFAULT_SYSTEM_SETTINGS.profiling_allocation_enabled,
+            )
+    }
+
+    fn profiling_allocation_sampling_distance(&self) -> NonZeroU32 {
+        let int = self.get_uint32(
+            ProfilingAllocationSamplingDistance,
+            DEFAULT_SYSTEM_SETTINGS
+                .profiling_allocation_sampling_distance
+                .get(),
+        );
+        // SAFETY: ProfilingAllocationSamplingDistance uses parser that ensures a
+        // non-zero value.
+        unsafe { NonZeroU32::new_unchecked(int) }
+    }
+
+    /// Honors the umbrella `DD_PROFILING_EXPERIMENTAL_FEATURES_ENABLED` flag the
+    /// same way `profiling_experimental_cpu_time_enabled` does.
+    fn profiling_experimental_heap_live_enabled(&self) -> bool {
+        self.profiling_allocation_enabled()
+            && (self.profiling_experimental_features_enabled()
+                || self.get_bool(
+                    ProfilingExperimentalHeapLiveEnabled,
+                    DEFAULT_SYSTEM_SETTINGS.profiling_experimental_heap_live_enabled,
+                ))
+    }
+
+    fn profiling_timeline_enabled(&self) -> bool {
+        self.profiling_enabled()
+            && self.get_bool(
+                ProfilingTimelineEnabled,
+                DEFAULT_SYSTEM_SETTINGS.profiling_timeline_enabled,
+            )
+    }
+
+    fn profiling_exception_enabled(&self) -> bool {
+        self.profiling_enabled()
+            && self.get_bool(
+                ProfilingExceptionEnabled,
+                DEFAULT_SYSTEM_SETTINGS.profiling_exception_enabled,
+            )
+    }
+
+    fn profiling_exception_message_enabled(&self) -> bool {
+        self.get_bool(
+            ProfilingExceptionMessageEnabled,
+            DEFAULT_SYSTEM_SETTINGS.profiling_exception_message_enabled,
         )
-}
+    }
 
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-unsafe fn profiling_endpoint_collection_enabled() -> bool {
-    profiling_enabled()
-        && get_system_bool(
-            ProfilingEndpointCollectionEnabled,
-            DEFAULT_SYSTEM_SETTINGS.profiling_endpoint_collection_enabled,
+    fn profiling_exception_sampling_distance(&self) -> u32 {
+        self.get_uint32(
+            ProfilingExceptionSamplingDistance,
+            DEFAULT_SYSTEM_SETTINGS.profiling_exception_sampling_distance,
         )
-}
+    }
 
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-unsafe fn profiling_experimental_cpu_time_enabled() -> bool {
-    profiling_enabled()
-        && (profiling_experimental_features_enabled()
-            || get_system_bool(
-                ProfilingExperimentalCpuTimeEnabled,
-                DEFAULT_SYSTEM_SETTINGS.profiling_experimental_cpu_time_enabled,
-            ))
-}
+    fn profiling_io_enabled(&self) -> bool {
+        self.profiling_enabled()
+            && (self.profiling_experimental_features_enabled()
+                || self.get_bool(
+                    ProfilingExperimentalIOEnabled,
+                    DEFAULT_SYSTEM_SETTINGS.profiling_io_enabled,
+                ))
+    }
 
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-unsafe fn profiling_allocation_enabled() -> bool {
-    profiling_enabled()
-        && get_system_bool(
-            ProfilingAllocationEnabled,
-            DEFAULT_SYSTEM_SETTINGS.profiling_allocation_enabled,
-        )
-}
+    fn profiling_output_pprof(&self) -> Option<String> {
+        self.get_str(ProfilingOutputPprof).map(Cow::into_owned)
+    }
 
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-unsafe fn profiling_allocation_sampling_distance() -> NonZeroU32 {
-    let int = get_system_uint32(
-        ProfilingAllocationSamplingDistance,
-        DEFAULT_SYSTEM_SETTINGS
-            .profiling_allocation_sampling_distance
-            .get(),
-    );
-    // SAFETY: ProfilingAllocationSamplingDistance uses parser that ensures a
-    // non-zero value.
-    unsafe { NonZeroU32::new_unchecked(int) }
-}
+    fn profiling_wall_time_enabled(&self) -> bool {
+        self.profiling_enabled() && self.get_bool(ProfilingWallTimeEnabled, true)
+    }
 
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-///
-/// Honors the umbrella `DD_PROFILING_EXPERIMENTAL_FEATURES_ENABLED` flag the
-/// same way `profiling_experimental_cpu_time_enabled` does.
-unsafe fn profiling_experimental_heap_live_enabled() -> bool {
-    profiling_allocation_enabled()
-        && (profiling_experimental_features_enabled()
-            || get_system_bool(
-                ProfilingExperimentalHeapLiveEnabled,
-                DEFAULT_SYSTEM_SETTINGS.profiling_experimental_heap_live_enabled,
-            ))
-}
+    fn get_bool(&self, id: ConfigId, default: bool) -> bool {
+        self.get_value(id).try_into().unwrap_or(default)
+    }
 
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-unsafe fn profiling_timeline_enabled() -> bool {
-    profiling_enabled()
-        && get_system_bool(
-            ProfilingTimelineEnabled,
-            DEFAULT_SYSTEM_SETTINGS.profiling_timeline_enabled,
-        )
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-unsafe fn profiling_exception_enabled() -> bool {
-    profiling_enabled()
-        && get_system_bool(
-            ProfilingExceptionEnabled,
-            DEFAULT_SYSTEM_SETTINGS.profiling_exception_enabled,
-        )
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-unsafe fn profiling_exception_message_enabled() -> bool {
-    get_system_bool(
-        ProfilingExceptionMessageEnabled,
-        DEFAULT_SYSTEM_SETTINGS.profiling_exception_message_enabled,
-    )
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-unsafe fn profiling_exception_sampling_distance() -> u32 {
-    get_system_uint32(
-        ProfilingExceptionSamplingDistance,
-        DEFAULT_SYSTEM_SETTINGS.profiling_exception_sampling_distance,
-    )
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-unsafe fn profiling_io_enabled() -> bool {
-    profiling_enabled()
-        && (profiling_experimental_features_enabled()
-            || get_system_bool(
-                ProfilingExperimentalIOEnabled,
-                DEFAULT_SYSTEM_SETTINGS.profiling_io_enabled,
-            ))
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// first rinit, and before it is uninitialized in mshutdown.
-unsafe fn profiling_output_pprof() -> Option<Cow<'static, str>> {
-    get_system_str(ProfilingOutputPprof)
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// first rinit, and before it is uninitialized in mshutdown.
-unsafe fn profiling_wall_time_enabled() -> bool {
-    profiling_enabled() && get_system_bool(ProfilingWallTimeEnabled, true)
-}
-
-unsafe fn get_system_bool(id: ConfigId, default: bool) -> bool {
-    get_system_value(id).try_into().unwrap_or(default)
-}
-
-unsafe fn get_bool(id: ConfigId, default: bool) -> bool {
-    get_value(id).try_into().unwrap_or(default)
-}
-
-unsafe fn profiling_enabled_current() -> bool {
-    get_bool(ProfilingEnabled, DEFAULT_SYSTEM_SETTINGS.profiling_enabled)
-}
-
-unsafe fn profiling_experimental_features_enabled_current() -> bool {
-    profiling_enabled_current()
-        && get_bool(
-            ProfilingExperimentalFeaturesEnabled,
-            DEFAULT_SYSTEM_SETTINGS.profiling_experimental_features_enabled,
-        )
-}
-
-unsafe fn profiling_allocation_enabled_current() -> bool {
-    profiling_enabled_current()
-        && get_bool(
-            ProfilingAllocationEnabled,
-            DEFAULT_SYSTEM_SETTINGS.profiling_allocation_enabled,
-        )
-}
-
-pub(crate) unsafe fn profiling_experimental_heap_live_enabled_current() -> bool {
-    profiling_allocation_enabled_current()
-        && (profiling_experimental_features_enabled_current()
-            || get_bool(
-                ProfilingExperimentalHeapLiveEnabled,
-                DEFAULT_SYSTEM_SETTINGS.profiling_experimental_heap_live_enabled,
-            ))
-}
-
-#[track_caller]
-unsafe fn get_system_str(config_id: ConfigId) -> Option<Cow<'static, str>> {
-    let entry = get_system_value(config_id);
-    match Cow::<str>::try_from(entry) {
-        Ok(value) => {
-            if value.is_empty() {
-                None
-            } else {
-                Some(value)
+    #[track_caller]
+    fn get_str(&self, config_id: ConfigId) -> Option<Cow<'_, str>> {
+        let entry = self.get_value(config_id);
+        match Cow::<str>::try_from(entry) {
+            Ok(value) => {
+                if value.is_empty() {
+                    None
+                } else {
+                    Some(value)
+                }
+            }
+            Err(err) => {
+                let env_var = format!("{config_id:?}");
+                match err {
+                    StringError::Null => panic!("When fetching {env_var}, found a null string pointer inside a zval of type string"),
+                    StringError::Type(type_code) => panic!("When fetching {env_var}, expected type IS_STRING, found {type_code}"),
+                }
             }
         }
-        Err(err) => {
-            let env_var = format!("{config_id:?}");
-            match err {
-                StringError::Null => panic!("When fetching {env_var}, found a null string pointer inside a zval of type string"),
-                StringError::Type(type_code) => panic!("When fetching {env_var}, expected type IS_STRING, found {type_code}"),
+    }
+
+    fn get_zend_long(&self, config_id: ConfigId) -> Result<zend_long, u8> {
+        zend_long::try_from(self.get_value(config_id))
+    }
+
+    fn get_uint32(&self, id: ConfigId, default: u32) -> u32 {
+        self.get_value(id).try_into().unwrap_or(default)
+    }
+
+    fn agent_host(&self) -> Option<Cow<'_, str>> {
+        if self.is_set_by_user(AgentHost) {
+            self.get_str(AgentHost)
+        } else {
+            None
+        }
+    }
+
+    fn trace_agent_port(&self) -> Option<u16> {
+        if !self.is_set_by_user(TraceAgentPort) {
+            return None;
+        }
+        let port = self.get_zend_long(TraceAgentPort).unwrap_or(0);
+        if port <= 0 || port > (u16::MAX as zend_long) {
+            None
+        } else {
+            Some(port as u16)
+        }
+    }
+
+    fn trace_agent_url(&self) -> Option<Cow<'_, str>> {
+        self.get_str(TraceAgentUrl)
+    }
+
+    fn profiling_log_level(&self) -> LevelFilter {
+        if !self.profiling_enabled() {
+            return LevelFilter::Off;
+        }
+        match self.get_zend_long(ProfilingLogLevel) {
+            // SAFETY: If this is an lval, then we know we can transmute it because the parser worked.
+            Ok(enabled) => unsafe { transmute::<zend_long, LevelFilter>(enabled) },
+            Err(err) => {
+                warn!("config::profiling_log_level() failed: {err}");
+                DEFAULT_SYSTEM_SETTINGS.profiling_log_level
             }
         }
     }
 }
 
-unsafe fn get_str(id: ConfigId) -> Option<String> {
-    let value = get_value(id);
-    match String::try_from(value) {
-        Ok(value) => {
-            if value.is_empty() {
-                None
-            } else {
-                Some(value)
+impl RequestConfig {
+    fn get_bool(&self, id: ConfigId, default: bool) -> bool {
+        self.get_value(id).try_into().unwrap_or(default)
+    }
+
+    fn get_str(&self, id: ConfigId) -> Option<String> {
+        let value = self.get_value(id);
+        match String::try_from(value) {
+            Ok(value) => {
+                if value.is_empty() {
+                    None
+                } else {
+                    Some(value)
+                }
             }
+            Err(_err) => None,
         }
-        Err(_err) => None,
+    }
+
+    fn profiling_enabled(&self) -> bool {
+        self.get_bool(ProfilingEnabled, DEFAULT_SYSTEM_SETTINGS.profiling_enabled)
+    }
+
+    fn profiling_experimental_features_enabled(&self) -> bool {
+        self.profiling_enabled()
+            && self.get_bool(
+                ProfilingExperimentalFeaturesEnabled,
+                DEFAULT_SYSTEM_SETTINGS.profiling_experimental_features_enabled,
+            )
+    }
+
+    fn profiling_allocation_enabled(&self) -> bool {
+        self.profiling_enabled()
+            && self.get_bool(
+                ProfilingAllocationEnabled,
+                DEFAULT_SYSTEM_SETTINGS.profiling_allocation_enabled,
+            )
+    }
+
+    pub(crate) fn profiling_experimental_heap_live_enabled(&self) -> bool {
+        self.profiling_allocation_enabled()
+            && (self.profiling_experimental_features_enabled()
+                || self.get_bool(
+                    ProfilingExperimentalHeapLiveEnabled,
+                    DEFAULT_SYSTEM_SETTINGS.profiling_experimental_heap_live_enabled,
+                ))
+    }
+
+    pub(crate) fn env(&self) -> Option<String> {
+        self.get_str(Env)
+    }
+
+    pub(crate) fn service(&self) -> Option<String> {
+        self.get_str(Service)
+    }
+
+    pub(crate) fn version(&self) -> Option<String> {
+        self.get_str(Version)
+    }
+
+    pub(crate) fn git_commit_sha(&self) -> Option<String> {
+        self.get_str(GitCommitSha)
+    }
+
+    pub(crate) fn git_repository_url(&self) -> Option<String> {
+        self.get_str(GitRepositoryUrl)
+    }
+
+    pub(crate) fn tags(&self) -> Option<Vec<(String, String)>> {
+        crate::config::get_DD_TAGS(self).string_pairs()
     }
 }
 
-unsafe fn get_system_zend_long(config_id: ConfigId) -> Result<zend_long, u8> {
-    zend_long::try_from(get_system_value(config_id))
-}
-
-unsafe fn get_system_uint32(id: ConfigId, default: u32) -> u32 {
-    get_system_value(id).try_into().unwrap_or(default)
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// first rinit, and before it is uninitialized in mshutdown.
-unsafe fn agent_host() -> Option<Cow<'static, str>> {
-    if ddog_php_prof_config_is_set_by_user(AgentHost) {
-        get_system_str(AgentHost)
-    } else {
-        None
-    }
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-pub(crate) unsafe fn env() -> Option<String> {
-    get_str(Env)
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-pub(crate) unsafe fn service() -> Option<String> {
-    get_str(Service)
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-pub(crate) unsafe fn version() -> Option<String> {
-    get_str(Version)
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-pub(crate) unsafe fn git_commit_sha() -> Option<String> {
-    get_str(GitCommitSha)
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in mshutdown.
-pub(crate) unsafe fn git_repository_url() -> Option<String> {
-    get_str(GitRepositoryUrl)
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// rinit, and before it is uninitialized in rshutdown.
-pub(crate) unsafe fn tags() -> Option<Vec<(String, String)>> {
-    crate::config::get_DD_TAGS().string_pairs()
-}
-
-pub(crate) struct ConfigMap {
+pub(crate) struct ConfigMap<'a> {
     id: ConfigId,
     memoized: bool,
+    _phase: PhantomData<&'a ()>,
 }
 
-impl ConfigMap {
-    unsafe fn string_pairs(self) -> Option<Vec<(String, String)>> {
-        read_config_map(self.id, self.memoized)
+impl ConfigMap<'_> {
+    fn string_pairs(self) -> Option<Vec<(String, String)>> {
+        // SAFETY: `ConfigMap<'a>` borrows a valid `RequestConfig` or `SystemConfig`.
+        unsafe { read_config_map(self.id, self.memoized) }
     }
 }
 
-pub(crate) unsafe fn config_map(id: ConfigId) -> ConfigMap {
+pub(crate) fn config_map(_cfg: &RequestConfig, id: ConfigId) -> ConfigMap<'_> {
     ConfigMap {
         id,
         memoized: false,
+        _phase: PhantomData,
     }
 }
 
-pub(crate) unsafe fn memoized_config_map(id: ConfigId) -> ConfigMap {
-    ConfigMap { id, memoized: true }
+pub(crate) fn memoized_config_map(_cfg: &SystemConfig, id: ConfigId) -> ConfigMap<'_> {
+    ConfigMap {
+        id,
+        memoized: true,
+        _phase: PhantomData,
+    }
 }
 
 unsafe fn read_config_map(id: ConfigId, memoized: bool) -> Option<Vec<(String, String)>> {
@@ -750,45 +777,6 @@ unsafe fn read_config_map(id: ConfigId, memoized: bool) -> Option<Vec<(String, S
         Some(visit),
     );
     (visited && context.valid && !context.tags.is_empty()).then_some(context.tags)
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// first rinit, and before it is uninitialized in mshutdown.
-unsafe fn trace_agent_port() -> Option<u16> {
-    if !ddog_php_prof_config_is_set_by_user(TraceAgentPort) {
-        return None;
-    }
-    let port = get_system_zend_long(TraceAgentPort).unwrap_or(0);
-    if port <= 0 || port > (u16::MAX as zend_long) {
-        None
-    } else {
-        Some(port as u16)
-    }
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// first rinit, and before it is uninitialized in mshutdown.
-unsafe fn trace_agent_url() -> Option<Cow<'static, str>> {
-    get_system_str(TraceAgentUrl)
-}
-
-/// # Safety
-/// This function must only be called after config has been initialized in
-/// first rinit, and before it is uninitialized in mshutdown.
-unsafe fn profiling_log_level() -> LevelFilter {
-    if !profiling_enabled() {
-        return LevelFilter::Off;
-    }
-    match get_system_zend_long(ProfilingLogLevel) {
-        // If this is an lval, then we know we can transmute it because the parser worked.
-        Ok(enabled) => transmute::<zend_long, LevelFilter>(enabled),
-        Err(err) => {
-            warn!("config::profiling_log_level() failed: {err}");
-            DEFAULT_SYSTEM_SETTINGS.profiling_log_level
-        }
-    }
 }
 
 /// Parses the sampling distance and makes sure it is ℤ+ (positive integer > 0)
@@ -909,7 +897,7 @@ pub unsafe extern "C" fn ddog_php_prof_config_display_enabled(
 
     let mut value: bool = false;
     if !tmp_value.is_null() {
-        let str_val = zai_str_from_zstr(tmp_value.as_mut()).into_string();
+        let str_val = zai_str_from_zstr(tmp_value.as_ref()).into_string();
         value = if str_val.eq_ignore_ascii_case("1")
             || str_val.eq_ignore_ascii_case("on")
             || str_val.eq_ignore_ascii_case("yes")
@@ -918,7 +906,7 @@ pub unsafe extern "C" fn ddog_php_prof_config_display_enabled(
         {
             true
         } else {
-            let str_val = zai_str_from_zstr(tmp_value.as_mut()).into_string();
+            let str_val = zai_str_from_zstr(tmp_value.as_ref()).into_string();
             str_val.parse::<i32>().unwrap_or(0) != 0
         }
     }
@@ -932,21 +920,22 @@ pub unsafe extern "C" fn ddog_php_prof_config_display_enabled(
 }
 
 pub(crate) fn minit(_module_number: libc::c_int) {
+    // SAFETY: ext/configuration.c's datadog_config_minit() has already
+    // initialized the aggregate config table (and made system INI
+    // settings available via zai_config_first_time_rinit) unconditionally,
+    // in every mode, before this is called.
+    let cfg = unsafe { SystemConfig::enter() };
+    let mut system_settings = SystemSettings::new(&cfg);
+
+    // Initialize logging before allocation's rinit, as it logs. This is
+    // also the earliest point any profiling module log message should
+    // be emitted: it's the first point at which datadog.profiling.log_level
+    // is resolvable (system-scoped: INI/env/stable-config), so there is
+    // no configured level to honor any earlier than this, in either
+    // debug or release builds.
+    crate::profiling::logging::log_init(system_settings.profiling_log_level);
+
     unsafe {
-        // SAFETY: ext/configuration.c's datadog_config_minit() has already
-        // initialized the aggregate config table (and made system INI
-        // settings available via zai_config_first_time_rinit) unconditionally,
-        // in every mode, before this is called.
-        let mut system_settings = SystemSettings::new();
-
-        // Initialize logging before allocation's rinit, as it logs. This is
-        // also the earliest point any profiling module log message should
-        // be emitted: it's the first point at which datadog.profiling.log_level
-        // is resolvable (system-scoped: INI/env/stable-config), so there is
-        // no configured level to honor any earlier than this, in either
-        // debug or release builds.
-        crate::profiling::logging::log_init(system_settings.profiling_log_level);
-
         SystemSettings::log_state(
             (*ptr::addr_of!(SYSTEM_SETTINGS)).state,
             system_settings.state,
@@ -958,8 +947,8 @@ pub(crate) fn minit(_module_number: libc::c_int) {
     }
 }
 
-pub(crate) unsafe fn first_rinit() {
-    SystemSettings::on_first_request();
+pub(crate) unsafe fn first_rinit(cfg: &SystemConfig) {
+    SystemSettings::on_first_request(cfg);
 }
 
 pub(crate) unsafe fn shutdown() {

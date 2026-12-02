@@ -83,7 +83,7 @@ fn collect_exception(
 
     let message = if collect_message {
         Some(unsafe {
-            zend::zai_str_from_zstr(zend::zai_exception_message(exception).as_mut()).into_string()
+            zend::zai_str_from_zstr(zend::zai_exception_message(exception).as_ref()).into_string()
         })
     } else {
         None
