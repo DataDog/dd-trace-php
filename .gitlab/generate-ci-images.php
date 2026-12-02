@@ -265,6 +265,7 @@ variables:
       if [[ ! "${RETAG_EXCLUDE}" =~ ^[^[:space:]]+(\ [^[:space:]]+)*$ ]]; then
         echo "ERROR: separate the RETAG_EXCLUDE services with single spaces: '${RETAG_EXCLUDE}'"; exit 1
       fi
+      if [[ ${#exclude[@]} -gt 1 && " ${RETAG_EXCLUDE} " == *" none "* ]]; then echo "ERROR: RETAG_EXCLUDE none cannot be combined with services"; exit 1; fi
       for svc in "${exclude[@]}"; do
         if [[ "${svc}" != none && $'\n'"${RETAG_TAGS}" != *$'\n'"${svc} "* ]]; then
           echo "ERROR: RETAG_EXCLUDE service ${svc} has no next-generation tag"; exit 1
