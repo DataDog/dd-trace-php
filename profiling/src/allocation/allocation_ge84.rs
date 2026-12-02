@@ -17,13 +17,8 @@ use libc::c_uint;
 #[cfg(feature = "debug_stats")]
 use crate::profiling::allocation::{ALLOCATION_PROFILING_COUNT, ALLOCATION_PROFILING_SIZE};
 
-/// `#[repr(C)]` fixes field order and keeps struct alignment at 8 bytes.
-/// The preceding fields occupy 64 bytes (`heap_live_enabled` + 7 bytes padding +
-/// seven 8-byte function pointers), placing `heap` last at offset 64 (`16 * 4`).
-/// Together with `ProfilerGlobals::allocation_profiling_stats.next_sample` right
-/// after at offset 72 (`72..80`), both hot fields sit in one 16-byte-aligned
-/// `[64..80)` block, so any 16-byte-aligned `pemalloc` allocation (`x86_64` and
-/// `aarch64`) keeps them on the same cache line.
+/// `#[repr(C)]` keeps `heap` last at a 16-byte-aligned offset so it shares
+/// a cache line with `ProfilerGlobals::allocation_profiling_stats.next_sample`.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct ZendMMState {

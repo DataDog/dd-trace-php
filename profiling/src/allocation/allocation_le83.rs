@@ -22,14 +22,8 @@ static mut GC_MEM_CACHES_HANDLER: zend::InternalFunctionHandler = None;
 type ZendHeapPrepareFn = unsafe fn(heap: *mut zend::_zend_mm_heap) -> c_int;
 type ZendHeapRestoreFn = unsafe fn(heap: *mut zend::_zend_mm_heap, custom_heap: c_int);
 
-/// `#[repr(C)]` fixes field order and keeps struct alignment at 8 bytes.
-/// The preceding fields occupy 48 bytes (`heap_live_enabled` + 7 bytes padding +
-/// three 8-byte function pointers + the 16-byte `(prepare, restore)` pair),
-/// placing `heap` last at offset 48 (`16 * 3`). Together with
-/// `ProfilerGlobals::allocation_profiling_stats.next_sample` right after at
-/// offset 56 (`56..64`), both hot fields sit in one 16-byte-aligned `[48..64)`
-/// block, so any 16-byte-aligned `pemalloc` allocation (`x86_64` and `aarch64`)
-/// keeps them on the same cache line.
+/// `#[repr(C)]` keeps `heap` last at a 16-byte-aligned offset so it shares
+/// a cache line with `ProfilerGlobals::allocation_profiling_stats.next_sample`.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct ZendMMState {
