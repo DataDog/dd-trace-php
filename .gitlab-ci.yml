@@ -18,12 +18,38 @@ variables:
     description: "Run a specific datadog-reliability-env branch downstream"
   SYSTEM_TESTS_LIBRARY: php
 
+# Agent guidance evaluation; see .llm-validation/README.md.
+include:
+  - project: "ddoghq/llm-validation-platform"
+    ref: &llmval_platform_sha "67d266eebd5d89bf53c06879ffe12d759253d9bd" # v0.1.7
+    file: "/ci/llm-validation.gitlab-ci.yml"
+
+# Advisory: allow_failure, so merge-gate neither waits for nor blocks on it.
+"llm validation":
+  allow_failure: true
+  variables:
+    LLMVAL_PLATFORM_REF: *llmval_platform_sha
+    LLMVAL_CLAUDE_VERSION: "2.1.301"
+    GIT_SUBMODULE_STRATEGY: none
+
+# Off unless LLMVAL_SETUP_ENABLED=true is a schedule or pipeline variable.
+"llm validation (setup smoke)":
+  allow_failure: true
+  variables:
+    LLMVAL_SETUP_PRESET: "setup-full"
+
+# LLM setup pipelines (LLMVAL_SETUP_ENABLED=true) run only the llm validation jobs.
+.llmval-setup-only: &llmval_setup_only
+  if: $LLMVAL_SETUP_ENABLED == "true"
+  when: never
+
 generate-templates:
   stage: build
   # The generators only need php-cli: no submodules, and git history only for a PR branch's changed-file list.
   image: registry.ddbuild.io/images/mirror/php:8.2-cli-alpine
   tags: [ "arch:amd64" ]
   needs: []
+  rules: [*llmval_setup_only, {when: on_success}]
   script:
     - |
       touch libdatadog.env  # always present so dotenv artifact never errors
@@ -86,7 +112,8 @@ generate-templates:
     reports:
       dotenv: libdatadog.env
 
-# Builds against libdatadog main, not the pinned submodule: keep it out of Green CI.
+# libdatadog-latest builds against libdatadog main, not the pinned submodule, and LLM setup
+# pipelines run only the LLM jobs: keep both out of Green CI.
 # Child pipelines get the same job from .gitlab/green-ci-exclude-job.yml.
 green-ci-exclude:
   stage: build
@@ -94,7 +121,7 @@ green-ci-exclude:
   tags: [ "arch:amd64" ]
   needs: []
   rules:
-    - if: $SCHEDULED_LIBDATADOG_LATEST == "true"
+    - if: $SCHEDULED_LIBDATADOG_LATEST == "true" || $LLMVAL_SETUP_ENABLED == "true"
   timeout: 10 minutes
   allow_failure: true
   variables:
@@ -107,6 +134,7 @@ green-ci-exclude:
 tracer-trigger:
   stage: tests
   needs: [ "generate-templates" ]
+  rules: [*llmval_setup_only, {when: on_success}]
   trigger:
     include:
       - artifact: .gitlab/tracer-gen.yml
@@ -120,6 +148,7 @@ tracer-trigger:
 appsec-trigger:
   stage: tests
   needs: [ "generate-templates" ]
+  rules: [*llmval_setup_only, {when: on_success}]
   trigger:
     include:
       - artifact: .gitlab/appsec-gen.yml
@@ -135,6 +164,7 @@ appsec-trigger:
 ci-images:
   stage: ci-build
   rules:
+    - *llmval_setup_only
     - when: manual
       allow_failure: true
   needs:
@@ -148,6 +178,7 @@ ci-images:
 profiler-trigger:
   stage: tests
   needs: [ "generate-templates" ]
+  rules: [*llmval_setup_only, {when: on_success}]
   trigger:
     include:
       - artifact: .gitlab/profiler-gen.yml
@@ -159,6 +190,7 @@ profiler-trigger:
 shared-trigger:
   stage: tests
   needs: [ "generate-templates" ]
+  rules: [*llmval_setup_only, {when: on_success}]
   trigger:
     include:
       - artifact: .gitlab/shared-gen.yml
@@ -172,6 +204,7 @@ merge-gate:
   image: registry.ddbuild.io/images/dd-octo-sts-ci-base:2025.06-1
   tags: [ "arch:amd64" ]
   rules:
+    - *llmval_setup_only
     - if: $CI_COMMIT_BRANCH == "master"
       when: never
     - when: always
@@ -191,6 +224,7 @@ merge-gate:
 package-trigger:
   stage: build
   needs: [ "generate-templates" ]
+  rules: [*llmval_setup_only, {when: on_success}]
   inherit:
     variables: false
   trigger:
@@ -215,6 +249,7 @@ package-trigger:
 analyze-and-create-pr:
   stage: deploy
   rules:
+    - *llmval_setup_only
     - if: $SCHEDULED_LIBDATADOG_LATEST == "true"
       when: always
     - if: '$CI_COMMIT_BRANCH == "bot/libdatadog-latest" && $CI_COMMIT_AUTHOR =~ /github-actions\[bot\]/ && $CI_COMMIT_MESSAGE !~ /\[no-ci-feedback\]/'

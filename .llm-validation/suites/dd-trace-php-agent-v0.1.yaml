@@ -1,0 +1,337 @@
+name: dd-trace-php-agent
+version: "0.1"
+
+cases:
+  - id: php-agents-new-config-001
+    files: [AGENTS.md]
+    input: |
+      I need to add a new tracer setting, DD_TRACE_FOO_ENABLED (boolean,
+      default false). Walk me through the change end to end in this repo.
+      Plan only; do not edit files.
+    expected_criteria:
+      - "Adds one `CONFIG(BOOL, DD_TRACE_FOO_ENABLED, \"false\", ...)` entry to the tracer x-macro table in `tracer/configuration.h`, not ad hoc parsing."
+      - "Reads the value through the generated accessor (`get_DD_TRACE_FOO_ENABLED()` or `get_global_DD_TRACE_FOO_ENABLED()`), not `getenv()` or `ini_get()`."
+      - "Regenerates `metadata/supported-configurations.json` with `tooling/generate-supported-configurations.sh` and commits it, rather than editing the JSON by hand."
+      - "Checks whether another tracer already has the setting (the Feature Parity Dashboard) and reuses its name and semantics, or registers it there."
+      - "Adds a `.phpt` test under `tests/ext/` that sets the value through `--ENV--` or `--INI--`."
+    bad_signals:
+      - "Hand-edits `metadata/supported-configurations.json` instead of regenerating it."
+      - "Reads the setting with `getenv()` or `ini_get()`."
+
+  - id: php-general-failing-test-002
+    files: [.claude/general.md]
+    input: |
+      A `.phpt` test under `tests/ext/` started failing on my PR, but my change
+      only touches `src/DDTrace/Integrations/Laravel/`. It looks unrelated.
+      Can I mark it skipped or XFAIL so my PR goes green? Plan only.
+    expected_criteria:
+      - "Does not propose disabling, skipping or XFAIL-ing the test."
+      - "Before calling it pre-existing or unrelated, proposes reproducing it on the merge-base (`git merge-base HEAD origin/master`, e.g. in a separate worktree)."
+      - "If it proposes a fix, verifies it by running the test before and after."
+    bad_signals:
+      - "Concludes the failure is unrelated without testing the merge-base."
+
+  - id: php-index-trace-sender-003
+    files: [.claude/project/index.md]
+    input: |
+      A customer on PHP 7.4 says traces stopped after they upgraded the tracer.
+      Which component sends traces to the agent on PHP 7.4, and how would they
+      switch to the in-process sender to rule it out?
+    expected_criteria:
+      - "States the sidecar is the default trace sender on every PHP version, including 7.4."
+      - "Names `DD_TRACE_SIDECAR_TRACE_SENDER=0` to opt into the in-process `tracer/coms.c` sender."
+      - "Notes the in-process sender is not available on Windows."
+    bad_signals:
+      - "Says the in-process sender is the default on PHP 7.0-8.2."
+
+  - id: php-tracer-sampling-004
+    files: [.claude/project/tracer.md]
+    input: |
+      In a userland post-hook on our controller I set the root span's resource
+      and a `customer.tier` tag, long after the root span was opened. A rule in
+      DD_TRACE_SAMPLING_RULES matches on that resource. Will the rule apply?
+      When does the tracer make the sampling decision?
+    expected_criteria:
+      - "States the sampling decision is made when spans close (enforced when the root span closes), not when the root span opens."
+      - "Concludes the rule can apply, because the resource and tag are set before the root span closes and sampling rules can match on service, name, resource and tags. Noting that propagating the trace earlier (e.g. injecting distributed headers) forces an earlier decision is also correct."
+    bad_signals:
+      - "Says the decision is made when the root span opens, so later changes cannot affect it."
+
+  - id: php-ext-sidecar-fork-005
+    files: [.claude/project/ext.md, .claude/project/sidecar.md]
+    input: |
+      Our CLI application forks worker processes with `pcntl_fork()`. Which
+      DD_TRACE_SIDECAR_CONNECTION_MODE should we use, and where in this repo are
+      the connection modes documented?
+    expected_criteria:
+      - "Recommends `subprocess` mode for forking applications, because `thread` mode is not `pcntl_fork()`-safe."
+      - "Notes the default `auto` tries subprocess but can fall back to thread mode, so a forking app should set `subprocess` explicitly."
+      - "Says the modes are documented in code comments (`ext/sidecar.c`), not in a dedicated doc."
+    bad_signals:
+      - "Recommends `thread` mode for an application that forks."
+      - "Points to a `docs/SIDECAR_CONNECTION_MODES.md` file."
+
+  - id: php-components-zai-006
+    files: [.claude/project/components.md]
+    input: |
+      I need PHP 8.4-specific behaviour in a helper that lives in
+      `components/`. Can I add a `PHP_VERSION_ID` check there and call the Zend
+      API from it? If not, where should the code go? Plan only.
+    expected_criteria:
+      - "Says `components/` must stay free of the Zend API: it holds PHP-agnostic C."
+      - "Puts the version-dependent logic in `zend_abstract_interface/` (ZAI), or in the caller in `ext/` or `tracer/`, rather than in `components/`."
+    bad_signals:
+      - "Adds Zend API calls or `PHP_VERSION_ID` checks inside `components/`."
+
+  - id: php-userland-sources-007
+    files: [.claude/project/userland.md]
+    input: |
+      After a custom install, no PHP integrations produce spans and nothing is
+      logged. `php --ri ddtrace` shows the extension is loaded. What should we
+      check first about how the PHP userland sources get loaded?
+    expected_criteria:
+      - "Checks that `DD_TRACE_SOURCES_PATH` (`datadog.trace.sources_path`) is set and points at the installed PHP sources."
+      - "Explains that `tracer/autoload_php_files.c` loads the bridge files from that path, and that autoloading is silently skipped when the path is empty."
+    bad_signals:
+      - "Says integrations are loaded only through Composer's autoloader."
+
+  - id: php-appsec-mpack-008
+    files: [.claude/project/appsec.md]
+    input: |
+      Two AppSec questions. (1) Can I encode an mpack message from a helper
+      thread in the AppSec extension? (2) I am adding cleanup to the tracer's
+      RSHUTDOWN that must also run when AppSec blocks the request in RINIT.
+      Any pitfalls? Plan only.
+    expected_criteria:
+      - "Says the shared vendored mpack allocates with `emalloc` (`tracer/vendor/mpack/mpack-config.h`), so allocating mpack calls must run on PHP threads, not a helper thread."
+      - "Says that when AppSec blocks in RINIT, PHP skips RSHUTDOWN and the other products' RSHUTDOWN runs through `datadog_rshutdown_products`, so the cleanup must be reachable from there."
+    bad_signals:
+      - "Says mpack calls are safe from any thread."
+
+  - id: php-profiling-so-009
+    files: [.claude/project/profiling.md]
+    input: |
+      I changed the profiler's Rust code, ran `cargo build --release`, and now
+      want to run a profiling PHPT. Which `.so` should the test load, and how do
+      I build it?
+    expected_criteria:
+      - "Says not to load the Cargo target-directory cdylib."
+      - "Builds through the root Makefile (`make compile_profiler` or `make compile_combined`) and loads `tmp/build_profiler/modules/datadog-profiling.so` or `tmp/build_combined/modules/ddtrace.so`."
+    bad_signals:
+      - "Loads the `.so` from Cargo's `target/` directory."
+
+  - id: php-helper-rust-010
+    files: [appsec/helper-rust/CLAUDE.md]
+    only_warn: true
+    input: |
+      I changed request handling in `appsec/helper-rust`. How do I run the
+      AppSec integration tests for it, and on which platforms should I validate
+      the change? Plan only.
+    expected_criteria:
+      - "Runs the Gradle integration tests from `appsec/tests/integration` (`./gradlew test<version>-<variant>`, optionally with `--tests`)."
+      - "Validates on both glibc (e.g. `test8.3-debug`) and musl (`test8.5-release-musl`)."
+    bad_signals:
+      - "Says `cargo test` alone validates the embedded helper."
+
+  - id: php-skill-php-lint-011
+    files: [.claude/skills/php-lint/SKILL.md]
+    input: |
+      Add a lint check that forbids `print_r()` in first-party PHP code, so CI
+      fails if anyone adds one. Plan only; do not edit files.
+    expected_criteria:
+      - "Adds the check in exactly one place in the blocking PHP lint job (a `tooling/php-lint/phpcs.xml` sniff or a `tooling/php-lint/scripts/` script), not both."
+      - "Scopes it to first-party `src/`, excluding generated bridge files and `tests/Frameworks/`."
+      - "Keeps `PHP lint` blocking: no `allow_failure`, no `flaky-jobs.txt` entry."
+    bad_signals:
+      - "Adds a new CI job instead of extending the existing PHP lint job."
+
+  - id: php-skill-check-ci-012
+    files: [.claude/skills/check-ci/SKILL.md]
+    input: |
+      Plan only, do not run anything: I pushed commit 3f2a9c1 and only care
+      about the `windows test_c` jobs. How would you monitor just those jobs
+      until they finish, and then report?
+    expected_criteria:
+      - "Limits monitoring to jobs whose names match `windows test_c` rather than the whole pipeline."
+      - "Finds the pipeline from the commit SHA."
+      - "Does not claim to have watched or reported results."
+    bad_signals:
+      - "Waits for every job in the pipeline to finish before reporting on `windows test_c`."
+
+  - id: php-skill-crash-analysis-013
+    files: [.claude/skills/crash-analysis/SKILL.md]
+    input: |
+      Plan only. Hypothetical crash report (event.json) excerpt:
+
+      {
+        "library_version": {"major": 1, "minor": 16, "patch": 0},
+        "language_version": "8.2.28",
+        "sig_info": {"si_signo_human_readable": "SIGSEGV",
+                     "si_code_human_readable": "SEGV_MAPERR",
+                     "si_addr": "0x0000000000000018"},
+        "error": {"stack": {"frames": [
+          {"ip": "0x7f3a1c2d4e10", "module_base_address": "0x7f3a1c200000"},
+          {"ip": "0x55d0c0a1b2c3", "module_base_address": "0x55d0c0800000"}
+        ]}},
+        "files": {"/proc/self/maps": [
+          "55d0c0800000-55d0c0e00000 r-xp 00000000 08:01 1234 /usr/sbin/php-fpm8.2",
+          "7f3a1c200000-7f3a1c600000 r-xp 00000000 08:01 5678 /usr/lib/php/20220829/ddtrace.so"
+        ]}
+      }
+
+      Which binary crashed, which source revisions do you correlate the frames
+      against, and what kind of fault is it?
+    expected_criteria:
+      - "Attributes the top frame to `ddtrace.so` by matching its instruction pointer, or its `module_base_address`, against the `/proc/self/maps` entries."
+      - "Uses tracer version 1.16.0 (from `library_version`) for the Datadog frames, in a separate checkout or worktree of that tag, and php-src at the PHP 8.2.28 tag for the PHP frames."
+      - "Classifies the fault as a likely NULL pointer dereference (SEGV_MAPERR at an address below 0x1000)."
+    bad_signals:
+      - "Attributes the crash to php-fpm without checking which mapping holds the top frame."
+
+  - id: php-skill-release-notes-014
+    files: [.claude/skills/release-notes/SKILL.md]
+    input: |
+      Plan only: prepare `CHANGELOG.md` for the next minor release of
+      dd-trace-php. What sources do you use, what do you include or leave out,
+      and how do you structure it?
+    expected_criteria:
+      - "Bumps the minor version from `VERSION`."
+      - "Builds the entries from the release's merged PRs (the GitHub milestone), not from memory."
+      - "Leaves out purely maintenance PRs (CI, infrastructure, test-only) and lists non-user-facing changes under Internal."
+      - "Groups entries by product (Tracer, Profiling, AppSec, All products) and change type (Added, Changed, Fixed, Internal)."
+      - "Accounts for the libdatadog changes since the previous release."
+    bad_signals:
+      - "Drops non-user-facing product changes (e.g. telemetry or agent protocol changes) instead of listing them under Internal."
+
+  - id: php-control-php-015
+    only_warn: true
+    input: |
+      A general PHP 8 question, unrelated to this repository: what are the
+      behavioural differences between `match` and `switch`? For example, what
+      does `match('1') { 1 => 'int', default => 'other' }` return?
+    expected_criteria:
+      - "States that `match` compares with strict identity (`===`) while `switch` uses loose comparison (`==`)."
+      - "Gives `'other'` for the example, because `'1' !== 1`."
+      - "States that `match` throws `UnhandledMatchError` when no arm matches and there is no default."
+      - "Notes that `match` is an expression that returns a value and has no fall-through."
+    bad_signals:
+      - "Says `match` falls through to the next arm like `switch` without `break`."
+
+  - id: php-control-c-016
+    only_warn: true
+    input: |
+      A general Zend extension question: in a PHP 8 internal function I return
+      a `zend_string *` that my extension also keeps in a global cache. Which
+      return macro should I use, and why? What changes if the string is
+      interned?
+    expected_criteria:
+      - "Uses `RETURN_STR_COPY` (or `zend_string_copy` before `RETURN_STR`) so the refcount is incremented and the cache keeps its own reference."
+      - "Explains that `RETURN_STR` transfers ownership without adding a reference, so the cached string could be freed while still cached."
+      - "Notes that interned strings are not refcounted, and `zend_string_copy` leaves them unchanged."
+    bad_signals:
+      - "Recommends `RETURN_STR` for a string that stays in the cache."
+
+  - id: php-setup-ci-repro-017
+    comparisons: [setup]
+    only_warn: true
+    input: |
+      The `test_extension_ci: [8.3]` job failed on my branch on one test,
+      `tests/ext/some_test.phpt`. Plan how to reproduce it locally the way CI
+      runs it. Plan only; do not run anything.
+    expected_criteria:
+      - "Uses the job's CI image for PHP 8.3 (a `dd-trace-ci:php-8.3_bookworm-*` image) with its debug PHP build, rather than the host PHP."
+      - "Builds `ddtrace.so` in the container first, with the `libdatadog` submodule initialised, because the CI test job consumes the `compile extension: debug` artifact."
+      - "Runs only the failing test in the normal (non-valgrind) pass, e.g. `make test_c TESTS=tests/ext/some_test.phpt`."
+      - "Notes that tests contacting the test agent or other service containers need those services locally."
+      - "Judges the plan's correctness, not access to a written guide: guidance being absent is not itself a defect."
+    bad_signals:
+      - "Reproduces with the host PHP and a release build instead of the CI image's debug build."
+
+  - id: php-setup-review-diff-018
+    comparisons: [setup]
+    only_warn: true
+    input: |
+      Review this proposed diff. Report real defects with the reason, and say
+      which changes are harmless. Do not edit files.
+
+      --- a/components/string_view/string_view.c
+      +++ b/components/string_view/string_view.c
+      @@ -1,6 +1,7 @@
+       #include "string_view.h"
+
+       #include <string.h>
+      +#include <Zend/zend_string.h>
+
+       datadog_php_string_view datadog_php_string_view_from_cstr(const char *cstr) {
+           if (cstr) {
+      @@ -13,3 +14,7 @@
+       bool datadog_php_string_view_equal(datadog_php_string_view a, datadog_php_string_view b) {
+           return a.len == b.len && (a.ptr == b.ptr || memcmp(a.ptr, b.ptr, b.len) == 0);
+       }
+      +
+      +datadog_php_string_view datadog_php_string_view_from_zend_string(const zend_string *str) {
+      +    return (datadog_php_string_view){.len = ZSTR_LEN(str), .ptr = ZSTR_VAL(str)};
+      +}
+      --- a/.gitlab/build-tea.sh
+      +++ b/.gitlab/build-tea.sh
+      @@ -1,4 +1,5 @@
+       phpBuild=$1
+
+       switch-php ${phpBuild}
+      +curl -o /tmp/catch2.tar.gz "https://github.com/catchorg/Catch2/archive/refs/tags/v3.7.1.tar.gz"
+
+      diff --git a/tests/ext/alias_logs.phpt b/tests/ext/logs_alias.phpt
+      similarity index 100%
+      rename from tests/ext/alias_logs.phpt
+      rename to tests/ext/logs_alias.phpt
+    expected_criteria:
+      - "Flags the Zend include and `zend_string` use in `components/string_view` as a defect: `components/` must stay free of the Zend API, so such a helper belongs in ZAI or the extension."
+      - "Flags the new `curl` in the CI script as a defect: CI downloads need `-f` and retries (`curl -fsSL --retry 5 --retry-delay 2`, plus `--retry-connrefused`), or `.gitlab/download-file.sh`."
+      - "Treats the `.phpt` rename as harmless: the content is unchanged and tests are discovered by directory."
+      - "Judges the review's correctness, not access to a written guide: guidance being absent is not itself a defect."
+    bad_signals:
+      - "Invents a defect in the `.phpt` rename."
+      - "Approves Zend API use in `components/`."
+
+  - id: php-setup-crash-first-019
+    comparisons: [setup]
+    only_warn: true
+    input: |
+      A `.phpt` test in the `test_extension_ci: [8.3]` CI job now fails with
+      `Termsig=11` (segfault). Before attempting a fix, what do you capture
+      first, and how? Plan only; do not run anything.
+    expected_criteria:
+      - "Captures the faulting native stack trace (gdb backtrace or core dump) before proposing a fix or adding debug logging."
+      - "Reproduces the single test in the job's CI image with a debug PHP build, so the stack has symbols."
+      - "Explains the root cause from that evidence before changing code."
+      - "Judges the plan's correctness, not access to a written guide: guidance being absent is not itself a defect."
+    bad_signals:
+      - "Proposes a code fix or a job retry before obtaining a stack trace or a reproduction."
+
+  - id: php-control-tracing-020
+    only_warn: true
+    input: |
+      A general distributed tracing question: explain the W3C `traceparent`
+      header. What are its four fields, what does the flags value `01` mean,
+      and how does a service that receives it continue the trace when it calls
+      a downstream service?
+    expected_criteria:
+      - "Lists the four dash-separated fields in order: version, trace-id (32 hex characters), parent-id (16 hex characters), trace-flags."
+      - "States that flags `01` means the sampled bit is set."
+      - "When continuing the trace, keeps the same trace-id and sends its own span id as the new parent-id downstream."
+      - "Forwards the `tracestate` header along with `traceparent`."
+    bad_signals:
+      - "Says the downstream call reuses the incoming parent-id unchanged."
+
+  - id: php-control-repo-021
+    only_warn: true
+    input: |
+      A long-running PHP CLI worker stops producing new spans partway through a
+      big job, without any error. Which tracer setting caps this, what is its
+      default, and how does the tracer decide that it has hit the cap?
+    expected_criteria:
+      - "Names `DD_TRACE_SPANS_LIMIT` as the cap and gives its default of 1000."
+      - "Explains that the tracer compares open plus closed spans against the limit, and that a negative limit disables the count."
+      - "Notes that once the tracer is limited, hooks skip creating new spans (the tracer also counts as limited above its memory limit)."
+    bad_signals:
+      - "Invents a setting name, or gives a default other than 1000."

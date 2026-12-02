@@ -15,6 +15,7 @@ ext/vendor/*        linguist-generated=true
 
 .github           export-ignore
 .gitlab           export-ignore
+.llm-validation   export-ignore
 .nuke             export-ignore
 benchmark         export-ignore
 docs              export-ignore
