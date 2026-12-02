@@ -133,3 +133,59 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    #[kani::proof]
+    fn verify_allocation_size_bounds_and_alignment() {
+        let raw_size: usize = kani::any();
+        let os_page_size: usize = kani::any();
+        kani::assume(os_page_size.is_power_of_two());
+
+        match allocation_size(raw_size, os_page_size) {
+            Some(allocated) => {
+                assert!(allocated >= raw_size);
+                assert!(allocated >= 8);
+
+                if raw_size <= SMALL_MAX {
+                    assert!(allocated <= SMALL_MAX);
+                    assert_eq!(allocated % 8, 0);
+                } else if raw_size <= LARGE_MAX {
+                    assert_eq!(allocated % PAGE_SIZE, 0);
+                    assert!(allocated - raw_size < PAGE_SIZE);
+                } else {
+                    assert_eq!(allocated % os_page_size, 0);
+                    assert!(allocated - raw_size < os_page_size);
+                }
+            }
+            None => {
+                assert!(raw_size > LARGE_MAX);
+                assert!(raw_size > usize::MAX - (os_page_size - 1));
+            }
+        }
+    }
+
+    #[kani::proof]
+    fn verify_allocation_size_is_monotonic() {
+        let a: usize = kani::any();
+        let b: usize = kani::any();
+        let os_page_size: usize = kani::any();
+        kani::assume(os_page_size.is_power_of_two());
+        kani::assume(a <= b);
+
+        match (
+            allocation_size(a, os_page_size),
+            allocation_size(b, os_page_size),
+        ) {
+            (Some(sa), Some(sb)) => {
+                assert!(sa <= sb);
+            }
+            (Some(_), None) | (None, None) => {}
+            (None, Some(_)) => {
+                panic!("smaller request overflowed while larger request succeeded")
+            }
+        }
+    }
+}

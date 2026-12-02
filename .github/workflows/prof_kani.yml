@@ -1,0 +1,90 @@
+name: Profiling Kani Verification
+
+on:
+  pull_request:
+    paths:
+      - 'profiling/**'
+      - '.github/workflows/prof_kani.yml'
+  # Seed caches on master when profiling changes so PRs can restore them.
+  push:
+    branches: [master]
+    paths:
+      - 'profiling/**'
+      - '.github/workflows/prof_kani.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  KANI_VERSION: '0.68.0'
+  KANI_HOME: /tmp/kani-home
+  CARGO_HOME: /rust/cargo
+  RUSTUP_HOME: /rust/rustup
+  CARGO_TARGET_DIR: /tmp/build-kani
+
+jobs:
+  prof-kani:
+    name: Profiler Kani Proofs
+    runs-on: ubuntu-8-core-latest
+    container:
+      image: registry.datadoghq.com/dd-trace-ci:php-8.5_bookworm-15
+      # https://docs.github.com/en/actions/creating-actions/dockerfile-support-for-github-actions#user
+      options: --user root
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          submodules: true
+
+      - name: Cache Cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /rust/cargo/registry/index/
+            /rust/cargo/registry/cache/
+            /rust/cargo/registry/src/
+            /rust/cargo/git/db/
+            /rust/cargo/git/checkouts/
+          key: ${{ runner.os }}-${{ runner.arch }}-profiler-kani-cargo-deps-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-profiler-kani-cargo-deps-v1-
+
+      - name: Cache Kani toolchain
+        id: kani-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # `cargo-kani setup` installs a nightly toolchain in RUSTUP_HOME and
+          # symlinks `$KANI_HOME/kani-<version>/toolchain` to it, so cache both.
+          path: |
+            /tmp/kani-home
+            /rust/cargo/bin/kani
+            /rust/cargo/bin/cargo-kani
+            /rust/rustup/toolchains/nightly-*
+          key: ${{ runner.os }}-${{ runner.arch }}-kani-${{ env.KANI_VERSION }}-${{ hashFiles('.github/workflows/prof_kani.yml') }}
+
+      - name: Install and setup Kani
+        if: steps.kani-cache.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          cargo install --locked --version "${KANI_VERSION}" kani-verifier
+          cargo-kani setup
+
+      - name: Cache Kani build target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/build-kani
+          key: ${{ runner.os }}-${{ runner.arch }}-profiler-kani-target-v1-${{ env.KANI_VERSION }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-profiler-kani-target-v1-${{ env.KANI_VERSION }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-profiler-kani-target-v1-${{ env.KANI_VERSION }}-
+
+      - name: Run Kani proofs
+        run: |
+          set -eux
+          switch-php nts
+          export DDTRACE_PHP_INCLUDES="$(php-config --includes)"
+          cargo-kani --version
+          cargo-kani --no-default-features --features profiling-standalone
