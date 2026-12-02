@@ -31,6 +31,8 @@ include:
     LLMVAL_PLATFORM_REF: *llmval_platform_sha
     LLMVAL_CLAUDE_VERSION: "2.1.301"
     GIT_SUBMODULE_STRATEGY: none
+    # DO NOT MERGE: temporary bootstrap egress (#4191) until the runner egress ACL allows these hosts.
+    KUBERNETES_POD_ANNOTATIONS_NODESOURCE: "beta.fabric.datadoghq.com/no-proxy-additions=deb.nodesource.com,registry.npmjs.org,dot.net,builds.dotnet.microsoft.com,aka.ms,api.nuget.org,nuget.org"
 
 # Off unless LLMVAL_SETUP_ENABLED=true is a schedule or pipeline variable.
 "llm validation (setup smoke)":
