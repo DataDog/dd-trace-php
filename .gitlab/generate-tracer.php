@@ -201,6 +201,75 @@ windows_test_c_job("windows test_c: zts", "zts", [
 ]);
 ?>
 
+# TEMPORARY flake-verification scaffolding, remove before merge.
+"windows rc_process_tags repeat":
+  stage: test
+  tags: [ "windows-v2:2019"]
+  needs: []
+  timeout: 100m
+  parallel:
+    matrix:
+      - PHP_MAJOR_MINOR: ["8.0", "8.4"]
+        RC_CODE: ["prefix"]
+        SUPPRESS_ERRORS: ["true", "false"]
+      - PHP_MAJOR_MINOR: ["8.0", "8.4"]
+        RC_CODE: ["master"]
+        SUPPRESS_ERRORS: ["true", "false"]
+  variables:
+    CONTAINER_NAME: $CI_JOB_NAME_SLUG
+    GIT_STRATEGY: none
+    IMAGE: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_windows"
+    RC_PREFIX_SHA: d52f7bc2c3172714e58fd6f672d2ce7f57c213c1
+    RC_RUNS: "600"
+  script: |
+<?php windows_git_setup() ?>
+
+    if ($env:RC_CODE -eq 'prefix') {
+        git fetch --depth 50 origin $env:RC_PREFIX_SHA
+        if ($LASTEXITCODE -ne 0) { exit 75 }
+        git checkout $env:RC_PREFIX_SHA
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        git checkout $env:CI_COMMIT_SHA -- tests/ext/remote_config/rc_process_tags.phpt .gitlab/tmp-rc-repeat.ps1
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        git submodule update --init --recursive -- libdatadog
+        if ($LASTEXITCODE -ne 0) { exit 75 }
+    }
+    git log -1 --format='code under test: %H %s'
+
+    mkdir dumps
+
+    $names = @('httpbin-integration','request-replayer', $env:CONTAINER_NAME)
+    foreach ($n in $names) { try { docker rm -f $n | Out-Null } catch {} }
+    try { docker network rm net | Out-Null } catch {}
+    docker network create -d "nat" -o com.docker.network.windowsshim.dnsservers="1.1.1.1" net
+    $rrImage = if ($env:RC_CODE -eq 'prefix') { 'registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-request-replayer-3.0_windows' } else { 'registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-request-replayer-6.0_windows' }
+    docker pull $rrImage
+    docker run --network net -d --name request-replayer $rrImage
+    docker run --env GITLAB_CI=$env:GITLAB_CI -v ${pwd}:C:\Users\ContainerAdministrator\app  --network net -d --name ${CONTAINER_NAME} ${IMAGE} ping -t localhost
+    docker exec ${CONTAINER_NAME} powershell.exe -Command "`$ErrorActionPreference='Stop'; Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem' -Name LongPathsEnabled -Value 1 -Type DWord"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    docker exec ${CONTAINER_NAME} powershell.exe "cd app; switch-php nts; C:\php\SDK\phpize.bat; .\configure.bat --enable-debug-pack; nmake"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    docker exec ${CONTAINER_NAME} powershell.exe "setx DD_AUTOLOAD_NO_COMPILE true; setx DATADOG_HAVE_DEV_ENV 1; setx DD_TRACE_GIT_METADATA_ENABLED 0; setx DD_TRACE_IGNORE_AGENT_SAMPLING_RATES 1; setx DD_TRACE_RATE_LIMIT 1000000"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    if ($env:SUPPRESS_ERRORS -eq 'false') {
+        docker exec ${CONTAINER_NAME} powershell.exe -File C:\Users\ContainerAdministrator\app\.gitlab\enable-windows-test-dumps.ps1
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    docker exec ${CONTAINER_NAME} powershell.exe -Command "Select-String -Path C:\Users\ContainerAdministrator\app\run-tests.php -Pattern 'suppress_errors','Termsig' -Context 2,2"
+    docker exec ${CONTAINER_NAME} powershell.exe -File C:\Users\ContainerAdministrator\app\.gitlab\tmp-rc-repeat.ps1 -Runs $env:RC_RUNS -BuildDir Release -Label "code=$env:RC_CODE suppress_errors=$env:SUPPRESS_ERRORS php=$env:PHP_MAJOR_MINOR"
+  after_script:
+    - 'powershell -NoProfile -Command "try { docker stop -t 5 $env:CI_JOB_NAME_SLUG } catch {}"'
+    - 'powershell -NoProfile -Command "try { docker rm -f request-replayer } catch {}"'
+    - 'powershell -NoProfile -Command "try { docker network rm net } catch {}"'
+  artifacts:
+    when: always
+    paths:
+      - rc-repeat
+      - dumps
+
 "macos test_c":
   stage: test
   tags: ["macos:tart"]
