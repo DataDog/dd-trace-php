@@ -32,8 +32,8 @@ $tally = @{}
 $cases = @(
     @('run-tests.orig.php', 'timeout_retry.phpt'),
     @('run-tests.php', 'timeout_retry.phpt'),
-    @('run-tests.php', 'log_collision.phpt'),
-    @('run-tests.php', 'log_renamed.phpt')
+    @('run-tests.orig.php', 'log_collision.phpt'),
+    @('run-tests.php', 'log_collision.phpt')
 )
 for ($i = 1; $i -le $Iterations; $i++) {
     foreach ($c in $cases) {

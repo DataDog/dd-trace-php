@@ -3,7 +3,7 @@ FFE per-evaluation details and exposure handoffs are visible under DD_TRACE_DEBU
 --INI--
 datadog.trace.debug=1
 datadog.trace.log_level="debug,ddtrace=trace"
-datadog.trace.log_file={PWD}/debug_logging_levels-ddtrace.log
+datadog.trace.log_file={PWD}/debug_logging_levels.log
 datadog.trace.generate_root_span=0
 datadog.experimental_flagging_provider_enabled=1
 --FILE--
@@ -32,7 +32,7 @@ DDTrace\Testing\flush_ffe_exposures();
 
 // DD_TRACE_DEBUG forces the debug level, which carries every evaluation,
 // exposure handoff and lost exposure.
-$file = __DIR__ . '/debug_logging_levels-ddtrace.log';
+$file = __DIR__ . '/debug_logging_levels.log';
 $logs = read_log_snapshot($file);
 var_dump(strpos($logs, 'Feature Flags: configuration applied successfully') !== false);
 var_dump(strpos($logs, 'Feature Flags: dropped 1 exposure(s); buffer limit reached (1000)') !== false);
@@ -56,4 +56,4 @@ bool(true)
 bool(true)
 bool(true)
 --CLEAN--
-<?php @unlink(__DIR__ . '/debug_logging_levels-ddtrace.log'); ?>
+<?php @unlink(__DIR__ . '/debug_logging_levels.log'); ?>

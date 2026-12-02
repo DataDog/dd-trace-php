@@ -1,7 +1,7 @@
 <?php
 
-// On a timeout, run-tests.php kills only the cmd.exe wrapper. Kill the whole tree
-// so the test's php.exe releases <test>.php before the retry rewrites it.
+// Keep run-tests.php from rewriting files another process still holds open: kill the
+// whole tree on a timeout, and move its failure log off the tests' own <test>.log.
 
 $path = $argv[1] ?? 'run-tests.php';
 $src = file_get_contents($path);
@@ -32,6 +32,12 @@ $src = preg_replace_callback('/^([ \t]*)proc_terminate\(\$proc, 9\);/m', functio
 }, $src, -1, $count);
 if ($count !== 1) {
     fwrite(STDERR, "patch-windows-run-tests: expected 1 proc_terminate(\$proc, 9) in $path, found $count\n");
+    exit(1);
+}
+
+$src = preg_replace('/(\$log_filename\s*=\s*\$temp_dir \. DIRECTORY_SEPARATOR \. \$main_file_name \. )\'log\';/', "\$1'run-tests.log';", $src, -1, $count);
+if ($count !== 1) {
+    fwrite(STDERR, "patch-windows-run-tests: expected 1 \$log_filename assignment in $path, found $count\n");
     exit(1);
 }
 

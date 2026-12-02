@@ -156,7 +156,7 @@ function windows_test_c_job($job_name, $thread_safety, $targets, $repro = false,
 <?php if ($repro): ?>
     docker exec ${CONTAINER_NAME} powershell.exe "cd app; Copy-Item run-tests.php run-tests.orig.php"
 <?php endif ?>
-    # Make a timed-out test kill its php.exe, so the retry doesn't abort the suite.
+    # Make a timed-out test kill its php.exe, and keep run-tests' failure log off <test>.log.
     docker exec ${CONTAINER_NAME} powershell.exe "cd app; C:\php\php.exe -n .gitlab\patch-windows-run-tests.php run-tests.php"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

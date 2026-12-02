@@ -1,7 +1,7 @@
 --TEST--
 FFE debug logs describe configuration, raw evaluation and exposure outcomes
 --INI--
-datadog.trace.log_file={PWD}/debug_logging-ddtrace.log
+datadog.trace.log_file={PWD}/debug_logging.log
 datadog.trace.log_level="debug,ddtrace=trace"
 datadog.trace.generate_root_span=0
 datadog.experimental_flagging_provider_enabled=1
@@ -37,7 +37,7 @@ DDTrace\ffe_evaluate('missing', DDTrace\FFE_STRING, 'secret-user', array());
 var_dump(DDTrace\Testing\flush_ffe_exposures());
 var_dump(DDTrace\Testing\flush_ffe_exposures());
 
-$file = __DIR__ . '/debug_logging-ddtrace.log';
+$file = __DIR__ . '/debug_logging.log';
 $logs = read_log_snapshot($file);
 foreach (array(
     'Feature Flags: enabled; starting remote_config configuration source',
@@ -120,4 +120,4 @@ bool(true)
 bool(true)
 bool(true)
 --CLEAN--
-<?php @unlink(__DIR__ . '/debug_logging-ddtrace.log'); ?>
+<?php @unlink(__DIR__ . '/debug_logging.log'); ?>
