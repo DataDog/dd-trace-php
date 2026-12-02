@@ -3,7 +3,7 @@ FFE Remote Config loads and removes UFC config
 --SKIPIF--
 <?php include __DIR__ . '/../includes/skipif_no_dev_env.inc'; ?>
 --INI--
-datadog.trace.log_file={PWD}/remote_config_lifecycle.log
+datadog.trace.log_file={PWD}/remote_config_lifecycle-ddtrace.log
 datadog.trace.log_level=debug
 --ENV--
 DD_AGENT_HOST=request-replayer
@@ -79,7 +79,7 @@ show('has_config_after_remove', \DDTrace\ffe_has_config());
 show('version_increased', \DDTrace\ffe_config_version() > $version);
 $path = put_ffe_config_file($config);
 show('restored', wait_for_ffe_config(true));
-$logs = read_log_snapshot(__DIR__ . '/remote_config_lifecycle.log');
+$logs = read_log_snapshot(__DIR__ . '/remote_config_lifecycle-ddtrace.log');
 $configId = sha1($config);
 show('received_logged', strpos($logs, 'Feature Flags: remote_config configuration received (config_id=' . $configId . ')') !== false);
 show('applied_logged', strpos($logs, 'Feature Flags: configuration applied successfully (1 flag(s): 1 usable, 0 disabled, 0 rejected; delivered env="test", requested env="') !== false);
@@ -91,7 +91,7 @@ show('recovered_logged', strpos($logs, 'Feature Flags: readiness=recovered; conf
 <?php
 require __DIR__ . "/../remote_config/remote_config.inc";
 reset_request_replayer();
-@unlink(__DIR__ . '/remote_config_lifecycle.log');
+@unlink(__DIR__ . '/remote_config_lifecycle-ddtrace.log');
 ?>
 --EXPECT--
 before=false

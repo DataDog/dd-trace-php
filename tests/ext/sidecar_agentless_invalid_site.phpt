@@ -5,11 +5,11 @@ DD_TRACE_AGENTLESS=1
 DD_API_KEY=1234
 DD_SITE=bad/site
 --INI--
-datadog.trace.log_file={PWD}/sidecar_agentless_invalid_site.log
+datadog.trace.log_file={PWD}/sidecar_agentless_invalid_site-ddtrace.log
 datadog.trace.generate_root_span=0
 --FILE--
 <?php
-$file = __DIR__ . '/sidecar_agentless_invalid_site.log';
+$file = __DIR__ . '/sidecar_agentless_invalid_site-ddtrace.log';
 clearstatcache(true, $file);
 // The sidecar copies its logs for every session into each connected log file (at trace level in
 // CI), so this file can grow faster than we read it. Our line is logged before the sidecar
@@ -28,4 +28,4 @@ var_dump($found);
 --EXPECT--
 bool(true)
 --CLEAN--
-<?php @unlink(__DIR__ . '/sidecar_agentless_invalid_site.log'); ?>
+<?php @unlink(__DIR__ . '/sidecar_agentless_invalid_site-ddtrace.log'); ?>

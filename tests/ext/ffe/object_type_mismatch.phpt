@@ -2,7 +2,7 @@
 FFE native object evaluations reject scalar JSON before logging and exposure recording
 --INI--
 datadog.trace.log_level="debug,ddtrace=trace"
-datadog.trace.log_file={PWD}/object_type_mismatch.log
+datadog.trace.log_file={PWD}/object_type_mismatch-ddtrace.log
 datadog.trace.generate_root_span=0
 --FILE--
 <?php
@@ -41,7 +41,7 @@ foreach (array_keys($values) as $key) {
 }
 
 // Rejected scalar values must not be exposed even though the allocation sets doLog.
-$logs = read_log_snapshot(__DIR__ . '/object_type_mismatch.log');
+$logs = read_log_snapshot(__DIR__ . '/object_type_mismatch-ddtrace.log');
 foreach (array('json-int', 'json-string', 'json-null') as $key) {
     $line = 'Feature Flags: native evaluation {"flagKey":"' . $key . '","valueType":"object","targetingKey":null,"attributes":{},"valueJson":"null","variant":null,"allocationKey":null,"reason":"ERROR","errorCode":"TYPE_MISMATCH","configVersion":1,"doLog":false}';
     echo (strpos($logs, $line) !== false ? 'found' : 'MISSING: ' . $line) . "\n";
@@ -64,4 +64,4 @@ found
 found
 found
 --CLEAN--
-<?php @unlink(__DIR__ . '/object_type_mismatch.log'); ?>
+<?php @unlink(__DIR__ . '/object_type_mismatch-ddtrace.log'); ?>

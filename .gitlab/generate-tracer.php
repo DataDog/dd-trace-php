@@ -147,6 +147,10 @@ function windows_test_c_job($job_name, $thread_safety, $targets) {
     docker exec ${CONTAINER_NAME} powershell.exe "cd app; switch-php <?= $thread_safety ?>; C:\php\SDK\phpize.bat; .\configure.bat --enable-debug-pack; nmake"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+    # Make a timed-out test kill its php.exe, so the retry doesn't abort the suite.
+    docker exec ${CONTAINER_NAME} powershell.exe "cd app; C:\php\php.exe -n .gitlab\patch-windows-run-tests.php run-tests.php"
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
     # Set test environment variables
     docker exec ${CONTAINER_NAME} powershell.exe "setx DD_AUTOLOAD_NO_COMPILE true; setx DATADOG_HAVE_DEV_ENV 1; setx DD_TRACE_GIT_METADATA_ENABLED 0; setx DD_TRACE_IGNORE_AGENT_SAMPLING_RATES 1; setx DD_TRACE_RATE_LIMIT 1000000"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

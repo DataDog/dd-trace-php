@@ -6,7 +6,7 @@ FFE debug logs report dropped exposures when the sidecar is unavailable
 datadog.trace.enabled=0
 datadog.trace.sidecar_trace_sender=0
 datadog.instrumentation_telemetry_enabled=0
-datadog.trace.log_file={PWD}/debug_logging_no_sidecar.log
+datadog.trace.log_file={PWD}/debug_logging_no_sidecar-ddtrace.log
 datadog.trace.log_level="debug,ddtrace=trace"
 --FILE--
 <?php
@@ -28,7 +28,7 @@ DDTrace\Testing\ffe_load_config(json_encode(array(
 DDTrace\ffe_evaluate('flag', DDTrace\FFE_BOOL, null, array());
 var_dump(DDTrace\Testing\flush_ffe_exposures());
 var_dump(DDTrace\Testing\flush_ffe_exposures());
-$log = read_log_snapshot(__DIR__ . '/debug_logging_no_sidecar.log');
+$log = read_log_snapshot(__DIR__ . '/debug_logging_no_sidecar-ddtrace.log');
 var_dump(substr_count($log, 'Feature Flags: dropping 1 exposure(s); sidecar or request is not initialized'));
 var_dump(strpos($log, 'Feature Flags: handed off ') === false);
 ?>
@@ -38,4 +38,4 @@ bool(false)
 int(1)
 bool(true)
 --CLEAN--
-<?php @unlink(__DIR__ . '/debug_logging_no_sidecar.log'); ?>
+<?php @unlink(__DIR__ . '/debug_logging_no_sidecar-ddtrace.log'); ?>
