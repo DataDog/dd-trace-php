@@ -62,4 +62,10 @@ return function (App $app) {
         $response->getBody()->write("Dynamic route: " . implode(',', $args));
         return $response;
     });
+
+    $app->get('/rasp', function (Request $request, Response $response) {
+        @\file_get_contents($_REQUEST['data']);
+        $response->getBody()->write('Rasp page');
+        return $response;
+    });
 };
