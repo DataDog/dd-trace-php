@@ -2,7 +2,7 @@
 
 The root span tag `_dd.appsec.normalized_route` (RFC-1103, amended by
 RFC-1125, which replaces its normalization rules) is set by the Laravel,
-Symfony, Laminas and WordPress integrations. It is built by
+Symfony, Laminas, Slim and WordPress integrations. It is built by
 `DDTrace\Util\RouteNormalizer` from the route the framework matched and from
 which of that route's parameters took part in the match. `http.route` is not
 affected by any of the cases below.
@@ -51,8 +51,8 @@ and parameters).
 
 ## Frameworks that set `http.route` but no normalized route
 
-CakePHP, CodeIgniter, Slim and Yii set `http.route` and deliberately do not
-set `_dd.appsec.normalized_route`. This is a decision, not a gap to be filled
+CakePHP, CodeIgniter and Yii set `http.route` and deliberately do not set
+`_dd.appsec.normalized_route`. This is a decision, not a gap to be filled
 later: for these integrations `http.route` is not a route template that can be
 normalized without emitting values taken from the request.
 
@@ -64,16 +64,12 @@ normalized without emitting values taken from the request.
 - **Yii** — `http.route` is synthesised with `Url::toRoute()` over
   `actionParams`. Only parameters present in the action's argument list become
   `:name`; the rest stay in the route as their literal request values.
-- **Slim** — route patterns are available, but optional sections
-  (`/users/{id}[/{format}]`, and static ones such as `/feed[.json]`) cannot be
-  resolved per request from `getArguments()` alone, and Slim 3 exposes no
-  arguments at the hook site at all.
 - **CakePHP** — the matched route template is available, but the route's
   matched parameters are not exposed at the hook site, so optional and
   mixed-segment parts cannot be resolved.
 
 Any later attempt to support these must first establish per-request parameter
-participation from the framework's own matching data, as the four supported
+participation from the framework's own matching data, as the five supported
 integrations do; a template-only normalization would not describe the
 effective route of the request, as RFC-1125 requires.
 
@@ -228,3 +224,48 @@ Deliberate simplifications:
 - WordPress strips the path of a subdirectory installation (`home_url()`)
   from `WP::$request`, so it is not part of the route.
 - A capture nested in another is covered by the outer one.
+
+## Slim
+
+Set by the `Slim\Routing\Route::prepare` hook on Slim 4 and the
+`Slim\Route::prepare` hook on Slim 3; both hook sites already drive
+`server.request.path_params`. The pattern comes from `$route->getPattern()`
+and is parsed as FastRoute (Slim's router) via
+`RouteNormalizer::normalizeFromSlim()`.
+
+The pattern is parsed into expansions (one per optional-section combination,
+as `FastRoute\RouteParser\Std` does: shortest first, longest last). Each
+expansion is compiled back into a PCRE regex and tested against the request
+path; the longest expansion that matches is used, so optional segments and
+optional static text are kept only when they took part in the URL match.
+Slim matches the decoded path, so `%` in the pattern is a literal character.
+
+- **Regex constraints** (`{id:[0-9]+}`, `{path:.*}`) contribute no static
+  text and never make a parameter optional, as RFC-1125 requires.
+- **Named catch-alls** are any parameter whose regex can match `/`
+  (`{path:.*}`, `{path:[^?]+}`); every catch-all is treated as optional, so
+  one that matched an empty value is absent.
+- **Parameter names** keep their value when valid (`[A-Za-z0-9_]`);
+  FastRoute allows `-` in a name, which `uniqueParamNames()` replaces with
+  `_` and suffixes on collision (`{user-id}` -> `{user_id}`).
+
+Slim 4's `Route::prepare` does not receive the request, so the request path
+comes from `$_SERVER['REQUEST_URI']` (stripped of its query string). Every
+SAPI the project exercises (FPM, apache2handler, cli-server, cgi-fcgi)
+populates it with the dispatched path. Slim 3's `Route::prepare` receives
+the request directly, so its PSR-7 URI is used.
+
+The tag falls back to the mandatory-parts expansion (with the arguments Slim
+bound) when no expansion matches the request path, so the tag is never
+omitted because optional parts could not be resolved. The pattern-parser
+returns no expansions only on syntactically malformed patterns, which Slim
+itself would have rejected.
+
+### Endpoint catalog
+
+`SlimIntegration::registerSlimEndpoints` emits one `add_endpoint` row per
+(expansion, method) via `RouteNormalizer::expandSlimPattern()`, so an
+optional-segment route produces one row per expansion and a catch-all route
+produces both the "present" and "absent" forms. That is the most accurate
+declarative description of the URLs the app can serve without inferring
+which optional parts the framework will bind at request time.

@@ -740,4 +740,218 @@ class RouteNormalizerTest extends BaseTestCase
         $this->assertNull(RouteNormalizer::normalizeFromWordPress('', 'some/unknown'));
         $this->assertNull(RouteNormalizer::normalizeFromWordPressRule(''));
     }
+
+    // normalizeFromSlim
+
+    public function testSlimBasicStaticRoutes()
+    {
+        $this->assertSame('/', RouteNormalizer::normalizeFromSlim('/', [], '/'));
+        $this->assertSame('/users', RouteNormalizer::normalizeFromSlim('/users', [], '/users'));
+    }
+
+    public function testSlimRequiredParam()
+    {
+        $this->assertSame(
+            '/users/{id}',
+            RouteNormalizer::normalizeFromSlim('/users/{id}', ['id' => '42'], '/users/42')
+        );
+    }
+
+    public function testSlimRegexConstraintContributesNothing()
+    {
+        // RFC-1125: regex constraints never contribute static text and never
+        // make a parameter optional. {id:[0-9]+} -> {id}.
+        $this->assertSame(
+            '/users/{id}',
+            RouteNormalizer::normalizeFromSlim('/users/{id:[0-9]+}', ['id' => '42'], '/users/42')
+        );
+    }
+
+    public function testSlimStaticTextInsideSegmentIsKept()
+    {
+        $this->assertSame(
+            '/users/user-{id}',
+            RouteNormalizer::normalizeFromSlim('/users/user-{id}', ['id' => '42'], '/users/user-42')
+        );
+    }
+
+    public function testSlimMultipleParamsInOneSegment()
+    {
+        $this->assertSame(
+            '/photos/{id}.{format}',
+            RouteNormalizer::normalizeFromSlim(
+                '/photos/{id}.{format}',
+                ['id' => '1', 'format' => 'jpg'],
+                '/photos/1.jpg'
+            )
+        );
+    }
+
+    public function testSlimStaticTextIsPercentEncoded()
+    {
+        // Slim matches the decoded path, so '%' is a literal character.
+        $this->assertSame('/caf%C3%A9', RouteNormalizer::normalizeFromSlim('/café', [], '/café'));
+        $this->assertSame('/user%3Ame', RouteNormalizer::normalizeFromSlim('/user:me', [], '/user:me'));
+    }
+
+    public function testSlimParamNameSanitization()
+    {
+        $this->assertSame(
+            '/users/{user_id}',
+            RouteNormalizer::normalizeFromSlim('/users/{user-id}', ['user-id' => '1'], '/users/1')
+        );
+    }
+
+    public function testSlimParamNameCollisionGetsSuffix()
+    {
+        $this->assertSame(
+            '/a/{user_id_2}/{user_id}',
+            RouteNormalizer::normalizeFromSlim(
+                '/a/{user-id}/{user_id}',
+                ['user-id' => '1', 'user_id' => '2'],
+                '/a/1/2'
+            )
+        );
+    }
+
+    public function testSlimOptionalSegmentPresent()
+    {
+        $this->assertSame(
+            '/users/{id}/{format}',
+            RouteNormalizer::normalizeFromSlim(
+                '/users/{id}[/{format}]',
+                ['id' => '1', 'format' => 'json'],
+                '/users/1/json'
+            )
+        );
+    }
+
+    public function testSlimOptionalSegmentAbsent()
+    {
+        $this->assertSame(
+            '/users/{id}',
+            RouteNormalizer::normalizeFromSlim(
+                '/users/{id}[/{format}]',
+                ['id' => '1'],
+                '/users/1'
+            )
+        );
+    }
+
+    public function testSlimOptionalStaticSegmentPresent()
+    {
+        $this->assertSame(
+            '/drafts/preview',
+            RouteNormalizer::normalizeFromSlim('/drafts[/preview]', [], '/drafts/preview')
+        );
+    }
+
+    public function testSlimOptionalStaticSegmentAbsent()
+    {
+        $this->assertSame(
+            '/drafts',
+            RouteNormalizer::normalizeFromSlim('/drafts[/preview]', [], '/drafts')
+        );
+    }
+
+    public function testSlimNestedOptionalPicksLongestMatch()
+    {
+        $this->assertSame(
+            '/a/{x}/{y}',
+            RouteNormalizer::normalizeFromSlim('/a/{x}[/{y}[/{z}]]', ['x' => '1', 'y' => '2'], '/a/1/2')
+        );
+        $this->assertSame(
+            '/a/{x}/{y}/{z}',
+            RouteNormalizer::normalizeFromSlim('/a/{x}[/{y}[/{z}]]', ['x' => '1', 'y' => '2', 'z' => '3'], '/a/1/2/3')
+        );
+        $this->assertSame(
+            '/a/{x}',
+            RouteNormalizer::normalizeFromSlim('/a/{x}[/{y}[/{z}]]', ['x' => '1'], '/a/1')
+        );
+    }
+
+    public function testSlimCatchAll()
+    {
+        $this->assertSame(
+            '/files/{path}',
+            RouteNormalizer::normalizeFromSlim('/files/{path:.*}', ['path' => 'a/b/c.txt'], '/files/a/b/c.txt')
+        );
+    }
+
+    public function testSlimEmptyCatchAllIsAbsent()
+    {
+        // RFC-1125: every catch-all is treated as optional; empty is absent.
+        $this->assertSame(
+            '/files/',
+            RouteNormalizer::normalizeFromSlim('/files/{path:.*}', ['path' => ''], '/files/')
+        );
+    }
+
+    public function testSlimCatchAllOfOnlySlashIsAbsent()
+    {
+        // RFC-1125: a catch-all that matched "only /" is absent.
+        $this->assertSame(
+            '/files/',
+            RouteNormalizer::normalizeFromSlim('/files/{path:.*}', ['path' => '/'], '/files//')
+        );
+    }
+
+    public function testSlimRootLevelCatchAll()
+    {
+        $this->assertSame(
+            '/{routes}',
+            RouteNormalizer::normalizeFromSlim('/{routes:.*}', ['routes' => 'anything/x'], '/anything/x')
+        );
+    }
+
+    public function testSlimFallbackWhenPathDoesNotMatchAnyExpansion()
+    {
+        // Edge case: never omit the tag. Fall back to mandatory parts.
+        $this->assertSame(
+            '/users/{id}',
+            RouteNormalizer::normalizeFromSlim('/users/{id}[/{format}]', ['id' => '1'], '/nope')
+        );
+    }
+
+    public function testSlimMalformedPatternReturnsNull()
+    {
+        $this->assertNull(RouteNormalizer::normalizeFromSlim('/users/{id}[', [], '/users/1'));
+    }
+
+    // expandSlimPattern (endpoint catalog)
+
+    public function testSlimExpandStaticRoute()
+    {
+        $this->assertSame(['/users'], RouteNormalizer::expandSlimPattern('/users'));
+    }
+
+    public function testSlimExpandOptionalProducesAllExpansions()
+    {
+        $this->assertSame(
+            ['/users/{id}', '/users/{id}/{format}'],
+            RouteNormalizer::expandSlimPattern('/users/{id}[/{format}]')
+        );
+    }
+
+    public function testSlimExpandNestedOptionals()
+    {
+        $this->assertSame(
+            ['/a/{x}', '/a/{x}/{y}', '/a/{x}/{y}/{z}'],
+            RouteNormalizer::expandSlimPattern('/a/{x}[/{y}[/{z}]]')
+        );
+    }
+
+    public function testSlimExpandCatchAllProducesBothPresentAndAbsent()
+    {
+        // Catch-all is optional per RFC-1125: catalog covers both forms.
+        $this->assertSame(
+            ['/files/{path}', '/files/'],
+            RouteNormalizer::expandSlimPattern('/files/{path:.*}')
+        );
+    }
+
+    public function testSlimExpandMalformedPatternReturnsEmpty()
+    {
+        $this->assertSame([], RouteNormalizer::expandSlimPattern('/users/{id}['));
+    }
 }

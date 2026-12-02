@@ -45,7 +45,9 @@ class Slim312Tests extends AbstractSlimAppsecTests {
     @Override
     boolean isAllowUnenumeratedRoutes() { false }
 
-    // Mirrors tests/Frameworks/Slim/Version_3_12/src/routes.php.
+    // Mirrors tests/Frameworks/Slim/Version_3_12/src/routes.php, after
+    // RFC-1125 normalization applied by registerSlimEndpoints: optional
+    // segments are emitted as one row per expansion.
     @Override
     List<List<String>> getExpectedEndpoints() {
         [
@@ -54,13 +56,17 @@ class Slim312Tests extends AbstractSlimAppsecTests {
                 ['/error', 'GET', 'GET /error'],
                 ['/parameterized/{value}', 'GET', 'GET /parameterized/{value}'],
                 ['/dynamic-path/{param01}', 'GET', 'GET /dynamic-path/{param01}'],
-                ['/dynamic_route/{param01}[/static/{param02}]', 'GET',
-                 'GET /dynamic_route/{param01}[/static/{param02}]'],
+                ['/dynamic_route/{param01}', 'GET', 'GET /dynamic_route/{param01}'],
+                ['/dynamic_route/{param01}/static/{param02}', 'GET',
+                 'GET /dynamic_route/{param01}/static/{param02}'],
                 ['/rasp', 'GET', 'GET /rasp'],
                 ['/multi-method', 'GET', 'GET /multi-method'],
                 ['/multi-method', 'POST', 'POST /multi-method'],
                 ['/telemetry', 'GET', 'GET /telemetry'],
-                ['/[{name}]', 'GET', 'GET /[{name}]'],
+                // The root route /[{name}] expands to both the absent and
+                // present forms.
+                ['/', 'GET', 'GET /'],
+                ['/{name}', 'GET', 'GET /{name}'],
         ]
     }
 }
