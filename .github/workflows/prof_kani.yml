@@ -82,6 +82,7 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-profiler-kani-target-v1-${{ env.KANI_VERSION }}-
 
       - name: Run Kani proofs
+        shell: bash
         run: |
           set -euxo pipefail
           # CBMC's goto-cc (used by Kani to preprocess kani_lib.c) hardcodes
@@ -101,11 +102,11 @@ jobs:
                 in_warn {
                   buf = buf $0 "\n"
                   if ($0 == "") {
-                    if (buf !~ /#!\x5bfeature\(register_tool\)\x5d/) { printf "%s", buf; fflush() }
+                    if (index(buf, "#![feature(register_tool)]") == 0) { printf "%s", buf; fflush() }
                     buf = ""; in_warn = 0
                   }
                   next
                 }
                 { print; fflush() }
-                END { if (in_warn && buf !~ /#!\x5bfeature\(register_tool\)\x5d/) { printf "%s", buf; fflush() } }
+                END { if (in_warn && index(buf, "#![feature(register_tool)]") == 0) { printf "%s", buf; fflush() } }
               '
