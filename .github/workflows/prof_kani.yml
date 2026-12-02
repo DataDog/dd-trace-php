@@ -84,6 +84,9 @@ jobs:
       - name: Run Kani proofs
         run: |
           set -eux
+          # CBMC's goto-cc (used by Kani to preprocess kani_lib.c) hardcodes
+          # `gcc`, while this CI image ships `clang-21` instead of `gcc`.
+          command -v gcc || ln -s "$(command -v clang-21)" /usr/local/bin/gcc
           switch-php nts
           export DDTRACE_PHP_INCLUDES="$(php-config --includes)"
           cargo-kani --version
