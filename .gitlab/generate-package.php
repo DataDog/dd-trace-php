@@ -1969,17 +1969,18 @@ endforeach;
   script:
 <?php system_tests_run_scenarios('$TESTSUITE') ?>
 
-"System Tests: [php-fpm-8.5, default]":
+<?php foreach (["php-fpm-8.5", "php-fpm-8.6"] as $weblog): ?>
+"System Tests: [<?= $weblog ?>, default]":
   extends: .system_tests
   variables:
-    BUILD_SH_ARGS: "-i weblog -w php-fpm-8.5 php"
+    BUILD_SH_ARGS: "-i weblog -w <?= $weblog ?> php"
   script:
     - ./run.sh
 
-"System Tests: [php-fpm-8.5]":
+"System Tests: [<?= $weblog ?>]":
   extends: .system_tests
   variables:
-    BUILD_SH_ARGS: "-i weblog -w php-fpm-8.5 php"
+    BUILD_SH_ARGS: "-i weblog -w <?= $weblog ?> php"
   parallel:
     matrix:
       - TESTSUITE:
@@ -1994,6 +1995,7 @@ endforeach;
   script:
 <?php system_tests_run_scenarios('$TESTSUITE') ?>
 
+<?php endforeach; ?>
 "System Tests: [apache-mod-8.0-zts, debugger]":
   extends: .system_tests
   variables:
@@ -2012,7 +2014,7 @@ $system_tests_weblogs = [
     "apache-mod-8.1", "apache-mod-8.1-zts",
     "apache-mod-8.2", "apache-mod-8.2-zts",
     "php-fpm-7.0", "php-fpm-7.1", "php-fpm-7.2", "php-fpm-7.3", "php-fpm-7.4",
-    "php-fpm-8.0", "php-fpm-8.1", "php-fpm-8.2", "php-fpm-8.5",
+    "php-fpm-8.0", "php-fpm-8.1", "php-fpm-8.2", "php-fpm-8.5", "php-fpm-8.6",
 ];
 
 // Pack the tracer-release scenarios longest-first into the least-loaded shard, from measured durations
