@@ -10,7 +10,7 @@ compile_error!(
     "This profiler module does not support Windows: Zend MM uses different huge-allocation rounding there."
 );
 
-pub const SMALL_MIN: usize = 8;
+pub const SMALLEST_ZEND_MM_BIN: usize = 8;
 pub const SMALL_MAX: usize = 3072;
 pub const PAGE_SIZE: usize = 4096;
 pub const CHUNK_SIZE: usize = 2 * 1024 * 1024;
@@ -24,10 +24,10 @@ pub const LARGE_MAX: usize = CHUNK_SIZE - PAGE_SIZE;
 /// Precondition: `raw_size <= SMALL_MAX`.
 pub const fn small_allocation_size(raw_size: usize) -> usize {
     if raw_size == 0 {
-        return SMALL_MIN;
+        return SMALLEST_ZEND_MM_BIN;
     }
     let spacing = if raw_size <= 64 {
-        SMALL_MIN
+        SMALLEST_ZEND_MM_BIN
     } else {
         let bit_length = usize::BITS - (raw_size - 1).leading_zeros();
         1usize << (bit_length - 3)
@@ -148,11 +148,11 @@ mod verification {
         match allocation_size(raw_size, os_page_size) {
             Some(allocated) => {
                 assert!(allocated >= raw_size);
-                assert!(allocated >= SMALL_MIN);
+                assert!(allocated >= SMALLEST_ZEND_MM_BIN);
 
                 if raw_size <= SMALL_MAX {
                     assert!(allocated <= SMALL_MAX);
-                    assert_eq!(allocated % SMALL_MIN, 0);
+                    assert_eq!(allocated % SMALLEST_ZEND_MM_BIN, 0);
                 } else if raw_size <= LARGE_MAX {
                     assert_eq!(allocated % PAGE_SIZE, 0);
                     assert!(allocated - raw_size < PAGE_SIZE);
