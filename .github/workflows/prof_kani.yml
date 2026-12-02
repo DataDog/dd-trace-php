@@ -63,7 +63,7 @@ jobs:
             /rust/cargo/bin/kani
             /rust/cargo/bin/cargo-kani
             /rust/rustup/toolchains/nightly-*
-          key: ${{ runner.os }}-${{ runner.arch }}-kani-${{ env.KANI_VERSION }}-${{ hashFiles('.github/workflows/prof_kani.yml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-kani-v1-${{ env.KANI_VERSION }}
 
       - name: Install and setup Kani
         if: steps.kani-cache.outputs.cache-hit != 'true'
@@ -83,11 +83,29 @@ jobs:
 
       - name: Run Kani proofs
         run: |
-          set -eux
+          set -euxo pipefail
           # CBMC's goto-cc (used by Kani to preprocess kani_lib.c) hardcodes
           # `gcc`, while this CI image ships `clang-21` instead of `gcc`.
           command -v gcc || ln -s "$(command -v clang-21)" /usr/local/bin/gcc
           switch-php nts
           export DDTRACE_PHP_INCLUDES="$(php-config --includes)"
+          # Suppress rustc's verbose linker stdout dump during Kani codegen.
+          export RUSTFLAGS="-A linker_messages"
           cargo-kani --version
-          cargo-kani --no-default-features --features profiling-standalone
+          # kani-driver hardcodes `-Z crate-attr=feature(register_tool)` and
+          # `--force-warn unstable_features`, which rustc cannot silence via
+          # `-A` or `--cap-lints`. Strip only that warning block from output.
+          cargo-kani --output-format terse --no-default-features --features profiling-standalone 2>&1 \
+            | awk '
+                /^warning: use of an unstable feature$/ { buf = $0 "\n"; in_warn = 1; next }
+                in_warn {
+                  buf = buf $0 "\n"
+                  if ($0 == "") {
+                    if (buf !~ /#!\x5bfeature\(register_tool\)\x5d/) { printf "%s", buf; fflush() }
+                    buf = ""; in_warn = 0
+                  }
+                  next
+                }
+                { print; fflush() }
+                END { if (in_warn && buf !~ /#!\x5bfeature\(register_tool\)\x5d/) { printf "%s", buf; fflush() } }
+              '
