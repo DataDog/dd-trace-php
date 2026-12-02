@@ -34,6 +34,12 @@ return function (App $app) {
         return $response;
     });
 
+    $app->get('/rasp', function (Request $request, Response $response) {
+        @\file_get_contents($_REQUEST['data']);
+        $response->getBody()->write('Rasp page');
+        return $response;
+    });
+
     $app->get('/[{name}]', function (Request $request, Response $response, array $args) use ($container) {
         // Sample log message
         $container->get('logger')->info("Slim-Skeleton '/' route");
