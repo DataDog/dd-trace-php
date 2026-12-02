@@ -93,20 +93,4 @@ jobs:
           # Suppress rustc's verbose linker stdout dump during Kani codegen.
           export RUSTFLAGS="-A linker_messages"
           cargo-kani --version
-          # kani-driver hardcodes `-Z crate-attr=feature(register_tool)` and
-          # `--force-warn unstable_features`, which rustc cannot silence via
-          # `-A` or `--cap-lints`. Strip only that warning block from output.
-          cargo-kani --output-format terse --no-default-features --features profiling-standalone 2>&1 \
-            | awk '
-                /^warning: use of an unstable feature$/ { buf = $0 "\n"; in_warn = 1; next }
-                in_warn {
-                  buf = buf $0 "\n"
-                  if ($0 == "") {
-                    if (index(buf, "#![feature(register_tool)]") == 0) { printf "%s", buf; fflush() }
-                    buf = ""; in_warn = 0
-                  }
-                  next
-                }
-                { print; fflush() }
-                END { if (in_warn && index(buf, "#![feature(register_tool)]") == 0) { printf "%s", buf; fflush() } }
-              '
+          cargo-kani --output-format terse --no-default-features --features profiling-standalone
