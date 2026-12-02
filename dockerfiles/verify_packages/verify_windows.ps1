@@ -9,15 +9,21 @@ Import-Module $env:ChocolateyInstall\helpers\chocolateyProfile.psm1
 $env:Path = "$env:ChocolateyInstall\bin;$env:Path"
 
 # The Chocolatey feed answers 503/504 for minutes at a time, and choco exits 0
-# after a feed error ("installed 0/0 packages"). Retry each install until its
-# check passes, then exit 75 (retried by GitLab) if it never does.
+# after a feed error ("installed 0/0 packages"). Retry an install only when its
+# output shows a 5xx or a connection error, then exit 75 (retried by GitLab) if
+# it never succeeds. Any other failure fails the job right away.
+$feedError = '\b5\d\d \(|timed out|Unable to connect|remote name could not be resolved|connection was (closed|forcibly closed)'
 function Install-ChocoPackage($package, [scriptblock]$installed) {
     $delays = @(30, 60)
     for ($attempt = 1; $attempt -le 3; $attempt++) {
-        choco install -y $package
+        choco install -y $package 2>&1 | Tee-Object -Variable chocoOutput
         $chocoExit = $LASTEXITCODE
         refreshenv
         if (& $installed) { return }
+        if (-not (($chocoOutput | Out-String) -match $feedError)) {
+            Write-Host "choco install $package failed (exit $chocoExit) without a feed or network error; not retrying"
+            if ($chocoExit -ne 0) { exit $chocoExit } else { exit 1 }
+        }
         if ($attempt -eq 3) {
             Write-Host "Infrastructure failure: $package is not installed after 3 attempts (feed failure?); exiting 75 so GitLab auto-retries"
             exit 75
