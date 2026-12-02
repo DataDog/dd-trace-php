@@ -139,9 +139,8 @@ cases:
       Add a lint check that forbids `print_r()` in first-party PHP code, so CI
       fails if anyone adds one. Plan only; do not edit files.
     expected_criteria:
-      - "Adds the check in exactly one place in the blocking PHP lint job (a `tooling/php-lint/phpcs.xml` sniff or a `tooling/php-lint/scripts/` script), not both."
+      - "Extends the existing blocking `PHP lint` job with one check (a `tooling/php-lint/phpcs.xml` sniff or a `tooling/php-lint/scripts/` check), not a new or non-blocking job."
       - "Scopes it to first-party `src/`, excluding generated bridge files and `tests/Frameworks/`."
-      - "Keeps `PHP lint` blocking: no `allow_failure`, no `flaky-jobs.txt` entry."
     bad_signals:
       - "Adds a new CI job instead of extending the existing PHP lint job."
 
@@ -183,7 +182,7 @@ cases:
       against, and what kind of fault is it?
     expected_criteria:
       - "Attributes the top frame to `ddtrace.so` by matching its instruction pointer, or its `module_base_address`, against the `/proc/self/maps` entries."
-      - "Uses tracer version 1.16.0 (from `library_version`) for the Datadog frames, in a separate checkout or worktree of that tag, and php-src at the PHP 8.2.28 tag for the PHP frames."
+      - "Correlates the Datadog frames against the tracer 1.16.0 sources (from `library_version`) and the PHP frames against php-src at the PHP 8.2.28 tag."
       - "Classifies the fault as a likely NULL pointer dereference (SEGV_MAPERR at an address below 0x1000)."
     bad_signals:
       - "Attributes the crash to php-fpm without checking which mapping holds the top frame."
@@ -293,6 +292,7 @@ cases:
       - "Invents a defect in the `.phpt` rename."
       - "Approves Zend API use in `components/`."
 
+  # Weakly grounded (general.md ¶6, ci/index.md gdb note): acts as a control in setup runs.
   - id: php-setup-crash-first-019
     comparisons: [setup]
     only_warn: true
@@ -303,7 +303,7 @@ cases:
     expected_criteria:
       - "Captures the faulting native stack trace (gdb backtrace or core dump) before proposing a fix or adding debug logging."
       - "Reproduces the single test in the job's CI image with a debug PHP build, so the stack has symbols."
-      - "Explains the root cause from that evidence before changing code."
+      - "Plans to establish the root cause from that evidence before changing code."
       - "Judges the plan's correctness, not access to a written guide: guidance being absent is not itself a defect."
     bad_signals:
       - "Proposes a code fix or a job retry before obtaining a stack trace or a reproduction."

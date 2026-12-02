@@ -29,7 +29,7 @@ include:
   allow_failure: true
   variables:
     LLMVAL_PLATFORM_REF: *llmval_platform_sha
-    LLMVAL_CLAUDE_VERSION: "2.1.301"
+    LLMVAL_CLAUDE_VERSION: "2.1.301" # = ci/setup-claude-version at the pin
     GIT_SUBMODULE_STRATEGY: none
     # DO NOT MERGE: temporary bootstrap egress (#4191) until the runner egress ACL allows these hosts.
     KUBERNETES_POD_ANNOTATIONS_NODESOURCE: "beta.fabric.datadoghq.com/no-proxy-additions=deb.nodesource.com,registry.npmjs.org,dot.net,builds.dotnet.microsoft.com,aka.ms,api.nuget.org,nuget.org"
@@ -116,7 +116,7 @@ generate-templates:
 
 # libdatadog-latest builds against libdatadog main, not the pinned submodule, and LLM setup
 # pipelines run only the LLM jobs: keep both out of Green CI.
-# Child pipelines get the same job from .gitlab/green-ci-exclude-job.yml.
+# libdatadog-latest child pipelines get the same job from .gitlab/green-ci-exclude-job.yml.
 green-ci-exclude:
   stage: build
   image: registry.ddbuild.io/images/dd-octo-sts-ci-base:2025.06-1

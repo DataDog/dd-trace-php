@@ -2,8 +2,8 @@
 # Merge gate: passes iff every required job in this pipeline (and its triggered
 # child pipelines) succeeded. Required means: not allow_failure, and not matching
 # a glob in .gitlab/flaky-jobs.txt. A failure that is neither is a real
-# regression and fails the gate. allow_failure jobs can never block, so the gate
-# does not wait for them either. See the `merge-gate` job in .gitlab-ci.yml.
+# regression and fails the gate. allow_failure jobs (not bridges) are not waited
+# for: they can never block. See the `merge-gate` job in .gitlab-ci.yml.
 set -uo pipefail
 
 # Short-lived GitLab API token, same path as `analyze and create pr`
@@ -38,7 +38,8 @@ _gitlab_get() {
     "${GITLAB_API}/projects/${CI_PROJECT_ID}/$1"
 }
 # Prints one line per in-flight job (parent + children, minus allow_failure jobs) or parent bridge;
-# fails on any API error. One page per pipeline is enough: any hit means wait.
+# fails on any API error. One page per pipeline is enough while it has < 100 allow_failure jobs:
+# any hit means wait.
 _list_inflight() {
   local data child pid pids=("${CI_PIPELINE_ID}")
   data=$(_gitlab_get "pipelines/${CI_PIPELINE_ID}/bridges?per_page=100") || return 1
