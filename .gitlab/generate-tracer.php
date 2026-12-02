@@ -103,7 +103,7 @@ stages:
         ARCH: *arch_targets
 
 <?php
-function windows_test_c_job($job_name, $thread_safety, $targets, $repro = false, $repeat = 1) {
+function windows_test_c_job($job_name, $thread_safety, $targets) {
     $build_dir = $thread_safety === "zts" ? "Release_TS" : "Release";
 ?>
 "<?= $job_name ?>":
@@ -112,13 +112,7 @@ function windows_test_c_job($job_name, $thread_safety, $targets, $repro = false,
   needs: []
   parallel:
     matrix:
-      - PHP_MAJOR_MINOR: <?= json_encode($targets) . "\n" ?>
-<?php if ($repeat > 1): ?>
-        TMP_REPEAT: <?= json_encode(array_map('strval', range(1, $repeat))) . "\n" ?>
-<?php endif ?>
-<?php if ($repro): ?>
-  allow_failure: true
-<?php endif ?>
+      - PHP_MAJOR_MINOR: <?= json_encode($targets) ?>
 
   variables:
     CONTAINER_NAME: $CI_JOB_NAME_SLUG
@@ -153,9 +147,6 @@ function windows_test_c_job($job_name, $thread_safety, $targets, $repro = false,
     docker exec ${CONTAINER_NAME} powershell.exe "cd app; switch-php <?= $thread_safety ?>; C:\php\SDK\phpize.bat; .\configure.bat --enable-debug-pack; nmake"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-<?php if ($repro): ?>
-    docker exec ${CONTAINER_NAME} powershell.exe "cd app; Copy-Item run-tests.php run-tests.orig.php"
-<?php endif ?>
     # Make a timed-out test kill its php.exe, and keep run-tests' failure log off <test>.log.
     docker exec ${CONTAINER_NAME} powershell.exe "cd app; C:\php\php.exe -n .gitlab\patch-windows-run-tests.php run-tests.php"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -171,9 +162,6 @@ function windows_test_c_job($job_name, $thread_safety, $targets, $repro = false,
     docker exec ${CONTAINER_NAME} powershell.exe "Remove-Item -Force -ErrorAction SilentlyContinue C:\Users\ContainerAdministrator\app\<?= str_replace('/', '\\', $win_excluded_test) ?>"
 <?php endforeach ?>
 
-<?php if ($repro): ?>
-    docker exec ${CONTAINER_NAME} powershell.exe -File C:\Users\ContainerAdministrator\app\.gitlab\tmp-windows-harness-repro.ps1 -Ext "C:\Users\ContainerAdministrator\app\x64\<?= $build_dir ?>\php_ddtrace.dll" -Iterations 10
-<?php else: ?>
     # Run extension tests
     # Write full WER dumps directly into the mounted artifact directory and
     # keep WER enabled for every PHPT child process.
@@ -182,7 +170,6 @@ function windows_test_c_job($job_name, $thread_safety, $targets, $repro = false,
     # run-tests.php is parallel by default since PHP 8.6; keep these tests serial (-j exists since 7.4; -q keeps the arg non-empty)
     $runTestsJobs = if ([version]$env:PHP_MAJOR_MINOR -ge [version]'7.4') { '-j1' } else { '-q' }
     docker exec -e _DD_DEBUG_SIDECAR_LOG_LEVEL=trace -e RUN_TESTS_JOBS=$runTestsJobs ${CONTAINER_NAME} powershell.exe 'cd app; $env:_DD_DEBUG_SIDECAR_LOG_METHOD="""file://${pwd}\sidecar.log"""; C:\php\php.exe -n -d memory_limit=-1 -d output_buffering=0 run-tests.php $env:RUN_TESTS_JOBS -g FAIL,XFAIL,BORK,WARN,LEAK,XLEAK,SKIP --show-diff -p C:\php\php.exe -d "extension=${pwd}\x64\<?= $build_dir ?>\php_ddtrace.dll" "${pwd}\tests\ext"'
-<?php endif ?>
   after_script:
     - |
         docker exec ${CONTAINER_NAME} cmd.exe /s /c xcopy /y /c /s /e C:\ProgramData\Microsoft\Windows\WER\ReportQueue .\app\dumps\
@@ -215,13 +202,7 @@ echo "\n";
 windows_test_c_job("windows test_c: zts", "zts", [
     reset($windows_minor_major_targets),
     end($windows_minor_major_targets),
-], false, 3); // TEMP: repeat for flake counts
-
-echo "\n";
-// TEMP: run-tests abort repros
-windows_test_c_job("windows harness repro", "nts", ["8.5"], true);
-echo "\n";
-windows_test_c_job("windows harness repro: zts", "zts", ["8.5", "8.6"], true);
+]);
 ?>
 
 "macos test_c":
