@@ -317,6 +317,9 @@ finished:
   stage: prepare
   image: registry.ddbuild.io/images/mirror/composer:2.10.3@sha256:af98f42dfff7c68ba8d53c2164fd9fde1087b7d449514baa38c418b1f6bc4bac
   tags: [ "arch:amd64" ]
+  variables:
+    # TEMP: drop before merge; runs DataDog/system-tests#8607 (php-fpm-8.6 base on PHP 8.6.0).
+    SYSTEM_TESTS_REF: "leiyks/php-8.6-ga-base"
   script:
     - ./.gitlab/append-build-id.sh
     - ./.gitlab/resolve-system-tests-ref.sh system-tests.env
