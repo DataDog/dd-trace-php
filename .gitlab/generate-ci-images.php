@@ -261,6 +261,10 @@ variables:
       if [[ ${#exclude[@]} -eq 0 ]]; then
         echo "ERROR: set RETAG_EXCLUDE (in the .env or when running the job) to the services this generation rebuilds, or none"; exit 1
       fi
+      # The skip tests below match " ${svc} ", so any other separator would copy the excluded services.
+      if [[ ! "${RETAG_EXCLUDE}" =~ ^[^[:space:]]+(\ [^[:space:]]+)*$ ]]; then
+        echo "ERROR: separate the RETAG_EXCLUDE services with single spaces: '${RETAG_EXCLUDE}'"; exit 1
+      fi
       for svc in "${exclude[@]}"; do
         if [[ "${svc}" != none && $'\n'"${RETAG_TAGS}" != *$'\n'"${svc} "* ]]; then
           echo "ERROR: RETAG_EXCLUDE service ${svc} has no next-generation tag"; exit 1
