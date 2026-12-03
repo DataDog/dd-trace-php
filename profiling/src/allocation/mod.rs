@@ -10,7 +10,51 @@ use crate::profiling::profiler::Profiler;
 use crate::profiling::{sample_exponential_interval, RequestLocals};
 use core::cell::Cell;
 use core::ptr;
+#[cfg(php_debug)]
+use libc::{c_char, c_uint};
 use libc::size_t;
+
+#[cfg(not(php_debug))]
+pub(super) type ZendMmAllocFn =
+    unsafe extern "C" fn(heap: *mut zend::zend_mm_heap, size: size_t) -> *mut c_void;
+#[cfg(php_debug)]
+pub(super) type ZendMmAllocFn = unsafe extern "C" fn(
+    heap: *mut zend::zend_mm_heap,
+    size: size_t,
+    file: *const c_char,
+    line: c_uint,
+    orig_file: *const c_char,
+    orig_line: c_uint,
+) -> *mut c_void;
+
+#[cfg(not(php_debug))]
+pub(super) type ZendMmFreeFn = unsafe extern "C" fn(heap: *mut zend::zend_mm_heap, p: *mut c_void);
+#[cfg(php_debug)]
+pub(super) type ZendMmFreeFn = unsafe extern "C" fn(
+    heap: *mut zend::zend_mm_heap,
+    p: *mut c_void,
+    file: *const c_char,
+    line: c_uint,
+    orig_file: *const c_char,
+    orig_line: c_uint,
+);
+
+#[cfg(not(php_debug))]
+pub(super) type ZendMmReallocFn = unsafe extern "C" fn(
+    heap: *mut zend::zend_mm_heap,
+    p: *mut c_void,
+    size: size_t,
+) -> *mut c_void;
+#[cfg(php_debug)]
+pub(super) type ZendMmReallocFn = unsafe extern "C" fn(
+    heap: *mut zend::zend_mm_heap,
+    p: *mut c_void,
+    size: size_t,
+    file: *const c_char,
+    line: c_uint,
+    orig_file: *const c_char,
+    orig_line: c_uint,
+) -> *mut c_void;
 use log::{debug, trace};
 use rand::{rngs::StdRng, SeedableRng};
 use std::ffi::c_void;
@@ -136,8 +180,6 @@ pub static ALLOCATION_PROFILING_COUNT: AtomicU64 = AtomicU64::new(0);
 pub static ALLOCATION_PROFILING_SIZE: AtomicU64 = AtomicU64::new(0);
 
 pub struct AllocationProfilingStats {
-    /// Number of bytes remaining until the next sample collection.
-    next_sample: i64,
     mean: f64,
     // GSHUTDOWN may destroy these globals on another thread. Own the RNG
     // instead of holding a ThreadRng handle into the creator's native TLS.
@@ -146,35 +188,29 @@ pub struct AllocationProfilingStats {
 
 impl AllocationProfilingStats {
     fn new(sampling_distance: NonZeroU64) -> AllocationProfilingStats {
-        let mut stats = AllocationProfilingStats {
-            next_sample: 0,
+        AllocationProfilingStats {
             mean: sampling_distance.get() as f64,
             rng: StdRng::from_os_rng(),
-        };
-        stats.next_sampling_interval();
-        stats
-    }
-
-    fn next_sampling_interval(&mut self) {
-        self.next_sample = sample_exponential_interval(&mut self.rng, self.mean) as i64;
-    }
-
-    fn should_collect_allocation(&mut self, len: size_t) -> bool {
-        self.next_sample -= len as i64;
-        if self.next_sample > 0 {
-            return false;
         }
+    }
 
-        self.next_sampling_interval();
-        true
+    #[cold]
+    #[inline(never)]
+    pub(super) fn next_sampling_interval(&mut self) -> i64 {
+        sample_exponential_interval(&mut self.rng, self.mean) as i64
     }
 }
 
 /// Collect an allocation sample and optionally track it for live heap profiling.
 ///
+/// Reads `EG(current_execute_data)` on the cold sampling path rather than on
+/// every allocation. Exponential sampling is memoryless, so letting the small
+/// number of allocations outside userland execution decrement `next_sample`
+/// does not bias collected samples; we simply skip emitting if `execute_data`
+/// is null.
+///
 /// # Safety
-/// `execute_data` must be null or a valid pointer provided by the engine. The
-/// profiler may walk the execution frames reachable through it.
+/// Must be called on a PHP thread with initialized executor globals.
 ///
 /// # Arguments
 /// * `ptr` - The pointer returned by the allocator (used for live heap tracking)
@@ -182,10 +218,20 @@ impl AllocationProfilingStats {
 #[cold]
 pub unsafe fn collect_allocation(
     interrupt_count: &AtomicU32,
-    execute_data: *mut zend::zend_execute_data,
     ptr: *mut c_void,
     len: size_t,
 ) {
+    #[cfg(php_zts)]
+    let execute_data = {
+        let ls_cache = module_globals::get_tsrm_ls_cache();
+        current_execute_data_from_cache(ls_cache)
+    };
+    #[cfg(not(php_zts))]
+    let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
+    if execute_data.is_null() {
+        return;
+    }
+
     if let Some(profiler) = Profiler::get() {
         // Check if there's a pending time interrupt that we can handle now
         // instead of waiting for an interrupt handler. This is slightly more
@@ -311,6 +357,38 @@ fn initialization_panic() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profiling::module_globals::ProfilerGlobals;
+    use core::mem::MaybeUninit;
+
+    struct TestProfilerGlobals(MaybeUninit<ProfilerGlobals>);
+
+    impl TestProfilerGlobals {
+        fn new(mean: u64, seed: u64) -> Self {
+            let mut storage = MaybeUninit::<ProfilerGlobals>::uninit();
+            let globals = storage.as_mut_ptr();
+            let mut stats = AllocationProfilingStats::new(NonZeroU64::new(mean).unwrap());
+            stats.rng = StdRng::seed_from_u64(seed);
+            let next_sample = stats.next_sampling_interval();
+            // SAFETY: initializes the two sampling fields accessed by ProfilerGlobals sampling methods.
+            unsafe {
+                ptr::addr_of_mut!((*globals).allocation_next_sample).write(Cell::new(next_sample));
+                ptr::addr_of_mut!((*globals).allocation_profiling_stats)
+                    .write(core::cell::UnsafeCell::new(MaybeUninit::new(stats)));
+            }
+            Self(storage)
+        }
+
+        fn as_mut_ptr(&mut self) -> *mut ProfilerGlobals {
+            self.0.as_mut_ptr()
+        }
+    }
+
+    impl Drop for TestProfilerGlobals {
+        fn drop(&mut self) {
+            // SAFETY: `allocation_profiling_stats` was initialized in `new` and not yet dropped.
+            unsafe { profiling_stats::gshutdown(self.0.as_mut_ptr()) };
+        }
+    }
 
     #[test]
     fn allocation_sizes_use_initialized_os_page_size() {
@@ -329,6 +407,29 @@ mod tests {
     }
 
     #[test]
+    fn sampling_boundaries_and_overshoot_refill_above_zero() {
+        let mut test_globals = TestProfilerGlobals::new(100, 42);
+        let globals = test_globals.as_mut_ptr();
+
+        unsafe { (*globals).allocation_next_sample.set(10) };
+
+        assert!(!unsafe { ProfilerGlobals::should_collect(globals, 4) });
+        assert_eq!(unsafe { (*globals).allocation_next_sample.get() }, 6);
+
+        // Exact 0 boundary must trigger and refill to a positive countdown.
+        assert!(unsafe { ProfilerGlobals::should_collect(globals, 6) });
+        assert!(unsafe { (*globals).allocation_next_sample.get() } > 0);
+
+        // A huge allocation driving `next_sample` deeply negative must still
+        // refill to `> 0`, not add onto the negative remainder.
+        unsafe { (*globals).allocation_next_sample.set(8) };
+        assert!(unsafe { ProfilerGlobals::advance_next_sample(globals, 10 * 1024 * 1024) });
+        assert!(unsafe { (*globals).allocation_next_sample.get() } < 0);
+        unsafe { ProfilerGlobals::refill_sampling_interval(globals) };
+        assert!(unsafe { (*globals).allocation_next_sample.get() } > 0);
+    }
+
+    #[test]
     fn allocation_sampling_matches_upscaling_probability() {
         let default_mean = DEFAULT_ALLOCATION_SAMPLING_INTERVAL.get() as f64;
         let trials = 100_000;
@@ -340,11 +441,10 @@ mod tests {
             (1.0, 4),
             (4.0, 4),
         ] {
-            let mut stats = AllocationProfilingStats::new(NonZeroU64::new(mean as u64).unwrap());
-            stats.rng = StdRng::seed_from_u64(42);
-            stats.next_sampling_interval();
+            let mut test_globals = TestProfilerGlobals::new(mean as u64, 42);
+            let globals = test_globals.as_mut_ptr();
             let sampled = (0..trials)
-                .filter(|_| stats.should_collect_allocation(size))
+                .filter(|_| unsafe { ProfilerGlobals::should_collect(globals, size) })
                 .count();
             let probability = 1.0 - (-(size as f64) / mean).exp();
             let expected = trials as f64 * probability;
