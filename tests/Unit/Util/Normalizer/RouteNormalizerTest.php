@@ -854,8 +854,10 @@ class RouteNormalizerTest extends BaseTestCase
         );
     }
 
-    public function testSlimNestedOptionalPicksLongestMatch()
+    public function testSlimNestedOptionalPicksExpansionMatchingArguments()
     {
+        // Expansion selection is primarily driven by the arguments Slim bound,
+        // so each depth produces its matching expansion.
         $this->assertSame(
             '/a/{x}/{y}',
             RouteNormalizer::normalizeFromSlim('/a/{x}[/{y}[/{z}]]', ['x' => '1', 'y' => '2'], '/a/1/2')
@@ -867,6 +869,50 @@ class RouteNormalizerTest extends BaseTestCase
         $this->assertSame(
             '/a/{x}',
             RouteNormalizer::normalizeFromSlim('/a/{x}[/{y}[/{z}]]', ['x' => '1'], '/a/1')
+        );
+    }
+
+    public function testSlimOverlappingOptionalPreservesFastRoutePrecedence()
+    {
+        // `/files/{name}[.{format}]` with `/files/report.json`: both
+        // expansions' regexes match, but FastRoute uses the shortest (name
+        // captures `report.json`). Picking the expansion whose required
+        // params equal Slim's bound arguments mirrors that precedence.
+        $this->assertSame(
+            '/files/{name}',
+            RouteNormalizer::normalizeFromSlim(
+                '/files/{name}[.{format}]',
+                ['name' => 'report.json'],
+                '/files/report.json'
+            )
+        );
+        // Same pattern, but the caller split the extension via a non-greedy
+        // regex, so Slim bound both {name} and {format}. The longer
+        // expansion wins.
+        $this->assertSame(
+            '/files/{name}.{format}',
+            RouteNormalizer::normalizeFromSlim(
+                '/files/{name}[.{format}]',
+                ['name' => 'report', 'format' => 'json'],
+                '/files/report.json'
+            )
+        );
+    }
+
+    public function testSlimEmptyOptionalNonCatchAllIsAbsent()
+    {
+        // RFC-1125 general rule: an empty optional part is absent, not just
+        // for catch-alls. For `/a[/{x:[^/]*}]` matching `/a/` (Slim binds
+        // x=''), the whole optional group — including the leading `/` — is
+        // dropped.
+        $this->assertSame(
+            '/a',
+            RouteNormalizer::normalizeFromSlim('/a[/{x:[^/]*}]', ['x' => ''], '/a/')
+        );
+        // The same pattern with a non-empty value keeps the group.
+        $this->assertSame(
+            '/a/{x}',
+            RouteNormalizer::normalizeFromSlim('/a[/{x:[^/]*}]', ['x' => 'foo'], '/a/foo')
         );
     }
 
@@ -916,6 +962,23 @@ class RouteNormalizerTest extends BaseTestCase
     public function testSlimMalformedPatternReturnsNull()
     {
         $this->assertNull(RouteNormalizer::normalizeFromSlim('/users/{id}[', [], '/users/1'));
+    }
+
+    public function testSlimCacheKeyDistinguishesCatchAllPresenceAcrossRequests()
+    {
+        // The per-request routing cache persists across requests. For a
+        // non-trailing catch-all like `/{path:.*}/end/{id}`, serving a request
+        // with a present catch-all must not poison the cache for a later
+        // request with an absent one.
+        $pattern = '/{path:.*}/end/{id}';
+        $present = RouteNormalizer::normalizeFromSlim($pattern, ['path' => 'abc', 'id' => '1'], '/abc/end/1');
+        $absent = RouteNormalizer::normalizeFromSlim($pattern, ['path' => '', 'id' => '1'], '//end/1');
+        $this->assertNotSame($present, $absent);
+        // And the reverse order gives the same two outputs.
+        $absentFirst = RouteNormalizer::normalizeFromSlim($pattern, ['path' => '', 'id' => '1'], '//end/1');
+        $presentSecond = RouteNormalizer::normalizeFromSlim($pattern, ['path' => 'abc', 'id' => '1'], '/abc/end/1');
+        $this->assertSame($present, $presentSecond);
+        $this->assertSame($absent, $absentFirst);
     }
 
     // expandSlimPattern (endpoint catalog)

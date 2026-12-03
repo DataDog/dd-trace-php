@@ -1078,9 +1078,13 @@ REGEX;
      *    (FastRoute RouteParser\Std).
      *
      * The pattern is parsed into expansions (one per optional combination,
-     * shortest first). Each expansion is turned into a PCRE regex and tested
-     * against `$requestPath`; the longest matching expansion is used so that
-     * optional parts present in the URL take part in the normalized route.
+     * shortest first). Each expansion is compiled back into a PCRE regex and
+     * tested against `$requestPath` in parser order; the first (shortest)
+     * that matches is the one Slim actually dispatched through, since
+     * FastRoute's compiled alternation preserves parser order and
+     * first-match wins. Within that expansion, an optional group is dropped
+     * when none of its parameters bound a present value (RFC-1125: empty is
+     * absent), and empty catch-alls are dropped individually.
      *
      * Parameters whose regex can match `/` are catch-alls (RFC-1125): an empty
      * catch-all is absent, matching a catch-all's empty slash-only value (e.g.
@@ -1122,14 +1126,51 @@ REGEX;
         $chosen = null;
         $chosenIndex = 0;
         $chosenValues = [];
-        // Walk longest-first so the most specific expansion wins.
-        for ($i = count($expansions) - 1; $i >= 0; $i--) {
-            $values = self::matchSlimExpansion($expansions[$i], $requestPath);
+        $count = count($expansions);
+
+        // Primary pick: use the arguments Slim actually bound to select the
+        // expansion whose required parameter set matches. For overlapping
+        // optionals (e.g. `/files/{name}[.{format}]` on `/files/report.json`,
+        // where both expansions' regexes match but FastRoute binds only
+        // {name}), this is what distinguishes the expansion Slim actually
+        // dispatched through from the one whose regex happens to also match.
+        $present = [];
+        foreach ($arguments as $name => $v) {
+            if ((string) $v !== '') {
+                $present[$name] = true;
+            }
+        }
+        for ($i = 0; $i < $count; $i++) {
+            $required = [];
+            foreach ($expansions[$i]['tokens'] as $t) {
+                if (!is_string($t)) {
+                    $required[$t[0]] = true;
+                }
+            }
+            if (count($required) !== count($present) || array_diff_key($required, $present)) {
+                continue;
+            }
+            $values = self::matchSlimExpansion($expansions[$i]['tokens'], $requestPath);
             if ($values !== null) {
                 $chosen = $expansions[$i];
                 $chosenIndex = $i;
                 $chosenValues = $values;
                 break;
+            }
+        }
+        if ($chosen === null) {
+            // Secondary pick: shortest-first regex replay, no arguments
+            // filter. Covers routes with no parameters at all (static
+            // optionals), and encoded-path cases where Slim's URL-decoded
+            // arguments don't string-match the raw request path.
+            for ($i = 0; $i < $count; $i++) {
+                $values = self::matchSlimExpansion($expansions[$i]['tokens'], $requestPath);
+                if ($values !== null) {
+                    $chosen = $expansions[$i];
+                    $chosenIndex = $i;
+                    $chosenValues = $values;
+                    break;
+                }
             }
         }
         if ($chosen === null) {
@@ -1140,29 +1181,29 @@ REGEX;
             $chosen = $expansions[0];
             $chosenIndex = 0;
             $chosenValues = [];
-            foreach ($chosen as $t) {
+            foreach ($chosen['tokens'] as $t) {
                 if (!is_string($t)) {
                     $chosenValues[$t[0]] = isset($arguments[$t[0]]) ? (string) $arguments[$t[0]] : '';
                 }
             }
         }
 
+        $dropped = self::slimDroppedTokens($chosen['tokens'], $chosen['groups'], $chosenValues);
+
         // Cache keyed on what actually determines the output: the pattern,
-        // which expansion matched, and whether a trailing catch-all was
-        // absent. The output is a pure function of these.
-        $tail = '-';
-        $last = end($chosen);
-        if (!is_string($last) && self::slimRegexCanMatchSlash($last[1])) {
-            $v = isset($chosenValues[$last[0]]) ? $chosenValues[$last[0]] : '';
-            $tail = ($v === '' || $v === '/') ? 'a' : 'p';
-        }
-        $cacheKey = "slim\0e\0" . $pattern . "\0" . $chosenIndex . "\0" . $tail;
+        // which expansion matched, and which tokens were dropped (both from
+        // absent-group drops and from individual empty-catch-all drops). The
+        // output is a pure function of these.
+        $cacheKey = "slim\0e\0" . $pattern . "\0" . $chosenIndex . "\0" . implode(',', array_keys($dropped));
         $cached = \DDTrace\routing_cache_get($cacheKey);
         if ($cached !== false) {
             return $cached;
         }
 
-        $normalized = self::normalizeElements(self::slimTokensToElements($chosen, $chosenValues), false);
+        $normalized = self::normalizeElements(
+            self::slimTokensToElements($chosen['tokens'], $dropped),
+            false
+        );
         if ($normalized !== null) {
             \DDTrace\routing_cache_set($cacheKey, $normalized);
         }
@@ -1192,7 +1233,9 @@ REGEX;
 
         $out = [];
         $seen = [];
-        foreach ($expansions as $tokens) {
+        foreach ($expansions as $expansion) {
+            $tokens = $expansion['tokens'];
+            $groups = $expansion['groups'];
             // All params treated as present (no request): give each a dummy value.
             $values = [];
             foreach ($tokens as $t) {
@@ -1200,7 +1243,8 @@ REGEX;
                     $values[$t[0]] = '_';
                 }
             }
-            $route = self::normalizeElements(self::slimTokensToElements($tokens, $values), false);
+            $dropped = self::slimDroppedTokens($tokens, $groups, $values);
+            $route = self::normalizeElements(self::slimTokensToElements($tokens, $dropped), false);
             if ($route !== null && !isset($seen[$route])) {
                 $seen[$route] = true;
                 $out[] = $route;
@@ -1214,8 +1258,9 @@ REGEX;
                 if (self::slimRegexCanMatchSlash($last[1])) {
                     $valuesAbsent = $values;
                     $valuesAbsent[$last[0]] = '';
+                    $droppedAbsent = self::slimDroppedTokens($tokens, $groups, $valuesAbsent);
                     $absent = self::normalizeElements(
-                        self::slimTokensToElements($tokens, $valuesAbsent),
+                        self::slimTokensToElements($tokens, $droppedAbsent),
                         false
                     );
                     if ($absent !== null && !isset($seen[$absent])) {
@@ -1230,11 +1275,14 @@ REGEX;
     }
 
     /**
-     * Parse a FastRoute/Slim pattern into expansions. Each expansion is an
-     * ordered list of tokens; a token is a string (static text) or a two-element
-     * array `[name, regex]` (parameter). Mirrors FastRoute\RouteParser\Std.
+     * Parse a FastRoute/Slim pattern into expansions. Each expansion is
+     * returned as `['tokens' => [...], 'groups' => [...]]`, where tokens is
+     * an ordered list (string for static text, `[name, regex]` for a
+     * parameter) and groups is the parallel list of optional-group indices
+     * (0 for mandatory, n for a token contributed by the n-th optional
+     * section). Mirrors FastRoute\RouteParser\Std.
      *
-     * @return array<int, array<int, string|array{0:string,1:string}>>|null
+     * @return array<int, array{tokens: array, groups: array<int, int>}>|null
      *         Null when the pattern is malformed (unbalanced brackets, etc.).
      */
     private static function parseSlimPattern(string $pattern)
@@ -1250,14 +1298,23 @@ REGEX;
             return null;
         }
 
-        $current = '';
+        $tokens = [];
+        $groups = [];
         $expansions = [];
         foreach ($segments as $n => $segment) {
             if ($segment === '' && $n !== 0) {
                 return null;
             }
-            $current .= $segment;
-            $expansions[] = self::parseSlimPlaceholders($current);
+            foreach (self::parseSlimPlaceholders($segment) as $t) {
+                // Skip empty static tokens so the pre-'[' segment of a
+                // pattern like `[/{x}]` doesn't produce a phantom token.
+                if ($t === '') {
+                    continue;
+                }
+                $tokens[] = $t;
+                $groups[] = $n;
+            }
+            $expansions[] = ['tokens' => $tokens, 'groups' => $groups];
         }
         return $expansions;
     }
@@ -1321,32 +1378,84 @@ REGEX;
     }
 
     /**
-     * Convert expansion tokens + matched values into normalizeElements()
-     * elements. A catch-all parameter whose matched value is empty is dropped
-     * (RFC-1125 treats every catch-all as optional).
+     * Convert expansion tokens into normalizeElements() elements, skipping
+     * every token flagged in $droppedIndices.
      */
-    private static function slimTokensToElements(array $tokens, array $values): array
+    private static function slimTokensToElements(array $tokens, array $droppedIndices): array
     {
         $elements = [];
-        foreach ($tokens as $t) {
+        foreach ($tokens as $i => $t) {
+            if (isset($droppedIndices[$i])) {
+                continue;
+            }
             if (is_string($t)) {
                 $elements[] = ['static', $t];
                 continue;
             }
             // Access by index — short-list destructuring is PHP 7.1+.
+            $elements[] = ['param', $t[0]];
+        }
+        return $elements;
+    }
+
+    /**
+     * Decide which tokens the per-request normalization must drop, per
+     * RFC-1125: an empty optional part (parameter, static text or group) is
+     * absent, and every catch-all is treated as optional.
+     *
+     * Rules:
+     *  - An optional group (groups[i] > 0) with at least one parameter is
+     *    absent when none of its parameters bound a present value (non-empty,
+     *    and non-"/" for catch-alls). All of its tokens are dropped.
+     *  - A catch-all parameter (in any group) whose value is empty or just
+     *    "/" is dropped individually.
+     *  - Optional groups that are static-only stay as long as their
+     *    expansion was chosen; their tokens are never dropped here.
+     *
+     * @return array<int, true> Set of dropped token indices.
+     */
+    private static function slimDroppedTokens(array $tokens, array $groups, array $values): array
+    {
+        // First pass: classify each optional group as absent (no present
+        // parameter) or present. Static-only groups are left unset and kept.
+        $groupPresent = [];
+        foreach ($tokens as $i => $t) {
+            $g = $groups[$i];
+            if ($g === 0 || is_string($t)) {
+                continue;
+            }
             $name = $t[0];
             $regex = $t[1];
             $value = isset($values[$name]) ? $values[$name] : null;
-            // RFC-1125: a catch-all that matched an empty value, or only `/`,
-            // is absent. Dropping the element keeps the trailing slash of the
-            // preceding static text (if any) via normalizeElements().
-            if (self::slimRegexCanMatchSlash($regex)
-                && ($value === null || $value === '' || $value === '/')) {
+            if (self::slimRegexCanMatchSlash($regex)) {
+                $isPresent = ($value !== null && $value !== '' && $value !== '/');
+            } else {
+                $isPresent = ($value !== null && $value !== '');
+            }
+            if ($isPresent) {
+                $groupPresent[$g] = true;
+            } elseif (!isset($groupPresent[$g])) {
+                $groupPresent[$g] = false;
+            }
+        }
+
+        $dropped = [];
+        foreach ($tokens as $i => $t) {
+            $g = $groups[$i];
+            if ($g !== 0 && isset($groupPresent[$g]) && $groupPresent[$g] === false) {
+                $dropped[$i] = true;
                 continue;
             }
-            $elements[] = ['param', $name];
+            // Individual catch-all drop (even inside a group that is overall
+            // present because another parameter bound a value).
+            if (!is_string($t) && self::slimRegexCanMatchSlash($t[1])) {
+                $value = isset($values[$t[0]]) ? $values[$t[0]] : null;
+                if ($value === null || $value === '' || $value === '/') {
+                    $dropped[$i] = true;
+                }
+            }
         }
-        return $elements;
+        return $dropped;
     }
 
     /**

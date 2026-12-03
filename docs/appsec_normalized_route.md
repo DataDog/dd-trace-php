@@ -235,10 +235,30 @@ and is parsed as FastRoute (Slim's router) via
 
 The pattern is parsed into expansions (one per optional-section combination,
 as `FastRoute\RouteParser\Std` does: shortest first, longest last). Each
-expansion is compiled back into a PCRE regex and tested against the request
-path; the longest expansion that matches is used, so optional segments and
-optional static text are kept only when they took part in the URL match.
-Slim matches the decoded path, so `%` in the pattern is a literal character.
+expansion carries a group index per token so the normalizer can later drop
+every token contributed by an absent optional section. The expansion to use
+is picked in three stages, which together reproduce what FastRoute matched:
+
+1. **By arguments** — the expansion whose required parameter set equals the
+   non-empty keys of the arguments Slim bound. This mirrors FastRoute's own
+   precedence for overlapping optionals (e.g. `/files/{name}[.{format}]` on
+   `/files/report.json`: both expansions' regexes match, but FastRoute's
+   first-match-wins alternation binds only `{name}`).
+2. **By regex, shortest-first** — used when (1) doesn't find a candidate,
+   e.g. static-only optional sections (no parameters to disambiguate) or
+   requests whose path can't be string-matched against Slim's URL-decoded
+   arguments (percent-encoded characters).
+3. **Mandatory-parts fallback with the bound arguments** — when no
+   expansion's regex matches, so the tag is never omitted because optional
+   parts could not be resolved. The pattern-parser returns no expansions
+   only on syntactically malformed patterns, which Slim itself would have
+   rejected.
+
+Within the chosen expansion, an optional group is **absent** when none of
+its parameters bound a present value (empty, or `/` for catch-alls), so its
+contributed tokens — including the leading `/` — are all dropped. A
+catch-all parameter is dropped individually whenever its value is empty or
+`/`, even when the surrounding group has other present parameters.
 
 - **Regex constraints** (`{id:[0-9]+}`, `{path:.*}`) contribute no static
   text and never make a parameter optional, as RFC-1125 requires.
@@ -249,17 +269,24 @@ Slim matches the decoded path, so `%` in the pattern is a literal character.
   FastRoute allows `-` in a name, which `uniqueParamNames()` replaces with
   `_` and suffixes on collision (`{user-id}` -> `{user_id}`).
 
-Slim 4's `Route::prepare` does not receive the request, so the request path
-comes from `$_SERVER['REQUEST_URI']` (stripped of its query string). Every
-SAPI the project exercises (FPM, apache2handler, cli-server, cgi-fcgi)
-populates it with the dispatched path. Slim 3's `Route::prepare` receives
-the request directly, so its PSR-7 URI is used.
+The two Slim majors differ in where the request path comes from and in
+whether it needs decoding before replay:
 
-The tag falls back to the mandatory-parts expansion (with the arguments Slim
-bound) when no expansion matches the request path, so the tag is never
-omitted because optional parts could not be resolved. The pattern-parser
-returns no expansions only on syntactically malformed patterns, which Slim
-itself would have rejected.
+- **Slim 4** — `Route::prepare` does not receive the request, so the path
+  comes from `$_SERVER['REQUEST_URI']` (stripped of its query string); every
+  SAPI the project exercises (FPM, apache2handler, cli-server, cgi-fcgi)
+  populates it with the dispatched path. The application's configured base
+  path (`RouteCollector::getBasePath`, captured in the `lookupRoute` hook)
+  is stripped first, since Slim matches the base-path-stripped path.
+  `RouteResolver::computeRoutingResults` then `rawurldecode`s the URI
+  before dispatching to FastRoute, so the replay must do the same. `%` in
+  the pattern is a literal character.
+- **Slim 3** — `Route::prepare` receives the request directly and its PSR-7
+  URI path is used unchanged. Slim 3's router passes that path straight to
+  FastRoute without decoding, so the replay also leaves it untouched.
+  Developers who declare non-ASCII routes on Slim 3 must percent-encode
+  them in the pattern (`/caf%C3%A9`) because that is what Slim matches
+  against. `%` in such a pattern is an encoding introducer, not a literal.
 
 ### Endpoint catalog
 

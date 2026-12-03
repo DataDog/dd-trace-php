@@ -15,6 +15,14 @@ class SlimIntegration extends Integration
     const NAME = 'slim';
 
     /**
+     * Slim 4's configured base path (RouteCollector::getBasePath), captured at
+     * dispatch so Route::prepare can strip it from REQUEST_URI before replay.
+     * Slim matches the base-path-stripped path; without this the replay regex
+     * fails and the normalizer silently falls back on mounted applications.
+     */
+    public static $slim4BasePath = null;
+
+    /**
      * Add instrumentation to Slim requests
      */
     public static function init(): int
@@ -123,6 +131,10 @@ class SlimIntegration extends Integration
                             $route = $return;
                             $rootSpan->attributes[Tag::HTTP_ROUTE] = $route->getPattern();
 
+                            if (\method_exists($router, 'getBasePath')) {
+                                SlimIntegration::$slim4BasePath = (string) $router->getBasePath();
+                            }
+
                             SlimIntegration::registerSlimEndpoints($router);
                         }
                     );
@@ -142,6 +154,12 @@ class SlimIntegration extends Integration
                                 && \method_exists($route, 'getPattern')) {
                                 $requestPath = SlimIntegration::requestPathFromServer();
                                 if ($requestPath !== null) {
+                                    // Slim 4's RouteResolver::computeRoutingResults rawurldecodes
+                                    // the URI before dispatching to FastRoute, so the normalizer
+                                    // must replay on the decoded path to see the same subject.
+                                    $requestPath = \rawurldecode(
+                                        SlimIntegration::stripSlim4BasePath($requestPath)
+                                    );
                                     SlimIntegration::setNormalizedRoute(
                                         $rootSpan,
                                         $route->getPattern(),
@@ -303,6 +321,24 @@ class SlimIntegration extends Integration
         }
         $q = strpos($uri, '?');
         return $q === false ? $uri : substr($uri, 0, $q);
+    }
+
+    /**
+     * Strip the Slim 4 application's configured base path from a request
+     * path. Slim matches the base-path-stripped path; REQUEST_URI keeps the
+     * prefix.
+     */
+    public static function stripSlim4BasePath(string $path): string
+    {
+        $basePath = self::$slim4BasePath;
+        if (!\is_string($basePath) || $basePath === '' || $basePath === '/') {
+            return $path;
+        }
+        if (\strpos($path, $basePath) !== 0) {
+            return $path;
+        }
+        $stripped = \substr($path, \strlen($basePath));
+        return $stripped === '' ? '/' : $stripped;
     }
 
     public static function apiSecurityEnabled(): bool
