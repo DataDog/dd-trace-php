@@ -595,10 +595,14 @@ pub extern "C" fn ddog_php_prof_rinit(_type: c_int, _module_number: c_int) -> Ze
     #[cfg(debug_assertions)]
     trace!("RINIT({_type}, {_module_number})");
 
+    // SAFETY: RINIT runs on a PHP thread while ZAI request and system config
+    // are initialized (and before PRSHUTDOWN tears them down).
+    let cfg = unsafe { config::RequestConfig::enter() };
+
     // SAFETY: not being mutated during rinit.
     let once = unsafe { &*ptr::addr_of!(ZAI_CONFIG_ONCE) };
     once.call_once(|| unsafe {
-        config::first_rinit();
+        config::first_rinit(cfg.system());
     });
 
     // Needs to come after config::first_rinit, because that's what sets the
@@ -620,70 +624,67 @@ pub extern "C" fn ddog_php_prof_rinit(_type: c_int, _module_number: c_int) -> Ze
         // context and replaced if that context changes during the request.
         locals.profile_index = None;
 
-        // SAFETY: We are after first rinit and before mshutdown; SAPI globals
-        // are also valid to access during rinit.
-        unsafe {
-            locals.identity = process_context::ProcessIdentity {
-                env: config::env(),
-                service: config::service().or_else(|| match *SAPI {
-                    Sapi::Cli => SAPI
-                        .request_script_name(datadog_sapi_globals_request_info())
-                        .map(Cow::into_owned)
-                        .or(Some(String::from("cli.command"))),
-                    _ => Some(String::from("web.request")),
-                }),
-                version: config::version(),
-            };
+        locals.identity = process_context::ProcessIdentity {
+            env: cfg.env(),
+            service: cfg.service().or_else(|| match *SAPI {
+                Sapi::Cli => SAPI
+                    // SAFETY: SAPI globals are valid to access during RINIT.
+                    .request_script_name(unsafe { datadog_sapi_globals_request_info() })
+                    .map(Cow::into_owned)
+                    .or(Some(String::from("cli.command"))),
+                _ => Some(String::from("web.request")),
+            }),
+            version: cfg.version(),
+        };
 
-            let git_commit_sha = config::git_commit_sha();
-            let git_repository_url = config::git_repository_url().map(|value| {
-                // Remove potential credentials, customers are encouraged to not send those anyway.
-                if let Some(at_pos) = value.find('@') {
-                    if let Some(proto_pos) = value.find("://") {
-                        format!("{}{}", &value[..(proto_pos + 3)], &value[(at_pos + 1)..])
-                    } else {
-                        value[(at_pos + 1)..].to_owned()
-                    }
+        let git_commit_sha = cfg.git_commit_sha();
+        let git_repository_url = cfg.git_repository_url().map(|value| {
+            // Remove potential credentials, customers are encouraged to not send those anyway.
+            if let Some(at_pos) = value.find('@') {
+                if let Some(proto_pos) = value.find("://") {
+                    format!("{}{}", &value[..(proto_pos + 3)], &value[(at_pos + 1)..])
                 } else {
-                    value
+                    value[(at_pos + 1)..].to_owned()
                 }
-            });
-            let mut git = [("", ""); 2];
-            let mut git_len = 0;
-            if let Some(value) = git_commit_sha.as_deref() {
-                git[git_len] = ("git.commit.sha", value);
-                git_len += 1;
+            } else {
+                value
             }
-            if let Some(value) = git_repository_url.as_deref() {
-                git[git_len] = ("git.repository_url", value);
-                git_len += 1;
-            }
-            locals.git_tags = (git_len != 0)
-                .then(|| ProfileTagSegment::try_from_kv_slice(&git[..git_len]).map(Arc::new))
-                .transpose()?;
-
-            locals.unified_service_tags = Arc::new(UnifiedServiceTagSegment::try_new(
-                locals.identity.service.as_deref().unwrap_or_default(),
-                locals.identity.env.as_deref().unwrap_or_default(),
-                locals.identity.version.as_deref().unwrap_or_default(),
-            )?);
-
-            let mut custom = ProfileTagSegment::default();
-            if let Some(tags) = config::tags() {
-                if let Some(error) = custom.try_push_kv_tags(&tags)? {
-                    // DD_TAGS can change on each request, so this warns on every
-                    // request. Maybe we should cache the error string and only
-                    // emit warnings for new ones?
-                    warn!("{error}");
-                }
-            }
-            locals.custom_tags = (custom.len() != 0).then(|| Arc::new(custom));
-            locals.profiling_experimental_heap_live_enabled = system_settings
-                .as_ref()
-                .profiling_experimental_heap_live_enabled
-                && config::profiling_experimental_heap_live_enabled_current();
+        });
+        let mut git = [("", ""); 2];
+        let mut git_len = 0;
+        if let Some(value) = git_commit_sha.as_deref() {
+            git[git_len] = ("git.commit.sha", value);
+            git_len += 1;
         }
+        if let Some(value) = git_repository_url.as_deref() {
+            git[git_len] = ("git.repository_url", value);
+            git_len += 1;
+        }
+        locals.git_tags = (git_len != 0)
+            .then(|| ProfileTagSegment::try_from_kv_slice(&git[..git_len]).map(Arc::new))
+            .transpose()?;
+
+        locals.unified_service_tags = Arc::new(UnifiedServiceTagSegment::try_new(
+            locals.identity.service.as_deref().unwrap_or_default(),
+            locals.identity.env.as_deref().unwrap_or_default(),
+            locals.identity.version.as_deref().unwrap_or_default(),
+        )?);
+
+        let mut custom = ProfileTagSegment::default();
+        if let Some(tags) = cfg.tags() {
+            if let Some(error) = custom.try_push_kv_tags(&tags)? {
+                // DD_TAGS can change on each request, so this warns on every
+                // request. Maybe we should cache the error string and only
+                // emit warnings for new ones?
+                warn!("{error}");
+            }
+        }
+        locals.custom_tags = (custom.len() != 0).then(|| Arc::new(custom));
         locals.system_settings = system_settings;
+        locals.profiling_experimental_heap_live_enabled = locals
+            .system_settings()
+            .profiling_experimental_heap_live_enabled
+            && cfg.profiling_experimental_heap_live_enabled();
         Ok::<(), profile_tags::ProfileTagError>(())
     });
 
@@ -1185,7 +1186,8 @@ pub extern "C" fn ddog_php_prof_zend_shutdown(extension: *mut ZendExtension) {
 pub extern "C" fn ddog_php_prof_is_enabled() -> bool {
     // SAFETY: the combined lifecycle calls this after profiler RINIT and before
     // profiler RSHUTDOWN tears down request configuration.
-    unsafe { config::profiling_enabled() }
+    let cfg = unsafe { config::SystemConfig::enter() };
+    cfg.profiling_enabled()
 }
 
 /// Notifies the profiler a trace has finished so it can update information

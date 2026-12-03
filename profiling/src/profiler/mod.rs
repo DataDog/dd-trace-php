@@ -944,7 +944,7 @@ impl Profiler {
         // we're getting the process tags of a PHP thread
         let legacy_process_tags = || unsafe {
             let raw_ptr = datadog_php_profiling_get_process_tags_serialized.unwrap_unchecked()();
-            zai_str_from_zstr(raw_ptr.as_mut())
+            zai_str_from_zstr(raw_ptr.as_ref())
                 .into_utf8()
                 .ok()
                 .filter(|s| !s.is_empty())
