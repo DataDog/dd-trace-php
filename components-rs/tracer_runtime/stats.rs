@@ -15,9 +15,10 @@ use libdd_ipc::shm_stats::{
 };
 use libdd_trace_protobuf::pb::Trilean;
 use libdd_trace_stats::span_concentrator::FixedAggregationKey;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock, RwLock};
 use tracing::trace;
 
@@ -229,11 +230,27 @@ pub struct SpanConcentrator {
 }
 
 // SAFETY: `peer_tag_key_slices` borrows from the owned `peer_tag_keys` Vec<String> that lives
-// alongside it in the same struct, which is always protected by the global RwLock.
+// alongside it in the same immutable `Arc<SpanConcentrator>`. `peer_tag_keys` is never mutated
+// after construction.
 unsafe impl Send for SpanConcentrator {}
 unsafe impl Sync for SpanConcentrator {}
 
 impl SpanConcentrator {
+    fn new(
+        inner: Arc<OnceLock<ShmSpanConcentrator>>,
+        peer_tag_keys: Vec<String>,
+        span_kinds: Vec<String>,
+    ) -> Arc<Self> {
+        let mut c = Self {
+            inner,
+            peer_tag_keys,
+            peer_tag_key_slices: vec![],
+            span_kinds,
+        };
+        c.rebuild_key_slices();
+        Arc::new(c)
+    }
+
     fn rebuild_key_slices(&mut self) {
         self.peer_tag_key_slices = self
             .peer_tag_keys
@@ -243,13 +260,34 @@ impl SpanConcentrator {
     }
 }
 
-static SPAN_CONCENTRATORS: LazyLock<RwLock<HashMap<String, SpanConcentrator>>> =
+static SPAN_CONCENTRATORS: LazyLock<RwLock<HashMap<String, Arc<SpanConcentrator>>>> =
     LazyLock::new(|| RwLock::default());
+
+/// Bumped under `SPAN_CONCENTRATORS.write()` on clear or config updates to invalidate
+/// thread-local cache entries across all threads.
+static CONCENTRATOR_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+struct CachedConcentrator {
+    epoch: u64,
+    env: String,
+    version: String,
+    service: String,
+    concentrator: Arc<SpanConcentrator>,
+}
+
+thread_local! {
+    static THREAD_CONCENTRATOR: Cell<Option<Box<CachedConcentrator>>> = const { Cell::new(None) };
+}
 
 /// Drop cached concentrators so the next span for each key goes through IPC.
 #[no_mangle]
 pub extern "C" fn ddog_span_concentrators_clear() {
-    SPAN_CONCENTRATORS.write().unwrap().clear();
+    {
+        let mut wg = SPAN_CONCENTRATORS.write().unwrap();
+        wg.clear();
+        CONCENTRATOR_EPOCH.fetch_add(1, Ordering::Release);
+    }
+    THREAD_CONCENTRATOR.with(|cell| cell.set(None));
 }
 
 /// Set to true once `apply_concentrator_config` has been called at least once,
@@ -330,12 +368,48 @@ pub(crate) fn apply_concentrator_config(
         dc.peer_tag_keys = peer_tag_keys.clone();
         dc.span_kinds = span_kinds.clone();
     }
-    let mut wg = SPAN_CONCENTRATORS.write().unwrap();
-    for c in wg.values_mut() {
-        c.peer_tag_keys = peer_tag_keys.clone();
-        c.span_kinds = span_kinds.clone();
-        c.rebuild_key_slices();
+    {
+        let mut wg = SPAN_CONCENTRATORS.write().unwrap();
+        for c in wg.values_mut() {
+            *c = SpanConcentrator::new(
+                Arc::clone(&c.inner),
+                peer_tag_keys.clone(),
+                span_kinds.clone(),
+            );
+        }
+        CONCENTRATOR_EPOCH.fetch_add(1, Ordering::Release);
     }
+    THREAD_CONCENTRATOR.with(|cell| cell.set(None));
+}
+
+#[cold]
+#[inline(never)]
+fn load_or_create_concentrator(
+    env: &str,
+    version: &str,
+    service: &str,
+) -> (Arc<SpanConcentrator>, u64) {
+    let map_key = format!("{env}\0{version}\0{service}");
+    let map = &SPAN_CONCENTRATORS;
+    {
+        let guard = map.read().unwrap();
+        if let Some(c) = guard.get(&map_key) {
+            let epoch = CONCENTRATOR_EPOCH.load(Ordering::Acquire);
+            return (Arc::clone(c), epoch);
+        }
+    }
+
+    let mut guard = map.write().unwrap();
+    let c = guard.entry(map_key).or_insert_with(|| {
+        let dc = DESIRED_CONFIG.read().unwrap();
+        SpanConcentrator::new(
+            Default::default(),
+            dc.peer_tag_keys.clone(),
+            dc.span_kinds.clone(),
+        )
+    });
+    let epoch = CONCENTRATOR_EPOCH.load(Ordering::Acquire);
+    (Arc::clone(c), epoch)
 }
 
 /// Invoke `callback` with the cached reader and send any returned span through IPC.
@@ -359,31 +433,42 @@ pub unsafe extern "C" fn ddog_span_concentrator_with(
     let env = char_slice_str(env);
     let version = char_slice_str(version);
     let service = char_slice_str(service);
-    let map_key = format!("{env}\0{version}\0{service}");
-    let map = &SPAN_CONCENTRATORS;
-    let (span, reader) = loop {
-        let guard = map.read().unwrap();
-        if let Some(c) = guard.get(&map_key) {
-            let Some(span) = callback(c as *const SpanConcentrator, userdata) else {
-                return true;
-            };
-            break (span, c.inner.clone());
-        }
-        drop(guard);
 
-        let mut guard = map.write().unwrap();
-        guard.entry(map_key.clone()).or_insert_with(|| {
-            let dc = DESIRED_CONFIG.read().unwrap();
-            let mut c = SpanConcentrator {
-                inner: Default::default(),
-                peer_tag_keys: dc.peer_tag_keys.clone(),
-                peer_tag_key_slices: vec![],
-                span_kinds: dc.span_kinds.clone(),
-            };
-            c.rebuild_key_slices();
-            c
-        });
+    let epoch = CONCENTRATOR_EPOCH.load(Ordering::Acquire);
+    let cached = match THREAD_CONCENTRATOR.with(Cell::take) {
+        Some(entry)
+            if entry.epoch == epoch
+                && entry.env == env
+                && entry.version == version
+                && entry.service == service =>
+        {
+            entry
+        }
+        _ => {
+            let (concentrator, loaded_epoch) = load_or_create_concentrator(env, version, service);
+            Box::new(CachedConcentrator {
+                epoch: loaded_epoch,
+                env: env.to_owned(),
+                version: version.to_owned(),
+                service: service.to_owned(),
+                concentrator,
+            })
+        }
     };
+
+    let span = callback(Arc::as_ptr(&cached.concentrator), userdata);
+    let reader = span
+        .as_ref()
+        .map(|_| Arc::clone(&cached.concentrator.inner));
+
+    if CONCENTRATOR_EPOCH.load(Ordering::Acquire) == cached.epoch {
+        THREAD_CONCENTRATOR.with(|cell| cell.set(Some(cached)));
+    }
+
+    let Some(span) = span else {
+        return true;
+    };
+    let reader = reader.unwrap();
 
     // Sending can reconnect and clear the cache; no cache lock or borrowed tags remain here.
     if let Some(transport) = transport.as_mut() {
@@ -511,5 +596,267 @@ unsafe fn php_span_to_owned_input(span: &PhpSpanStats<'_>) -> OwnedShmSpanInput 
         duration_ns: span.duration,
         is_error: span.is_error,
         is_top_level: span.has_top_level,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn cs(s: &str) -> CharSlice<'_> {
+        CharSlice::from(s)
+    }
+
+    unsafe extern "C" fn capture_ptr_cb(
+        c: *const SpanConcentrator,
+        userdata: *mut c_void,
+    ) -> Option<Box<OwnedShmSpanInput>> {
+        let out = &mut *(userdata as *mut usize);
+        *out = c as usize;
+        None
+    }
+
+    unsafe extern "C" fn capture_peer_tags_cb(
+        c: *const SpanConcentrator,
+        userdata: *mut c_void,
+    ) -> Option<Box<OwnedShmSpanInput>> {
+        let out = &mut *(userdata as *mut (usize, Vec<String>));
+        let mut count = 0usize;
+        let ptr = ddog_span_concentrator_peer_tag_keys(&*c, &mut count);
+        let keys = if count > 0 && !ptr.is_null() {
+            std::slice::from_raw_parts(ptr, count)
+                .iter()
+                .map(|s| char_slice_str(*s).to_owned())
+                .collect()
+        } else {
+            vec![]
+        };
+        *out = (Arc::as_ptr(&(*c).inner) as usize, keys);
+        None
+    }
+
+    unsafe extern "C" fn clear_inside_cb(
+        c: *const SpanConcentrator,
+        userdata: *mut c_void,
+    ) -> Option<Box<OwnedShmSpanInput>> {
+        let out = &mut *(userdata as *mut usize);
+        *out = c as usize;
+        ddog_span_concentrators_clear();
+        None
+    }
+
+    #[test]
+    fn thread_local_cache_hits_and_clears() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ddog_span_concentrators_clear();
+
+        let mut ptr1 = 0usize;
+        let mut ptr2 = 0usize;
+        unsafe {
+            assert!(ddog_span_concentrator_with(
+                std::ptr::null_mut(),
+                cs("prod"),
+                cs("1.0"),
+                cs("web"),
+                capture_ptr_cb,
+                &mut ptr1 as *mut usize as *mut c_void,
+            ));
+            assert!(ddog_span_concentrator_with(
+                std::ptr::null_mut(),
+                cs("prod"),
+                cs("1.0"),
+                cs("web"),
+                capture_ptr_cb,
+                &mut ptr2 as *mut usize as *mut c_void,
+            ));
+        }
+        assert_ne!(ptr1, 0);
+        assert_eq!(ptr1, ptr2, "repeated lookups should reuse the cached entry");
+
+        ddog_span_concentrators_clear();
+        assert!(
+            THREAD_CONCENTRATOR.with(|cell| {
+                let slot = cell.take();
+                let is_none = slot.is_none();
+                cell.set(slot);
+                is_none
+            }),
+            "clear() must evict the calling thread's TLS slot"
+        );
+        assert!(SPAN_CONCENTRATORS.read().unwrap().is_empty());
+
+        let mut ptr_a = 0usize;
+        let mut ptr_b = 0usize;
+        let mut ptr_a2 = 0usize;
+        unsafe {
+            ddog_span_concentrator_with(
+                std::ptr::null_mut(),
+                cs("prod"),
+                cs("1.0"),
+                cs("svc-a"),
+                capture_ptr_cb,
+                &mut ptr_a as *mut usize as *mut c_void,
+            );
+            ddog_span_concentrator_with(
+                std::ptr::null_mut(),
+                cs("prod"),
+                cs("1.0"),
+                cs("svc-b"),
+                capture_ptr_cb,
+                &mut ptr_b as *mut usize as *mut c_void,
+            );
+            ddog_span_concentrator_with(
+                std::ptr::null_mut(),
+                cs("prod"),
+                cs("1.0"),
+                cs("svc-a"),
+                capture_ptr_cb,
+                &mut ptr_a2 as *mut usize as *mut c_void,
+            );
+        }
+        assert_ne!(ptr_a, ptr_b);
+        assert_eq!(ptr_a, ptr_a2);
+    }
+
+    #[test]
+    fn clear_invalidates_other_thread_tls_cache() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ddog_span_concentrators_clear();
+
+        let (tx_ready, rx_ready) = std::sync::mpsc::channel();
+        let (tx_go, rx_go) = std::sync::mpsc::channel();
+
+        let handle = std::thread::spawn(move || {
+            let mut before: (usize, Vec<String>) = (0, vec![]);
+            unsafe {
+                ddog_span_concentrator_with(
+                    std::ptr::null_mut(),
+                    cs("prod"),
+                    cs("1.0"),
+                    cs("cross-thread"),
+                    capture_peer_tags_cb,
+                    &mut before as *mut (usize, Vec<String>) as *mut c_void,
+                );
+            }
+            let pinned = {
+                let guard = SPAN_CONCENTRATORS.read().unwrap();
+                guard.get("prod\01.0\0cross-thread").cloned().unwrap()
+            };
+            tx_ready.send(Arc::as_ptr(&pinned) as usize).unwrap();
+            rx_go.recv().unwrap();
+
+            let mut after_ptr = 0usize;
+            unsafe {
+                ddog_span_concentrator_with(
+                    std::ptr::null_mut(),
+                    cs("prod"),
+                    cs("1.0"),
+                    cs("cross-thread"),
+                    capture_ptr_cb,
+                    &mut after_ptr as *mut usize as *mut c_void,
+                );
+            }
+            let old_ptr = Arc::as_ptr(&pinned) as usize;
+            drop(pinned);
+            (old_ptr, after_ptr)
+        });
+
+        let old_ptr = rx_ready.recv().unwrap();
+        ddog_span_concentrators_clear();
+        tx_go.send(()).unwrap();
+
+        let (pinned_ptr, after_ptr) = handle.join().unwrap();
+        assert_eq!(old_ptr, pinned_ptr);
+        assert_ne!(
+            pinned_ptr, after_ptr,
+            "worker thread must observe clear() performed on another thread"
+        );
+    }
+
+    #[test]
+    fn apply_config_updates_peer_tags_and_preserves_inner() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ddog_span_concentrators_clear();
+        apply_concentrator_config(
+            vec!["db.hostname".to_owned()],
+            vec!["client".to_owned()],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            true,
+            Some("7.65.0"),
+        );
+
+        let mut first: (usize, Vec<String>) = (0, vec![]);
+        unsafe {
+            ddog_span_concentrator_with(
+                std::ptr::null_mut(),
+                cs("prod"),
+                cs("1.0"),
+                cs("cfg-svc"),
+                capture_peer_tags_cb,
+                &mut first as *mut (usize, Vec<String>) as *mut c_void,
+            );
+        }
+        assert_eq!(first.1, vec!["db.hostname"]);
+
+        apply_concentrator_config(
+            vec!["db.hostname".to_owned(), "out.host".to_owned()],
+            vec!["client".to_owned(), "producer".to_owned()],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            true,
+            Some("7.65.0"),
+        );
+
+        let mut second: (usize, Vec<String>) = (0, vec![]);
+        unsafe {
+            ddog_span_concentrator_with(
+                std::ptr::null_mut(),
+                cs("prod"),
+                cs("1.0"),
+                cs("cfg-svc"),
+                capture_peer_tags_cb,
+                &mut second as *mut (usize, Vec<String>) as *mut c_void,
+            );
+        }
+        assert_eq!(
+            first.0, second.0,
+            "config update must preserve the underlying SHM reader OnceLock"
+        );
+        assert_eq!(second.1, vec!["db.hostname", "out.host"]);
+    }
+
+    #[test]
+    fn clear_inside_callback_does_not_repopulate_stale_tls() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ddog_span_concentrators_clear();
+
+        let mut ptr = 0usize;
+        unsafe {
+            assert!(ddog_span_concentrator_with(
+                std::ptr::null_mut(),
+                cs("prod"),
+                cs("1.0"),
+                cs("reentrant"),
+                clear_inside_cb,
+                &mut ptr as *mut usize as *mut c_void,
+            ));
+        }
+        assert_ne!(ptr, 0);
+        assert!(THREAD_CONCENTRATOR.with(|cell| {
+            let slot = cell.take();
+            let is_none = slot.is_none();
+            cell.set(slot);
+            is_none
+        }));
     }
 }
