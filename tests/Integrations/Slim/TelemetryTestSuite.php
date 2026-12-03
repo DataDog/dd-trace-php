@@ -60,9 +60,6 @@ abstract class TelemetryTestSuite extends WebFrameworkTestCase
 
         $this->call(GetSpec::create("telemetry", "/telemetry"));
 
-        // Give the telemetry layer a moment to flush the batch.
-        sleep(3);
-
         $response = $this->retrieveDumpedData($this->untilTelemetryRequest("app-endpoints"), true);
         $payloads = $this->readTelemetryPayloads($response);
         $endpointsPayloads = array_values(array_filter($payloads, function ($p) {

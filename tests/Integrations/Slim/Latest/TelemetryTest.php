@@ -25,6 +25,7 @@ class TelemetryTest extends TelemetryTestSuite
             ['/parameterized/{value}', 'GET'],
             ['/dynamic-path/{param01}', 'GET'],
             ['/dynamic_route/{param01}[/static/{param02}]', 'GET'],
+            ['/rasp', 'GET'],
             ['/multi-method', 'GET'],
             ['/multi-method', 'POST'],
             ['/telemetry', 'GET'],

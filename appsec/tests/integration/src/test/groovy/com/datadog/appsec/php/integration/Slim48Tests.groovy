@@ -58,6 +58,7 @@ class Slim48Tests extends AbstractSlimAppsecTests {
                 ['/dynamic-path/{param01}', 'GET', 'GET /dynamic-path/{param01}'],
                 ['/dynamic_route/{param01}[/static/{param02}]', 'GET',
                  'GET /dynamic_route/{param01}[/static/{param02}]'],
+                ['/rasp', 'GET', 'GET /rasp'],
                 ['/multi-method', 'GET', 'GET /multi-method'],
                 ['/multi-method', 'POST', 'POST /multi-method'],
                 ['/telemetry', 'GET', 'GET /telemetry'],
