@@ -38,8 +38,10 @@ abstract class AbstractSlimAppsecTests extends AbstractFrameworkAppsecTests {
         assert span.metrics.'_dd.appsec.waf.duration' > 0.0d
         assert span.meta.'_dd.appsec.event_rules.version' != ''
         assert span.meta.'appsec.blocked' == 'true'
-        // The raw Slim route pattern; normalization is a separate piece of work.
         assert span.meta.'http.route' == '/dynamic-path/{param01}'
+        // Route::prepare runs before the WAF check, so the normalized route
+        // reaches the root span even on blocked requests.
+        assert span.meta.'_dd.appsec.normalized_route' == '/dynamic-path/{param01}'
 
         def parameters = span.parsedAppsecJson.triggers[0].rule_matches[0].parameters[0]
         assert parameters.address == 'server.request.path_params'
@@ -60,10 +62,51 @@ abstract class AbstractSlimAppsecTests extends AbstractFrameworkAppsecTests {
         Span span = trace.first()
         assert span.meta.'appsec.blocked' == 'true'
         assert span.meta.'http.route' == '/dynamic_route/{param01}[/static/{param02}]'
+        // Optional segment absent: the longest expansion matching the URL is
+        // /dynamic_route/{param01}.
+        assert span.meta.'_dd.appsec.normalized_route' == '/dynamic_route/{param01}'
 
         def parameters = span.parsedAppsecJson.triggers[0].rule_matches[0].parameters[0]
         assert parameters.address == 'server.request.path_params'
         assert parameters.key_path == ['param01']
         assert parameters.value == 'param01'
+    }
+
+    @Test
+    @Order(9)
+    void 'optional path params present produce the longer normalized route'() {
+        HttpRequest req = container.buildReq('/dynamic_route/x/static/y').GET().build()
+        def trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
+            // The request still triggers the WAF (param01 is a key), but the
+            // tag is set before the block fires.
+            assert re.statusCode() == 403
+        }
+
+        Span span = trace.first()
+        assert span.meta.'_dd.appsec.normalized_route' == '/dynamic_route/{param01}/static/{param02}'
+    }
+
+    @Test
+    @Order(10)
+    void 'static route has a normalized route equal to the pattern'() {
+        HttpRequest req = container.buildReq('/simple').GET().build()
+        def trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
+            assert re.statusCode() == 200
+        }
+
+        Span span = trace.first()
+        assert span.meta.'_dd.appsec.normalized_route' == '/simple'
+    }
+
+    @Test
+    @Order(11)
+    void 'required parameter route emits the pattern template as normalized route'() {
+        HttpRequest req = container.buildReq('/parameterized/someValue').GET().build()
+        def trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
+            assert re.statusCode() == 200
+        }
+
+        Span span = trace.first()
+        assert span.meta.'_dd.appsec.normalized_route' == '/parameterized/{value}'
     }
 }
