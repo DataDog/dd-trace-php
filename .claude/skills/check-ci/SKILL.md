@@ -67,11 +67,11 @@ PYTHONUNBUFFERED=1 .claude/ci/check-ci [OPTIONS]
   `--timeout 7200` (default, 2 h).
 - To watch only a named subset of jobs, add `--jobs "<pat1>,<pat2>,..."`. The
   run then finishes as soon as those matched jobs are terminal, instead of
-  waiting for the whole pipeline. Example — watch the three Windows `test_c`
-  version variants:
+  waiting for the whole pipeline. Example — watch the Windows `test_c`
+  versions a PR branch runs:
   ```bash
   PYTHONUNBUFFERED=1 .claude/ci/check-ci \
-    --jobs "windows test_c: [7.2],windows test_c: [7.3],windows test_c: [7.4]"
+    --jobs "windows test_c: [7.2],windows test_c: [8.6]"
   ```
 
 ### Step 2 — Start ci-watch in the background
