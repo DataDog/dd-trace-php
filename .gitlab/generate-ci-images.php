@@ -15,7 +15,9 @@
  * signs it) plus a manual publish matrix job that mirrors the tags to the public
  * registries. Windows is emitted the same way but single-arch (no manifest) with its
  * own build runner/script; its images are signed by a separate Linux job
- * (ddsign has no Windows binary), see .image_sign.
+ * (ddsign has no Windows binary), see .image_sign. Last come the manual retag
+ * jobs that start a new generation by copying the current images, see
+ * .image_retag.
  */
 
 $root = dirname(__DIR__);
@@ -108,12 +110,46 @@ foreach ($dirs as $os => $dir) {
 }
 
 // Windows is single-arch (no multi-arch manifest) and uses a different build
-// runner/script, so it is emitted separately from the Linux loop below. It has
-// no .env, so tags resolve with an empty env map.
-$winServices = parse_compose(compose_file("$root/dockerfiles/ci/windows"), []);
+// runner/script, so it is emitted separately from the Linux loop below.
+$winServices = parse_compose(compose_file("$root/dockerfiles/ci/windows"), parse_env("$root/dockerfiles/ci/windows/.env"));
 if (!$winServices) {
     fwrite(STDERR, "ERROR: no services parsed for Windows\n");
     exit(1);
+}
+
+// One retag job per OS with a next generation. RETAG_EXCLUDE comes from the
+// .env (<OS>_RETAG_EXCLUDE): the services that generation rebuilds instead.
+$retagDirs = array_column($osList, "dir", "name") + ["Windows" => "dockerfiles/ci/windows"];
+$retags = [];
+$retagExclude = [];
+foreach (["Bookworm", "CentOS", "Alpine", "Windows"] as $os) {
+    $dir = "$root/{$retagDirs[$os]}";
+    $next = parse_env("$dir/.env");
+    // The current generation's env: each *_NEXT_* key takes its *_CURRENT_* value.
+    $current = $next;
+    foreach (array_keys($next) as $key) {
+        $currentKey = str_replace("_NEXT_", "_CURRENT_", $key);
+        if ($currentKey !== $key) {
+            if (!isset($next[$currentKey])) {
+                fwrite(STDERR, "ERROR: $key has no $currentKey in $dir/.env\n");
+                exit(1);
+            }
+            $current[$key] = $next[$currentKey];
+        }
+    }
+    $from = parse_compose(compose_file($dir), $current);
+    // Tags without a generation (e.g. base images) are the same in both: not copied.
+    foreach (parse_compose(compose_file($dir), $next) as $svc => $tag) {
+        if ($from[$svc] !== $tag) {
+            $retags[$os][] = "$svc {$from[$svc]} $tag";
+        }
+    }
+    // NEXT == CURRENT (e.g. a temporary in-place rebuild): nothing to copy, so no job.
+    if (empty($retags[$os])) {
+        fwrite(STDERR, "NOTE: no $os retag job: its next-generation tags are the current ones\n");
+        continue;
+    }
+    $retagExclude[$os] = $next[strtoupper($os) . "_RETAG_EXCLUDE"] ?? "";
 }
 
 ?>
@@ -202,6 +238,80 @@ variables:
   script:
     - DIGEST=$(docker buildx imagetools inspect "${CI_REGISTRY_IMAGE}:${TAG}" --format '{{.Manifest.Digest}}')
     - ddsign sign "${CI_REGISTRY_IMAGE}:${TAG}@${DIGEST}"
+
+# Starts a new generation: copies each current tag to its next tag by digest and signs it,
+# except the RETAG_EXCLUDE services, which are rebuilt instead. See dockerfiles/ci/README.md.
+.image_retag:
+  stage: ci-build
+  rules:
+    - when: manual
+      allow_failure: true
+  needs: []
+  image: 486234852809.dkr.ecr.us-east-1.amazonaws.com/docker:29.4.0-noble
+  tags: ["arch:amd64"]
+  id_tokens:
+    DDSIGN_ID_TOKEN:
+      aud: image-integrity
+  # $RETAG_TAGS ("<service> <current tag> <next tag>" lines) and $RETAG_EXCLUDE
+  # (space-separated services, or "none") are set by the generated jobs.
+  script:
+    - |
+      set -euo pipefail
+      read -ra exclude <<< "${RETAG_EXCLUDE:-}"
+      if [[ ${#exclude[@]} -eq 0 ]]; then
+        echo "ERROR: set RETAG_EXCLUDE (in the .env or when running the job) to the services this generation rebuilds, or none"; exit 1
+      fi
+      # The skip tests below match " ${svc} ", so any other separator would copy the excluded services.
+      if [[ ! "${RETAG_EXCLUDE}" =~ ^[^[:space:]]+(\ [^[:space:]]+)*$ ]]; then
+        echo "ERROR: separate the RETAG_EXCLUDE services with single spaces: '${RETAG_EXCLUDE}'"; exit 1
+      fi
+      if [[ ${#exclude[@]} -gt 1 && " ${RETAG_EXCLUDE} " == *" none "* ]]; then echo "ERROR: RETAG_EXCLUDE none cannot be combined with services"; exit 1; fi
+      for svc in "${exclude[@]}"; do
+        if [[ "${svc}" != none && $'\n'"${RETAG_TAGS}" != *$'\n'"${svc} "* ]]; then
+          echo "ERROR: RETAG_EXCLUDE service ${svc} has no next-generation tag"; exit 1
+        fi
+      done
+      # Prints a tag's digest, or nothing if the tag does not exist; fails on any other error.
+      digest_of() {
+        local out
+        if out=$(docker buildx imagetools inspect "${CI_REGISTRY_IMAGE}:$1" --format '{{.Manifest.Digest}}' 2>&1); then
+          echo "${out}"
+        elif [[ "${out}" != *": not found"* ]]; then
+          echo "ERROR: cannot check ${CI_REGISTRY_IMAGE}:$1: ${out}" >&2; return 1
+        fi
+      }
+      declare -A src dst
+      # Pre-flight, before any push: every next tag is free or already right, and every copy keeps its digest.
+      while read -r svc from to <&3; do
+        dst[$svc]=$(digest_of "${to}")
+        if [[ " ${RETAG_EXCLUDE} " == *" ${svc} "* ]]; then continue; fi
+        src[$svc]=$(digest_of "${from}")
+        if [[ -z "${src[$svc]}" ]]; then echo "ERROR: ${CI_REGISTRY_IMAGE}:${from} does not exist"; exit 1; fi
+        if [[ -n "${dst[$svc]}" ]]; then
+          if [[ "${dst[$svc]}" != "${src[$svc]}" ]]; then
+            echo "ERROR: ${CI_REGISTRY_IMAGE}:${to} already exists as ${dst[$svc]}, not a copy of ${from}@${src[$svc]}"; exit 1
+          fi
+          continue
+        fi
+        # --dry-run prints the manifest the copy would push. --prefer-index=false keeps a
+        # single-arch manifest as is instead of wrapping it in a new index.
+        dry=$(docker buildx imagetools create --dry-run --prefer-index=false -t "${CI_REGISTRY_IMAGE}:${to}" "${CI_REGISTRY_IMAGE}@${src[$svc]}" | head -c -1 | sha256sum)
+        if [[ "sha256:${dry%% *}" != "${src[$svc]}" ]]; then
+          echo "ERROR: copying ${CI_REGISTRY_IMAGE}:${from} would change its digest ${src[$svc]}"; exit 1
+        fi
+      done 3<<< "${RETAG_TAGS}"
+      while read -r svc from to <&3; do
+        if [[ " ${RETAG_EXCLUDE} " == *" ${svc} "* ]]; then
+          echo "Skipping ${svc} (RETAG_EXCLUDE): ${CI_REGISTRY_IMAGE}:${to}@${dst[$svc]:-<not built yet>}"; continue
+        fi
+        if [[ -z "${dst[$svc]}" ]]; then
+          docker buildx imagetools create --prefer-index=false -t "${CI_REGISTRY_IMAGE}:${to}" "${CI_REGISTRY_IMAGE}@${src[$svc]}"
+          new=$(digest_of "${to}")
+          if [[ "${new}" != "${src[$svc]}" ]]; then echo "ERROR: ${CI_REGISTRY_IMAGE}:${to} is ${new}, not ${src[$svc]}"; exit 1; fi
+        fi
+        ddsign sign "${CI_REGISTRY_IMAGE}:${to}@${src[$svc]}"
+        echo "${CI_REGISTRY_IMAGE}:${from}@${src[$svc]} -> ${CI_REGISTRY_IMAGE}:${to}${dst[$svc]:+ (already copied)}"
+      done 3<<< "${RETAG_TAGS}"
 
 .windows_image_build:
   stage: ci-build
@@ -375,5 +485,16 @@ Windows sign:
       - TAG:
 <?php foreach ($services as $tag): ?>
           - "<?= $tag ?>"
+<?php endforeach; ?>
+<?php endforeach; ?>
+<?php foreach ($retags as $os => $lines): ?>
+
+<?= $os ?> retag:
+  extends: .image_retag
+  variables:
+    RETAG_EXCLUDE: "<?= $retagExclude[$os] ?>"
+    RETAG_TAGS: |-
+<?php foreach ($lines as $line): ?>
+      <?= $line, "\n" ?>
 <?php endforeach; ?>
 <?php endforeach; ?>
