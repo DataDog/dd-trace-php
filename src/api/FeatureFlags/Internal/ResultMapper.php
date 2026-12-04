@@ -82,7 +82,8 @@ final class ResultMapper
                 $decodeError === EvaluationErrorCode::PARSE_ERROR
                     ? 'FFE evaluator returned invalid JSON'
                     : 'FFE evaluator returned a value with the wrong type',
-                $this->readArray($rawResult, array('provider_state', 'providerState'))
+                $this->readArray($rawResult, array('provider_state', 'providerState')),
+                $this->flagMetadata($rawResult, $spanEnrichmentEnabled)
             );
         }
 
@@ -119,7 +120,8 @@ final class ResultMapper
         $expectedType,
         $errorCode,
         $errorMessage = null,
-        array $providerState = array()
+        array $providerState = array(),
+        array $flagMetadata = array()
     ) {
         return new EvaluationDetails(
             $defaultValue,
@@ -128,7 +130,7 @@ final class ResultMapper
             null,
             $errorCode,
             $errorMessage,
-            array(),
+            $flagMetadata,
             array(),
             $providerState
         );
@@ -305,8 +307,13 @@ final class ResultMapper
             }
         }
 
+        if (!$spanEnrichmentEnabled) {
+            return $metadata;
+        }
+
+        unset($metadata[SplitFeatures::SERIAL_ID_KEY]);
         $serialId = $this->read($rawResult, array('serial_id', 'serialId'), null);
-        if ($spanEnrichmentEnabled && $serialId !== null) {
+        if ($serialId !== null) {
             $metadata[SplitFeatures::SERIAL_ID_KEY] = (int) $serialId;
         }
 
