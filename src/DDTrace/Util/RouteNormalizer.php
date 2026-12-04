@@ -1093,25 +1093,32 @@ REGEX;
      * Regex constraints never contribute static text and never make a parameter
      * optional, as RFC-1125 requires: `{id:[0-9]+}` becomes `{id}`.
      *
-     * @param string $pattern     Route pattern as declared, e.g. `/users/{id}[/{format}]`
-     * @param array  $arguments   Arguments Slim bound for the matched route (`$route->getArguments()`),
-     *                            used as a secondary signal when the regex replay is ambiguous.
-     * @param string $requestPath Request URI path (no query string), decoded
-     *                            as Slim sees it. Slim matches the decoded
-     *                            path, so `%` in the pattern is a literal.
+     * @param string $pattern      Route pattern as declared, e.g. `/users/{id}[/{format}]`
+     * @param array  $arguments    Arguments Slim bound for the matched route (`$route->getArguments()`),
+     *                             used as a secondary signal when the regex replay is ambiguous.
+     * @param string $requestPath  Request URI path (no query string), in the form Slim matched it
+     *                             against (decoded for Slim 4, encoded for Slim 3).
+     * @param int    $majorVersion Slim major version (3 or 4). Slim 4 matches the decoded path (`%`
+     *                             is a literal, encoded as `%25`); Slim 3 matches the encoded path,
+     *                             so existing percent escapes in the pattern are preserved as-is.
      * @return string|null Normalized route, or null when the pattern cannot be parsed.
      */
-    public static function normalizeFromSlim(string $pattern, array $arguments, string $requestPath)
+    public static function normalizeFromSlim(string $pattern, array $arguments, string $requestPath, int $majorVersion = 4)
     {
+        // Slim 3 matches encoded paths (like Laminas/WordPress), so existing
+        // percent escapes in the pattern are kept; Slim 4 matches the decoded
+        // path, so `%` in the pattern is a literal character.
+        $percentIsEscape = ($majorVersion === 3);
+
         // Fast path: static patterns (no placeholders, no optional sections)
         // have one unique output regardless of request; skip parsing.
         if (\strpbrk($pattern, '{[') === false) {
-            $cacheKey = "slim\0s\0" . $pattern;
+            $cacheKey = "slim\0s\0" . $majorVersion . "\0" . $pattern;
             $cached = \DDTrace\routing_cache_get($cacheKey);
             if ($cached !== false) {
                 return $cached;
             }
-            $normalized = self::normalizeElements([['static', $pattern]], false);
+            $normalized = self::normalizeElements([['static', $pattern]], $percentIsEscape);
             if ($normalized !== null) {
                 \DDTrace\routing_cache_set($cacheKey, $normalized);
             }
@@ -1191,10 +1198,11 @@ REGEX;
         $dropped = self::slimDroppedTokens($chosen['tokens'], $chosen['groups'], $chosenValues);
 
         // Cache keyed on what actually determines the output: the pattern,
-        // which expansion matched, and which tokens were dropped (both from
-        // absent-group drops and from individual empty-catch-all drops). The
-        // output is a pure function of these.
-        $cacheKey = "slim\0e\0" . $pattern . "\0" . $chosenIndex . "\0" . implode(',', array_keys($dropped));
+        // the Slim major version (its encoding mode), which expansion
+        // matched, and which tokens were dropped (both from absent-group
+        // drops and from individual empty-catch-all drops). The output is a
+        // pure function of these.
+        $cacheKey = "slim\0e\0" . $majorVersion . "\0" . $pattern . "\0" . $chosenIndex . "\0" . implode(',', array_keys($dropped));
         $cached = \DDTrace\routing_cache_get($cacheKey);
         if ($cached !== false) {
             return $cached;
@@ -1202,7 +1210,7 @@ REGEX;
 
         $normalized = self::normalizeElements(
             self::slimTokensToElements($chosen['tokens'], $dropped),
-            false
+            $percentIsEscape
         );
         if ($normalized !== null) {
             \DDTrace\routing_cache_set($cacheKey, $normalized);
@@ -1222,14 +1230,18 @@ REGEX;
      * preceding expansion.
      *
      * @param string $pattern
+     * @param int    $majorVersion Slim major version (3 or 4), driving the
+     *                             percent-escape treatment of static text.
      * @return array<int, string> Normalized routes; empty when the pattern cannot be parsed.
      */
-    public static function expandSlimPattern(string $pattern): array
+    public static function expandSlimPattern(string $pattern, int $majorVersion = 4): array
     {
         $expansions = self::parseSlimPattern($pattern);
         if ($expansions === null) {
             return [];
         }
+
+        $percentIsEscape = ($majorVersion === 3);
 
         $out = [];
         $seen = [];
@@ -1244,7 +1256,7 @@ REGEX;
                 }
             }
             $dropped = self::slimDroppedTokens($tokens, $groups, $values);
-            $route = self::normalizeElements(self::slimTokensToElements($tokens, $dropped), false);
+            $route = self::normalizeElements(self::slimTokensToElements($tokens, $dropped), $percentIsEscape);
             if ($route !== null && !isset($seen[$route])) {
                 $seen[$route] = true;
                 $out[] = $route;
@@ -1261,7 +1273,7 @@ REGEX;
                     $droppedAbsent = self::slimDroppedTokens($tokens, $groups, $valuesAbsent);
                     $absent = self::normalizeElements(
                         self::slimTokensToElements($tokens, $droppedAbsent),
-                        false
+                        $percentIsEscape
                     );
                     if ($absent !== null && !isset($seen[$absent])) {
                         $seen[$absent] = true;

@@ -280,13 +280,20 @@ whether it needs decoding before replay:
   is stripped first, since Slim matches the base-path-stripped path.
   `RouteResolver::computeRoutingResults` then `rawurldecode`s the URI
   before dispatching to FastRoute, so the replay must do the same. `%` in
-  the pattern is a literal character.
+  the pattern is a literal character and is encoded as `%25`
+  (`/caf%C3%A9` -> `/caf%25C3%25A9`).
 - **Slim 3** — `Route::prepare` receives the request directly and its PSR-7
   URI path is used unchanged. Slim 3's router passes that path straight to
   FastRoute without decoding, so the replay also leaves it untouched.
   Developers who declare non-ASCII routes on Slim 3 must percent-encode
   them in the pattern (`/caf%C3%A9`) because that is what Slim matches
-  against. `%` in such a pattern is an encoding introducer, not a literal.
+  against. Like Laminas and WordPress, `%` in such a pattern is an
+  encoding introducer, not a literal: existing escapes are kept and
+  uppercased (`%c3%a9` -> `%C3%A9`).
+
+The encoding mode is threaded into `RouteNormalizer::normalizeFromSlim`
+and `expandSlimPattern` as the Slim major version, so both the per-request
+tag and the endpoint catalog describe the same URL space for each major.
 
 ### Endpoint catalog
 

@@ -964,6 +964,58 @@ class RouteNormalizerTest extends BaseTestCase
         $this->assertNull(RouteNormalizer::normalizeFromSlim('/users/{id}[', [], '/users/1'));
     }
 
+    public function testSlimThreePreservesExistingPercentEscapes()
+    {
+        // Slim 3 matches encoded paths (like Laminas/WordPress), so an
+        // existing percent escape in the pattern is kept and uppercased per
+        // RFC-1125; `%` is an escape introducer, not a literal.
+        $this->assertSame(
+            '/caf%C3%A9',
+            RouteNormalizer::normalizeFromSlim('/caf%C3%A9', [], '/caf%C3%A9', 3)
+        );
+        $this->assertSame(
+            '/caf%C3%A9',
+            RouteNormalizer::normalizeFromSlim('/caf%c3%a9', [], '/caf%c3%a9', 3)
+        );
+        $this->assertSame(
+            '/users/%40admin',
+            RouteNormalizer::normalizeFromSlim('/users/%40admin', [], '/users/%40admin', 3)
+        );
+        // Mixed with a parameter.
+        $this->assertSame(
+            '/caf%C3%A9/{id}',
+            RouteNormalizer::normalizeFromSlim('/caf%C3%A9/{id}', ['id' => '1'], '/caf%C3%A9/1', 3)
+        );
+    }
+
+    public function testSlimFourTreatsPercentAsLiteral()
+    {
+        // Slim 4 matches the decoded path, so `%` is a literal character and
+        // is encoded as `%25`. A pattern containing `%C3%A9` describes a URL
+        // with a literal `%` byte, not the UTF-8 code point.
+        $this->assertSame(
+            '/caf%25C3%25A9',
+            RouteNormalizer::normalizeFromSlim('/caf%C3%A9', [], '/caf%C3%A9', 4)
+        );
+        // Default major version is 4.
+        $this->assertSame(
+            '/caf%25C3%25A9',
+            RouteNormalizer::normalizeFromSlim('/caf%C3%A9', [], '/caf%C3%A9')
+        );
+    }
+
+    public function testSlimExpandUsesMajorVersionEncoding()
+    {
+        $this->assertSame(
+            ['/caf%C3%A9'],
+            RouteNormalizer::expandSlimPattern('/caf%C3%A9', 3)
+        );
+        $this->assertSame(
+            ['/caf%25C3%25A9'],
+            RouteNormalizer::expandSlimPattern('/caf%C3%A9', 4)
+        );
+    }
+
     public function testSlimCacheKeyDistinguishesCatchAllPresenceAcrossRequests()
     {
         // The per-request routing cache persists across requests. For a

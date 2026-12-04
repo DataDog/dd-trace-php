@@ -90,7 +90,7 @@ class SlimIntegration extends Integration
                                     $_SERVER['REQUEST_METHOD'] . ' ' . ($return->getName() ?: $return->getPattern());
                             }
 
-                            SlimIntegration::registerSlimEndpoints($router);
+                            SlimIntegration::registerSlimEndpoints($router, 3);
                         }
                     );
 
@@ -113,7 +113,8 @@ class SlimIntegration extends Integration
                                     $rootSpan,
                                     $route->getPattern(),
                                     $arguments,
-                                    (string) $args[0]->getUri()->getPath()
+                                    (string) $args[0]->getUri()->getPath(),
+                                    3
                                 );
                             }
 
@@ -135,7 +136,7 @@ class SlimIntegration extends Integration
                                 SlimIntegration::$slim4BasePath = (string) $router->getBasePath();
                             }
 
-                            SlimIntegration::registerSlimEndpoints($router);
+                            SlimIntegration::registerSlimEndpoints($router, 4);
                         }
                     );
 
@@ -164,7 +165,8 @@ class SlimIntegration extends Integration
                                         $rootSpan,
                                         $route->getPattern(),
                                         $arguments,
-                                        $requestPath
+                                        $requestPath,
+                                        4
                                     );
                                 }
                             }
@@ -262,8 +264,10 @@ class SlimIntegration extends Integration
      * already folded into getPattern() by Slim at registration time.
      *
      * @param \Slim\Router|\Slim\Routing\RouteCollector $router
+     * @param int $majorVersion Slim major version (3 or 4), forwarded to the
+     *                          normalizer so per-version percent-escape rules apply.
      */
-    public static function registerSlimEndpoints($router)
+    public static function registerSlimEndpoints($router, int $majorVersion = 4)
     {
         if (\DDTrace\are_endpoints_collected()) {
             return;
@@ -271,7 +275,7 @@ class SlimIntegration extends Integration
 
         foreach ($router->getRoutes() as $route) {
             $pattern = $route->getPattern();
-            $expansions = \DDTrace\Util\RouteNormalizer::expandSlimPattern($pattern);
+            $expansions = \DDTrace\Util\RouteNormalizer::expandSlimPattern($pattern, $majorVersion);
             if (!$expansions) {
                 // Pattern we cannot parse; fall back to the raw pattern so the
                 // route still shows up in telemetry.
@@ -298,10 +302,12 @@ class SlimIntegration extends Integration
      * span when non-null. API-Security-gated by the caller.
      *
      * @param \DDTrace\RootSpanData $rootSpan
+     * @param int                   $majorVersion Slim major version (3 or 4),
+     *                                            forwarded to the normalizer.
      */
-    public static function setNormalizedRoute($rootSpan, string $pattern, array $arguments, string $requestPath)
+    public static function setNormalizedRoute($rootSpan, string $pattern, array $arguments, string $requestPath, int $majorVersion = 4)
     {
-        $normalized = \DDTrace\Util\RouteNormalizer::normalizeFromSlim($pattern, $arguments, $requestPath);
+        $normalized = \DDTrace\Util\RouteNormalizer::normalizeFromSlim($pattern, $arguments, $requestPath, $majorVersion);
         if ($normalized !== null) {
             $rootSpan->attributes[Tag::APPSEC_NORMALIZED_ROUTE] = $normalized;
         }
