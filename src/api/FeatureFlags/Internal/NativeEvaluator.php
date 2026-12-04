@@ -88,7 +88,7 @@ final class NativeEvaluator implements Evaluator
             }
         }
 
-        $details = $this->mapper->map($rawResult, $expectedType, $defaultValue);
+        $details = $this->mapper->map($rawResult, $expectedType, $defaultValue, SpanEnrichmentRegistry::gateEnabled());
 
         if ($this->exposureRecorder !== null && is_object($rawResult)
             && !empty($rawResult->exposureCandidates) && !$details->isError()) {
