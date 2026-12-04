@@ -1,5 +1,5 @@
 /* This is a generated file, edit ddtrace.stub.php instead.
- * Stub hash: a89631d30c749df57685ad045262918a2aa05e32 */
+ * Stub hash: 4ce373ab94df582d9ce70d5aa1c205c7702b4796 */
 
 #include "zend_constants.h"
 
@@ -194,6 +194,7 @@ ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_DDTrace_ffe_evaluate, 0, 4, DDTra
 	ZEND_ARG_TYPE_INFO(0, attributes, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, recordMetric, _IS_BOOL, 0, "true")
 	ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, recordExposure, _IS_BOOL, 0, "true")
+	ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, deferExposures, _IS_BOOL, 0, "false")
 ZEND_END_ARG_INFO()
 
 #define arginfo_DDTrace_ffe_has_config arginfo_DDTrace_are_endpoints_collected
@@ -718,11 +719,23 @@ static zend_class_entry *register_class_DDTrace_FfeResult(void)
 	zend_declare_typed_property(class_entry, property_features_name, &property_features_default_value, ZEND_ACC_PUBLIC, NULL, (zend_type) ZEND_TYPE_INIT_MASK(MAY_BE_ARRAY));
 	zend_string_release_ex(property_features_name, true);
 
+	zval property_dependencyEvaluations_default_value;
+	ZVAL_EMPTY_ARRAY(&property_dependencyEvaluations_default_value);
+	zend_string *property_dependencyEvaluations_name = zend_string_init("dependencyEvaluations", sizeof("dependencyEvaluations") - 1, true);
+	zend_declare_typed_property(class_entry, property_dependencyEvaluations_name, &property_dependencyEvaluations_default_value, ZEND_ACC_PUBLIC, NULL, (zend_type) ZEND_TYPE_INIT_MASK(MAY_BE_ARRAY));
+	zend_string_release_ex(property_dependencyEvaluations_name, true);
+
 	zval property_providerState_default_value;
 	ZVAL_EMPTY_ARRAY(&property_providerState_default_value);
 	zend_string *property_providerState_name = zend_string_init("providerState", sizeof("providerState") - 1, true);
 	zend_declare_typed_property(class_entry, property_providerState_name, &property_providerState_default_value, ZEND_ACC_PUBLIC, NULL, (zend_type) ZEND_TYPE_INIT_MASK(MAY_BE_ARRAY));
 	zend_string_release_ex(property_providerState_name, true);
+
+	zval property_exposureCandidates_default_value;
+	ZVAL_EMPTY_ARRAY(&property_exposureCandidates_default_value);
+	zend_string *property_exposureCandidates_name = zend_string_init("exposureCandidates", sizeof("exposureCandidates") - 1, true);
+	zend_declare_typed_property(class_entry, property_exposureCandidates_name, &property_exposureCandidates_default_value, ZEND_ACC_PUBLIC, NULL, (zend_type) ZEND_TYPE_INIT_MASK(MAY_BE_ARRAY));
+	zend_string_release_ex(property_exposureCandidates_name, true);
 
 	zval property_errorMessage_default_value;
 	ZVAL_NULL(&property_errorMessage_default_value);

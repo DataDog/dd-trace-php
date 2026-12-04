@@ -70,7 +70,9 @@ namespace DDTrace {
         public ?int $serialId = null;
         /** @var array<int, array{key: string, value: string|float|bool, destinations: string[]}> */
         public array $features = [];
+        public array $dependencyEvaluations = [];
         public array $providerState = [];
+        public array $exposureCandidates = [];
         public ?string $errorMessage = null;
         public ?bool $hasConfig = null;
         public ?int $configVersion = null;
@@ -975,12 +977,14 @@ namespace DDTrace {
      * @param int $expectedType One of the DDTrace\FFE_* constants.
      * @param string|null $targetingKey The targeting key for evaluation context.
      * @param array $attributes Flat key-value map of evaluation context attributes (string keys, primitive values).
-     * @param bool $recordExposure Whether to record the exposure now, rather than through record_ffe_exposure().
+     * @param bool $recordMetric Record the requested flag's native metric. Reached prerequisites always record metrics when DD_METRICS_OTEL_ENABLED is enabled.
+     * @param bool $recordExposure Process the requested flag's exposure and, unless deferred, its eligible prerequisite exposures.
+     * @param bool $deferExposures Collect eligible prerequisite exposures for later finalization, plus the requested flag when recordExposure is true.
      * @return FfeResult|null Object with the native evaluation result fields. Null only if evaluation engine is unavailable.
      *
      * @internal Used by the Datadog feature flag client.
      */
-    function ffe_evaluate(string $flagKey, int $expectedType, ?string $targetingKey, array $attributes, bool $recordMetric = true, bool $recordExposure = true): ?FfeResult {}
+    function ffe_evaluate(string $flagKey, int $expectedType, ?string $targetingKey, array $attributes, bool $recordMetric = true, bool $recordExposure = true, bool $deferExposures = false): ?FfeResult {}
 
     /**
      * Check if FFE (Feature Flag Evaluation) configuration is loaded.
