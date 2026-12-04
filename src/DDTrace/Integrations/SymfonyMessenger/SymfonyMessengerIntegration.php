@@ -136,7 +136,9 @@ class SymfonyMessengerIntegration extends Integration
                 'callHandler',
                 function ($This, $scope, $args) {
                     $message = $args[1];
-                    install_hook($args[0], static function (HookData $hook) use ($message) {
+                    // Symfony Messenger 8.2+ passes the HandlerDescriptor and the Envelope instead of the handler and the message
+                    $handler = $args[0] instanceof HandlerDescriptor ? $args[0]->getHandler() : $args[0];
+                    install_hook($handler, static function (HookData $hook) use ($message) {
                         SymfonyMessengerIntegration::setSpanAttributes($hook->span(), 'symfony.messenger.handle', \get_class($hook->instance), $message, false, 'process');
                         remove_hook($hook->id);
                     });
