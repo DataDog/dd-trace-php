@@ -15,8 +15,8 @@
 
 use libdd_common_ffi::slice::{AsBytes, CharSlice};
 use libdd_trace_model::{
-    Attributes, Span, SpanEvent, SpanLink, StringData, COMPONENT_KEY, ENV_KEY, SPAN_KIND_KEY,
-    VERSION_KEY,
+    AttributeRef, Attributes, Span, SpanEvent, SpanLink, StringData, COMPONENT_KEY, ENV_KEY,
+    SPAN_KIND_KEY, VERSION_KEY,
 };
 use libdd_trace_utils::trace_filter::TraceFilterer;
 use std::ffi::{c_char, c_void};
@@ -120,6 +120,12 @@ impl Attributes for RootSpan<'_> {
         // only reads string values.
         None
     }
+
+    fn attribute(&self, key: &str) -> Option<AttributeRef<'_, Self::Values>> {
+        // `TraceFilterer::should_drop` reads tag values through this getter. The C lookup
+        // exposes every tag (including stringified metrics) as a string.
+        self.lookup(key).map(AttributeRef::String)
+    }
 }
 
 impl Span for RootSpan<'_> {
@@ -202,6 +208,10 @@ impl Attributes for NoEventOrLink {
     }
 
     fn attribute_f64(&self, _key: &str) -> Option<f64> {
+        match *self {}
+    }
+
+    fn attribute(&self, _key: &str) -> Option<AttributeRef<'_, Self::Values>> {
         match *self {}
     }
 }
