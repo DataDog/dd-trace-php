@@ -163,6 +163,10 @@ elif [[ ${PHP_MAJOR_MINOR} =~ ^7\.[0-3]$ && $(nproc) -gt 1 ]]; then
   done
   # Both bug61964 variants create and remove the same test-folder.
   printf 'fileinfo\n' > ext/fileinfo/tests/CONFLICTS
+  # xmlwriter's 001, 004-006 and OO_ variants write and unlink the same 001.xml.
+  if [[ -d ext/xmlwriter/tests ]]; then
+    printf 'xmlwriter\n' > ext/xmlwriter/tests/CONFLICTS
+  fi
   # Match run-tests.php's default discovery: core tests and loaded extensions.
   mapfile -t test_paths < <(php -r '
     $extensions = array_map("strtolower", get_loaded_extensions());
