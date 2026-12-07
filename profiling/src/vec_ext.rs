@@ -97,20 +97,19 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(6)]
     fn verify_try_push_zst() {
         let initial_len: usize = kani::any();
-        kani::assume(initial_len <= 4);
+        let mut vec = vec![(); initial_len];
 
-        let mut vec = Vec::new();
-        for _ in 0..initial_len {
-            vec.push(());
-        }
-
-        if vec.try_push(()).is_ok() {
-            assert_eq!(vec.len(), initial_len + 1);
-        } else {
-            assert_eq!(vec.len(), initial_len);
+        match vec.try_push(()) {
+            Ok(()) => {
+                assert!(initial_len < usize::MAX);
+                assert_eq!(vec.len(), initial_len + 1);
+            }
+            Err(_) => {
+                assert_eq!(initial_len, usize::MAX);
+                assert_eq!(vec.len(), initial_len);
+            }
         }
     }
 }
