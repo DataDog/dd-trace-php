@@ -110,8 +110,8 @@ variables:
   # Microbenchmarks CI image, consumed by the benchmark jobs below. Repin to the
   # tag pushed by a `build-benchmark-ci-images` run after changing anything in
   # `.gitlab/benchmarks/container/` (see `.gitlab/benchmarks/README.md`).
-  # Built here: https://gitlab.ddbuild.io/DataDog/apm-reliability/dd-trace-php/-/jobs/2300686392
-  MICROBENCHMARKS_CI_IMAGE: registry.ddbuild.io/ci/benchmarking-platform:dd-trace-php-156499868
+  # Built here: https://gitlab.ddbuild.io/DataDog/apm-reliability/dd-trace-php/-/jobs/2336124868
+  MICROBENCHMARKS_CI_IMAGE: registry.ddbuild.io/ci/benchmarking-platform:dd-trace-php-158199379
   # Benchmarking Platform tools image for the jobs that only read reports/.
   # Keep in sync with the FROM of .gitlab/benchmarks/container/Dockerfile.
   BENCHMARKING_PLATFORM_TOOLS_IMAGE: registry.ddbuild.io/images/benchmarking-platform-tools-ubuntu@sha256:1c6d3cb6c9c9532e578b89509b4e349cfa67e39b5e1d8eb05dc047d68f6a1087
