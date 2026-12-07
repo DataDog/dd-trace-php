@@ -1563,8 +1563,8 @@ endforeach;
           - alpine:3.16
           - alpine:3.21
           - alpine:3.24
-      # 8.6 waits for the php:8.6-fpm-alpine mirror entry; then cap at $latest_ga_minor_major again.
-      - IMAGE: <?= json_encode(array_filter(array_map(function ($v) { return version_compare($v, "8.5", ">") ? "" : "php:$v-fpm-alpine"; }, $all_minor_major_targets))), "\n" ?>
+      # Pre-GA versions only exist as -rc tags on Docker Hub.
+      - IMAGE: <?= json_encode(array_map(function ($v) use ($latest_ga_minor_major) { return version_compare($v, $latest_ga_minor_major, ">") ? "php:$v-rc-fpm-alpine" : "php:$v-fpm-alpine"; }, $all_minor_major_targets)), "\n" ?>
   before_script: &verify_alpine_before_script
 <?php dockerhub_login() ?>
     - mkdir build
