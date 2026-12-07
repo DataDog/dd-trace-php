@@ -261,12 +261,36 @@ ddog_MaybeError ddog_telemetry_handle_add_dependency(const ddog_TelemetryWorkerH
                                                      ddog_CharSlice dependency_name,
                                                      ddog_CharSlice dependency_version);
 
+/**
+ * Reports an integration to the telemetry worker. An integration is a component the tracer
+ * instruments, for example a library or framework.
+ *
+ * * handle: telemetry worker that receives the integration
+ * * dependency_name: name of the integration
+ * * dependency_version: version of the integration. An empty slice means no version.
+ * * enabled: whether the integration is enabled
+ * * compatible: whether the integration is compatible with the runtime. `None` means the tracer
+ *   does not know.
+ * * auto_enabled: whether the tracer enabled the integration automatically. `None` means the
+ *   tracer does not know.
+ * * error_message: error message describing why the integration failed to load. An empty slice
+ *   means no error message.
+ *
+ * # Safety
+ *
+ * * `handle` must be a valid, non-null pointer to a live `TelemetryWorkerHandle`, not dropped
+ *   during the call.
+ * * Every `CharSlice` must point to `len` readable bytes (the pointer may be null only when `len`
+ *   is 0) and must not be mutated during the call. Strings that are not valid UTF-8 return an
+ *   error.
+ */
 ddog_MaybeError ddog_telemetry_handle_add_integration(const ddog_TelemetryWorkerHandle *handle,
                                                       ddog_CharSlice dependency_name,
                                                       ddog_CharSlice dependency_version,
                                                       bool enabled,
                                                       struct ddog_Option_Bool compatible,
-                                                      struct ddog_Option_Bool auto_enabled);
+                                                      struct ddog_Option_Bool auto_enabled,
+                                                      ddog_CharSlice error_message);
 
 /**
  * * indentifier: identifies a logging location uniquely. This can for instance be the template
@@ -387,10 +411,18 @@ struct ddog_ContextKey ddog_telemetry_handle_register_metric_context(const ddog_
                                                                      bool common,
                                                                      enum ddog_MetricNamespace namespace_);
 
+/**
+ * Submit a metric point without waiting for buffer space. If the buffer is full,
+ * this call drops the point and returns success.
+ */
 ddog_MaybeError ddog_telemetry_handle_add_point(const ddog_TelemetryWorkerHandle *handle,
                                                 const struct ddog_ContextKey *context_key,
                                                 double value);
 
+/**
+ * Submit a tagged metric point without waiting for buffer space. If the buffer is full,
+ * this call drops the point and returns success. It always takes ownership of `extra_tags`.
+ */
 ddog_MaybeError ddog_telemetry_handle_add_point_with_tags(const ddog_TelemetryWorkerHandle *handle,
                                                           const struct ddog_ContextKey *context_key,
                                                           double value,
