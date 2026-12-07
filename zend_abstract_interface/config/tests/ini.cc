@@ -593,6 +593,11 @@ TEA_TEST_CASE_BARE("config/ini", "second consumer extension causes original_on_m
     REQUIRE(zai_config_memoized_entries[EXT_CFG_INI_FOO_STRING].original_on_modify != NULL);
     REQUIRE(zai_config_memoized_entries[EXT_CFG_INI_FOO_INT].original_on_modify != NULL);
 
+    // With original_on_modify set, the first consumer skips its own env reads
+    // for these entries (the !memoized->original_on_modify guard in
+    // config_ini.c), so the checks in the requests below see what the second
+    // consumer writes through the shared INI table.
+
     // --- Request 1: SAPI consulted on first rinit; "sapi_val"/"2" win over sys cache "sys_val"/"1" ---
     REQUEST_BEGIN()
 
