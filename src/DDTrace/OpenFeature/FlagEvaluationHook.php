@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace DDTrace\OpenFeature;
 
+use DDTrace\FeatureFlags\EvaluationReason;
+use DDTrace\FeatureFlags\Internal\Metric\EvaluationMetric;
+use DDTrace\FeatureFlags\Internal\Metric\EvaluationMetricRecorder;
 use DDTrace\FeatureFlags\Internal\NativeEvaluator;
-use DDTrace\FeatureFlags\Internal\SplitFeatures;
 use OpenFeature\interfaces\flags\EvaluationContext;
 use OpenFeature\interfaces\hooks\Hook;
 use OpenFeature\interfaces\hooks\HookContext;
@@ -19,18 +21,24 @@ final class FlagEvaluationHook implements Hook
     private object $scope;
     /** @var callable|null */
     private $exposureRecorder;
+    private ?EvaluationMetricRecorder $metricRecorder;
+    private ?EvaluationMetric $metric = null;
     private ?self $previous = null;
     private ?array $observation = null;
     private ?array $exposure = null;
-    private ?ResolutionDetails $details = null;
+    private ?array $exposures = null;
+    private bool $successful = false;
     private int $startedAtMs;
     private static ?\WeakMap $exposureEvaluations = null;
 
-    /** @param callable|null $exposureRecorder Returns false for a repeat, null when nothing was recorded. */
-    public function __construct(object $scope, ?callable $exposureRecorder = null)
-    {
+    public function __construct(
+        object $scope,
+        ?callable $exposureRecorder = null,
+        ?EvaluationMetricRecorder $metricRecorder = null
+    ) {
         $this->scope = $scope;
         $this->exposureRecorder = $exposureRecorder;
+        $this->metricRecorder = $metricRecorder;
         $this->startedAtMs = (int) (microtime(true) * 1000);
     }
 
@@ -61,6 +69,16 @@ final class FlagEvaluationHook implements Hook
         $this->observation = $observation;
     }
 
+    public function captureMetric(EvaluationMetric $metric): void
+    {
+        $this->metric = $metric;
+    }
+
+    public function captureExposures(array $exposures): void
+    {
+        $this->exposures = $exposures;
+    }
+
     public function captureExposure(array $exposure): void
     {
         $this->exposure = $exposure;
@@ -85,11 +103,12 @@ final class FlagEvaluationHook implements Hook
         }
         // Later after hooks can still fail the evaluation, so the exposure
         // is decided in finally.
-        $this->details = $details;
+        $this->successful = true;
     }
 
     public function error(HookContext $context, \Throwable $error, HookHints $hints): void
     {
+        $this->exposures = null;
         $this->observation = $this->observation ?? $this->protectedObservation($context);
         // Before/after failures replace the SDK result with the caller default.
         // Keep evaluated consent/time, but not the successful variant/allocation.
@@ -99,12 +118,27 @@ final class FlagEvaluationHook implements Hook
             ? $error->getResolutionError()->getResolutionErrorCode()->getValue() : 'GENERAL';
         $this->observation[6] = true;
         $this->observation[10] = [];
-        $this->details = null;
+        $this->metric = EvaluationMetric::create(
+            $context->getFlagKey(),
+            null,
+            EvaluationReason::ERROR,
+            $this->observation[5],
+            null
+        );
+        $this->successful = false;
     }
 
     public function finally(HookContext $context, HookHints $hints): void
     {
         try {
+            // Unlike after, finally runs after every application after hook.
+            // error() replaces a staged success if the SDK returns a default.
+            if ($this->metric !== null && $this->metricRecorder !== null) {
+                $this->metricRecorder->record($this->metric);
+            }
+            if ($this->successful && $this->exposures !== null && $this->exposureRecorder !== null) {
+                NativeEvaluator::submitExposures($this->exposures, $this->exposureRecorder);
+            }
             $this->decideExposure($context);
             if ($this->observation !== null) {
                 NativeEvaluator::submitFlagEvaluation($this->observation);
@@ -112,19 +146,20 @@ final class FlagEvaluationHook implements Hook
         } finally {
             $this->claim();
             $this->observation = null;
+            $this->metric = null;
             $this->exposure = null;
-            $this->details = null;
+            $this->exposures = null;
+            $this->successful = false;
         }
     }
 
     private function decideExposure(HookContext $context): void
     {
         try {
-            $exposure = $this->details !== null ? $this->exposure : null;
-            $cacheHit = null;
+            $exposure = $this->successful ? $this->exposure : null;
             if ($exposure !== null && $exposure['isExposure'] && $this->exposureRecorder !== null) {
                 try {
-                    $recorded = ($this->exposureRecorder)(
+                    ($this->exposureRecorder)(
                         $exposure['flagKey'],
                         $exposure['targetingKey'],
                         $exposure['attributes'],
@@ -133,21 +168,14 @@ final class FlagEvaluationHook implements Hook
                         $exposure['serialId'],
                         $exposure['exposureFeatures']
                     );
-                    $cacheHit = is_bool($recorded) ? !$recorded : null;
                 } catch (\Throwable $ignored) {
                 }
-            }
-            if ($cacheHit !== null && method_exists($this->details, 'setMetadata')) {
-                $this->details->setMetadata(
-                    [SplitFeatures::EXPOSURE_CACHE_HIT_KEY => $cacheHit] + ($this->details->getMetadata() ?? [])
-                );
             }
             self::$exposureEvaluations ??= new \WeakMap();
             self::$exposureEvaluations[$context] = new ExposureEvaluation(
                 $context->getFlagKey(),
                 $this->exposure['context'] ?? ExposureEvaluation::copyContext($context->getEvaluationContext()),
                 $exposure !== null && $exposure['isExposure'],
-                $cacheHit,
                 $exposure['variant'] ?? null,
                 $exposure['allocationKey'] ?? null,
                 $exposure['serialId'] ?? null,

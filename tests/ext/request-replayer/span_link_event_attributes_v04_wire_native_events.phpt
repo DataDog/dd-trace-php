@@ -9,6 +9,10 @@ if (PHP_VERSION_ID < 70400) die("skip: Before PHP 7.4, the skip-task would cause
 if (PHP_VERSION_ID >= 80100) {
     echo "nocache\n";
 }
+// Clear before seeding, not in FILE: /clear-dumped-data also deletes the /info seed.
+@file_get_contents("http://request-replayer/clear-dumped-data", false, stream_context_create(['http' => [
+    'header' => "X-Datadog-Test-Session-Token: span_link_event_attributes_v04_wire_native_events",
+]]));
 // Pre-seed a non-v1 /info with span_events so the in-process sender downgrades to v0.4 with native events.
 $ctx = stream_context_create(['http' => [
     'method' => 'PUT',
@@ -33,7 +37,6 @@ serialize_precision=-1
 <?php
 include __DIR__ . '/../includes/request_replayer.inc';
 $rr = new RequestReplayer();
-$rr->clearDumpedData();
 var_dump(dd_trace_internal_fn('await_agent_info'));
 
 class Pub { public $a = 1; protected $prot = 'p'; private $priv = 'x'; }

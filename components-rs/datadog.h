@@ -296,6 +296,18 @@ void ddog_ffe_cdn_config_drop(struct ddog_FfeCdnConfig*);
  */
 struct ddog_Endpoint *ddog_ffe_evp_endpoint_new(ddog_CharSlice site, ddog_CharSlice api_key);
 
+struct ddog_FfeResultView ddog_ffe_evaluation_result(const struct ddog_FfeEvaluation *evaluation);
+
+uintptr_t ddog_ffe_evaluation_dependencies_count(const struct ddog_FfeEvaluation *evaluation);
+
+/**
+ * An out-of-range index returns an invalid result and an empty key.
+ */
+struct ddog_FfeDependencyView ddog_ffe_evaluation_dependency_get(const struct ddog_FfeEvaluation *evaluation,
+                                                                 uintptr_t index);
+
+void ddog_ffe_evaluation_drop(struct ddog_FfeEvaluation *evaluation);
+
 uintptr_t ddog_ffe_features_count(const struct ddog_FfeFeatures *features);
 
 /**
@@ -311,24 +323,15 @@ ddog_CharSlice ddog_ffe_features_destination(const struct ddog_FfeFeatures *feat
                                              uintptr_t index,
                                              uintptr_t destination);
 
-void ddog_ffe_features_drop(struct ddog_FfeFeatures *features);
-
 /**
- * Gives the calling process an empty exposure cache. Call it in a forked child.
+ * Build an owned snapshot; conversion to Zend values happens in C after return.
+ * Release with ddog_ffe_evaluation_drop, including if C bails out consuming it.
  */
-void ddog_ffe_exposure_cache_reset(void);
-
-/**
- * Records the exposure in the process exposure cache. Returns false when the
- * subject was already exposed to the same allocation, variant and serial id.
- */
-bool ddog_ffe_exposure_cache_record(const struct ddog_FfeExposureKey *key);
-
-struct ddog_FfeResult ddog_ffe_evaluate(ddog_CharSlice flag_key,
-                                        int32_t expected_type,
-                                        ddog_CharSlice targeting_key,
-                                        const struct ddog_FfeAttribute *attributes,
-                                        uintptr_t attributes_count);
+struct ddog_FfeEvaluation *ddog_ffe_evaluate(ddog_CharSlice flag_key,
+                                             int32_t expected_type,
+                                             ddog_CharSlice targeting_key,
+                                             const struct ddog_FfeAttribute *attributes,
+                                             uintptr_t attributes_count);
 
 void ddog_init_remote_config(struct ddog_RemoteConfigFlags flags);
 

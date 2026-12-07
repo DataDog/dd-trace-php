@@ -125,7 +125,10 @@ register_shutdown_function(function () use ($_libdatadog_sha) {
     }
 
     // `|| exit $?` keeps git's 128 (retried) on the centos-7 images, where bash 4.2 turns an errexit status into 1.
+    // The job tag goes first, so it is sent even when the libdatadog fetch or the build fails:
+    // Green CI's job metrics only see job-level tags (tag-job-green-ci-excluded.sh never fails).
     $step  = <<<STEP
+    - .gitlab/tag-job-green-ci-excluded.sh
     - git config --global --add safe.directory "\${CI_PROJECT_DIR}/libdatadog"
     - (cd libdatadog && { git fetch --depth=1 origin "$_libdatadog_sha" 2>/dev/null || git fetch origin "$_libdatadog_sha" 2>&1; }) || exit \$?
     - (cd libdatadog && git checkout FETCH_HEAD) || exit \$?
@@ -140,6 +143,7 @@ STEP;
         'build-profiler.sh',
         'xlang-lto', // `make -s xlang-lto` and tooling/bin/build-xlang-lto (ThinLTO and SSI combined builds)
         'build-ssi-combined-alpine.sh',
+        'build-ssi-ddtrace',
     ];
 
     // Split into top-level YAML blocks (each starts at column 0).

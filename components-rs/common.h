@@ -534,6 +534,8 @@ typedef struct ddog_DslString ddog_DslString;
  */
 typedef struct ddog_FfeCdnConfig ddog_FfeCdnConfig;
 
+typedef struct ddog_FfeEvaluation ddog_FfeEvaluation;
+
 typedef struct ddog_FfeFeatures ddog_FfeFeatures;
 
 /**
@@ -599,6 +601,30 @@ typedef struct ddog_DsmIdentity {
   ddog_CharSlice base_hash;
 } ddog_DsmIdentity;
 
+/**
+ * All slices and features are borrowed until ddog_ffe_evaluation_drop.
+ * NULL slices mean absent strings; non-NULL empty slices mean empty strings.
+ */
+typedef struct ddog_FfeResultView {
+  ddog_CharSlice value_json;
+  ddog_CharSlice variant;
+  ddog_CharSlice allocation_key;
+  int32_t reason;
+  int32_t error_code;
+  int32_t serial_id;
+  bool has_serial_id;
+  bool do_log;
+  bool observe_full_evaluation_data;
+  bool valid;
+  const struct ddog_FfeFeatures *features;
+} ddog_FfeResultView;
+
+typedef struct ddog_FfeDependencyView {
+  ddog_CharSlice key;
+  struct ddog_FfeResultView result;
+  bool exposure_eligible;
+} ddog_FfeDependencyView;
+
 typedef struct ddog_FfeFeature {
   ddog_CharSlice key;
   /**
@@ -610,39 +636,6 @@ typedef struct ddog_FfeFeature {
   bool bool_value;
   uintptr_t destinations_count;
 } ddog_FfeFeature;
-
-typedef struct ddog_FfeExposureKey {
-  /**
-   * Destinations, such as test agent sessions, that must not suppress each other's exposures.
-   */
-  ddog_CharSlice scope;
-  ddog_CharSlice service;
-  ddog_CharSlice env;
-  ddog_CharSlice version;
-  ddog_CharSlice flag_key;
-  ddog_CharSlice subject_id;
-  ddog_CharSlice allocation_key;
-  ddog_CharSlice variant;
-  int32_t serial_id;
-  bool has_serial_id;
-} ddog_FfeExposureKey;
-
-typedef struct ddog_FfeResult {
-  _zend_string * value_json;
-  _zend_string * variant;
-  _zend_string * allocation_key;
-  int32_t reason;
-  int32_t error_code;
-  int32_t serial_id;
-  bool has_serial_id;
-  bool do_log;
-  bool observe_full_evaluation_data;
-  bool valid;
-  /**
-   * NULL when the selected split has no features. Release with ddog_ffe_features_drop.
-   */
-  struct ddog_FfeFeatures *features;
-} ddog_FfeResult;
 
 typedef struct ddog_FfeAttribute {
   ddog_CharSlice key;
@@ -1342,6 +1335,48 @@ typedef struct ddog_Option_Bool {
   };
 } ddog_Option_Bool;
 
+typedef enum ddog_Option_Method_Tag {
+  DDOG_OPTION_METHOD_SOME_METHOD,
+  DDOG_OPTION_METHOD_NONE_METHOD,
+} ddog_Option_Method_Tag;
+
+typedef struct ddog_Option_Method {
+  ddog_Option_Method_Tag tag;
+  union {
+    struct {
+      enum ddog_Method some;
+    };
+  };
+} ddog_Option_Method;
+
+typedef struct ddog_Slice_CharSlice {
+  /**
+   * Should be non-null and suitably aligned for the underlying type. It is
+   * allowed but not recommended for the pointer to be null when the len is
+   * zero.
+   */
+  const ddog_CharSlice *ptr;
+  /**
+   * The number of elements (not bytes) that `.ptr` points to. Must be less
+   * than or equal to [isize::MAX].
+   */
+  uintptr_t len;
+} ddog_Slice_CharSlice;
+
+typedef struct ddog_Slice_U32 {
+  /**
+   * Should be non-null and suitably aligned for the underlying type. It is
+   * allowed but not recommended for the pointer to be null when the len is
+   * zero.
+   */
+  const uint32_t *ptr;
+  /**
+   * The number of elements (not bytes) that `.ptr` points to. Must be less
+   * than or equal to [isize::MAX].
+   */
+  uintptr_t len;
+} ddog_Slice_U32;
+
 typedef struct ddog_ContextKey {
   uint32_t _0;
   enum ddog_MetricType _1;
@@ -1715,6 +1750,16 @@ typedef struct ddog_FfeSnapshotState {
   bool snapshot_error;
   bool targeting_key_invalid;
 } ddog_FfeSnapshotState;
+
+/**
+ * The schema version this receiver reads.
+ */
+#define ddog_crasht_SpansToClose_VERSION 1
+
+/**
+ * The longest block line a receiver accepts.
+ */
+#define ddog_crasht_SpansToClose_MAX_LEN (64 * 1024)
 
 typedef enum ddog_crasht_BuildIdType {
   DDOG_CRASHT_BUILD_ID_TYPE_GNU,
@@ -2278,20 +2323,6 @@ typedef struct ddog_CStr {
    */
   uintptr_t length;
 } ddog_CStr;
-
-typedef struct ddog_Slice_CharSlice {
-  /**
-   * Should be non-null and suitably aligned for the underlying type. It is
-   * allowed but not recommended for the pointer to be null when the len is
-   * zero.
-   */
-  const ddog_CharSlice *ptr;
-  /**
-   * The number of elements (not bytes) that `.ptr` points to. Must be less
-   * than or equal to [isize::MAX].
-   */
-  uintptr_t len;
-} ddog_Slice_CharSlice;
 
 typedef struct ddog_ProcessInfo {
   struct ddog_Slice_CharSlice args;
