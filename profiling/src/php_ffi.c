@@ -366,7 +366,7 @@ uintptr_t *ddog_php_prof_function_run_time_cache(zend_function const *func) {
 #if PHP_VERSION_ID < 80400
     int handle_offset = _user_run_time_cache_handle;
 #else
-    int handle_offset = func->type == ZEND_USER_FUNCTION
+    int handle_offset = ZEND_USER_CODE(func->type)
         ? _user_run_time_cache_handle
         : _internal_run_time_cache_handle;
 #endif

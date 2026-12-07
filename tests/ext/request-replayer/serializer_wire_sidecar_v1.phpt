@@ -8,6 +8,10 @@ if (PHP_VERSION_ID < 70400) die("skip: Before PHP 7.4, the skip-task would cause
 if (PHP_VERSION_ID >= 80100) {
     echo "nocache\n";
 }
+// Clear before seeding, not in FILE: /clear-dumped-data also deletes the /info seed.
+@file_get_contents("http://request-replayer/clear-dumped-data", false, stream_context_create(['http' => [
+    'header' => "X-Datadog-Test-Session-Token: serializer_wire_sidecar_v1",
+]]));
 // Pre-seed a v1 /info from a 7.79+ agent for this session token: the sidecar falls back to v0.4 for agents older than 7.79.0-rc.6, which includes the request-replayer's default 7.66.0.
 $ctx = stream_context_create(['http' => [
     'method' => 'PUT',
@@ -32,7 +36,6 @@ datadog.trace.agent_test_session_token=serializer_wire_sidecar_v1
 <?php
 include __DIR__ . '/../includes/request_replayer.inc';
 $rr = new RequestReplayer();
-$rr->clearDumpedData();
 
 // The sidecar sends v0.4 until its own /info fetch has advertised /v1.0/traces, and may batch
 // several traces per payload: resend "root" until it shows up in any chunk of a v1 request.

@@ -1,0 +1,123 @@
+From ef01fb5fc0d65fdc35b80160efd93a6e259f268d Mon Sep 17 00:00:00 2001
+From: Patch Maker <example@example.com>
+Date: Mon, 30 Nov 2026 14:45:41 +0000
+Subject: [PATCH] Use local PHP server in CurlEngineTest
+
+---
+ .../Functional/Http/Client/CurlEngineTest.php | 86 ++++++++++++++++++-
+ 1 file changed, 84 insertions(+), 2 deletions(-)
+
+diff --git a/Packages/Framework/Neos.Flow/Tests/Functional/Http/Client/CurlEngineTest.php b/Packages/Framework/Neos.Flow/Tests/Functional/Http/Client/CurlEngineTest.php
+index a6b41f9..a60f6c4 100644
+--- a/Packages/Framework/Neos.Flow/Tests/Functional/Http/Client/CurlEngineTest.php
++++ b/Packages/Framework/Neos.Flow/Tests/Functional/Http/Client/CurlEngineTest.php
+@@ -26,6 +26,88 @@ class CurlEngineTest extends FunctionalTestCase
+      */
+     protected $testableSecurityEnabled = true;
+ 
++    /**
++     * @var resource|null
++     */
++    protected static $serverProcess;
++
++    /**
++     * @var string|null
++     */
++    protected static $routerScript;
++
++    /**
++     * @var string
++     */
++    protected static $serverUrl;
++
++    /**
++     * @return void
++     */
++    public static function setUpBeforeClass()
++    {
++        parent::setUpBeforeClass();
++
++        $socket = stream_socket_server('tcp://127.0.0.1:0');
++        $address = stream_socket_get_name($socket, false);
++        fclose($socket);
++
++        self::$routerScript = tempnam(sys_get_temp_dir(), 'flow_curl_test_');
++        file_put_contents(self::$routerScript, <<<'PHP'
++<?php
++if ($_SERVER['REQUEST_URI'] === '/neos') {
++    header('Content-Type: text/html; charset=utf-8');
++    echo "<!DOCTYPE html><html><body>This website is powered by Neos</body></html>";
++    return;
++}
++header('Location: http://' . $_SERVER['HTTP_HOST'] . '/neos', true, 301);
++PHP
++        );
++
++        $command = sprintf(
++            'exec %s -n -S %s %s',
++            escapeshellarg(PHP_BINARY),
++            escapeshellarg($address),
++            escapeshellarg(self::$routerScript)
++        );
++        self::$serverProcess = proc_open(
++            $command,
++            [0 => ['pipe', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
++            $pipes
++        );
++        fclose($pipes[0]);
++
++        self::$serverUrl = 'http://' . $address;
++
++        list($host, $port) = explode(':', $address);
++        for ($i = 0; $i < 50; $i++) {
++            $connection = @fsockopen($host, (int)$port, $errno, $errstr, 0.1);
++            if ($connection !== false) {
++                fclose($connection);
++                return;
++            }
++            usleep(100000);
++        }
++        self::fail('Failed to start local test HTTP server on ' . $address);
++    }
++
++    /**
++     * @return void
++     */
++    public static function tearDownAfterClass()
++    {
++        if (is_resource(self::$serverProcess)) {
++            proc_terminate(self::$serverProcess);
++            proc_close(self::$serverProcess);
++            self::$serverProcess = null;
++        }
++        if (self::$routerScript !== null && file_exists(self::$routerScript)) {
++            unlink(self::$routerScript);
++            self::$routerScript = null;
++        }
++        parent::tearDownAfterClass();
++    }
++
+     /**
+      * @return void
+      */
+@@ -45,7 +127,7 @@ class CurlEngineTest extends FunctionalTestCase
+     {
+         $this->browser->getRequestEngine()->setOption(CURLOPT_FOLLOWLOCATION, true);
+         $this->browser->setFollowRedirects(false);
+-        $response = $this->browser->request('http://www.neos.io');
++        $response = $this->browser->request(self::$serverUrl);
+         $this->assertStringStartsWith('<!DOCTYPE html>', $response->getContent());
+     }
+ 
+@@ -56,7 +138,7 @@ class CurlEngineTest extends FunctionalTestCase
+      */
+     public function getRequestReturnsResponse()
+     {
+-        $response = $this->browser->request('http://www.neos.io');
++        $response = $this->browser->request(self::$serverUrl);
+         $this->assertContains('This website is powered by Neos', $response->getContent());
+     }
+ }
+-- 
+2.39.5
+

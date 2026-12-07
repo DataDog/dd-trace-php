@@ -32,8 +32,12 @@ OpenFeatureAPI::getInstance()->addHooks(new ExposureHook(
 
 - The callback runs during the evaluation. Do not do I/O in it: copy what you
   need and write it later, for example after the response is sent.
-- `isExposure()` is true for every successful evaluation of an allocation that
-  logs exposures, including repeats.
+- The callback reports the flag explicitly evaluated through the OpenFeature
+  client. Eligible prerequisite exposures are delivered to Datadog, but do not
+  trigger additional callbacks. For `root` depending on `parent`, the callback
+  receives `root`; Datadog can receive exposures for both `parent` and `root`.
+- `isExposure()` is true for every successful evaluation of the requested flag's
+  allocation that logs exposures, including repeats.
 - An evaluation that fails, including one that a later `after` hook fails, is
   not an exposure and records nothing.
 - Exposures are decided in the provider's own hook, so set the Datadog provider

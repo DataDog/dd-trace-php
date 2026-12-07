@@ -110,7 +110,11 @@ variables:
   # Microbenchmarks CI image, consumed by the benchmark jobs below. Repin to the
   # tag pushed by a `build-benchmark-ci-images` run after changing anything in
   # `.gitlab/benchmarks/container/` (see `.gitlab/benchmarks/README.md`).
-  MICROBENCHMARKS_CI_IMAGE: registry.ddbuild.io/ci/benchmarking-platform:dd-trace-php-152770667
+  # Built here: https://gitlab.ddbuild.io/DataDog/apm-reliability/dd-trace-php/-/jobs/2300686392
+  MICROBENCHMARKS_CI_IMAGE: registry.ddbuild.io/ci/benchmarking-platform:dd-trace-php-156499868
+  # Benchmarking Platform tools image for the jobs that only read reports/.
+  # Keep in sync with the FROM of .gitlab/benchmarks/container/Dockerfile.
+  BENCHMARKING_PLATFORM_TOOLS_IMAGE: registry.ddbuild.io/images/benchmarking-platform-tools-ubuntu@sha256:dbdd7f39672099fca20799a44b38e472a029376c98115b449debe68fb8f38856
   # The Dockerfile is located at: .gitlab/benchmarks/container/Dockerfile
   BASE_CI_IMAGE_SUFFIX: dd-trace-php-${CI_PIPELINE_ID}
   BASE_CI_IMAGE_CONTAINER_DIR: .gitlab/benchmarks/container
@@ -125,6 +129,18 @@ variables:
 # benchmarks it builds for instead.
 build-benchmark-ci-images:
   stage: benchmarks
+
+# Static llvm-bolt-align tool image, copied into the image above. Its Dockerfile
+# is `.gitlab/benchmarks/container/llvm-bolt-align/Dockerfile`; after a rebuild,
+# repin the `FROM` of `.gitlab/benchmarks/container/Dockerfile`.
+build-llvm-bolt-align-image:
+  extends: build-benchmark-ci-images
+  needs: []
+  timeout: 2h
+  variables:
+    BASE_CI_IMAGE_SUFFIX: llvm-bolt-align-${CI_PIPELINE_ID}
+    BASE_CI_IMAGE: registry.ddbuild.io/ci/benchmarking-platform:$BASE_CI_IMAGE_SUFFIX
+    BASE_CI_IMAGE_CONTAINER_DIR: .gitlab/benchmarks/container/llvm-bolt-align
 
 workflow:
   auto_cancel:
@@ -230,7 +246,7 @@ workflow:
           echo "Could not diff against master - running benchmarks"
           CHANGED_FILES=benchmark/
         fi
-        if ! echo "$CHANGED_FILES" | grep -q -E "^(ext/|src/|components/|components-rs/|zend_abstract_interface/|tests/Benchmarks/|benchmark/|tea/|\.gitlab/benchmarks\.yml|\.gitlab/benchmarks/)"; then
+        if ! echo "$CHANGED_FILES" | grep -q -E "^(ext/|tracer/|src/|components/|components-rs/|zend_abstract_interface/|tests/Benchmarks/|benchmark/|tea/|\.gitlab/benchmarks/|\.gitlab/benchmarks\.yml$)"; then
           echo "No tracer-related file changes detected - skipping benchmark execution"
           echo "Reports directory created but empty (no benchmarks needed)" > "${ARTIFACTS_DIR}/skip-reason.txt"
           exit 0
@@ -238,13 +254,14 @@ workflow:
         echo "Tracer-related file changes detected - proceeding with benchmarks"
       fi
     # Keep submodules at the selected candidate and baseline revisions. The
-    # whole flow (agent, one-time setup, run, analyze, S3) is driven by the
-    # bp-runner config; baseline resolution is bp-runner's auto lookup.
+    # whole flow (agent, one-time setup, paired run, analyze, S3) is driven by
+    # the in-repo bp-runner config and PHP step scripts.
     - >-
       GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=submodule.recurse GIT_CONFIG_VALUE_0=true
       BP_SCENARIO=$SCENARIO bp-runner "${CI_PROJECT_DIR}/.gitlab/benchmarks/bp-runner.yml" --debug -t
   artifacts:
     name: "reports"
+    when: always
     paths:
       - reports/
     expire_in: 3 months
@@ -256,6 +273,9 @@ workflow:
     UPSTREAM_BRANCH: $CI_COMMIT_REF_NAME
     UPSTREAM_COMMIT_SHA: $CI_COMMIT_SHA
     DD_SIDECAR_DISABLE_DIRECT_EXEC: 1
+    # Empty selects align for comparisons, plain for candidate-only runs.
+    # Override with off/plain/align when comparing binary processing modes.
+    BOLT_MODE: ""
     # See https://datadoghq.atlassian.net/wiki/spaces/APMINT/pages/7223313012/Flaky+Benchmarks+Monitoring for more details.
     # Analyzer settings. Every bp-runner step inherits the CI process environment,
     # so the settings live here instead of the config.
@@ -274,7 +294,9 @@ benchmarks-tracer:
   rules: *benchmarks-tracer-rules
   parallel:
     matrix:
-      - TRACER_PART: [ phpbench, phpbench-opcache, tea ]
+      - TRACER_PART: [ phpbench, phpbench-opcache ]
+        PHPBENCH_SHARD: [ "1", "2" ]
+      - TRACER_PART: tea
   artifacts:
     name: "reports"
     when: always
@@ -301,22 +323,28 @@ benchmarks-appsec:
   variables:
     SCENARIO: "appsec"
 
-# Posts the comparison and uploads results. allow_failure preserves the old || :
-# semantics, and a separate job avoids the parallel-teardown race with the S3
-# upload.
-# One reporting job per scenario: appsec and profiler benchmarks are manual,
-# tracer is not, and a need on an unplayed manual job makes GitLab skip the
-# dependent.
+.benchmarks-report-rules: &benchmarks-report-rules
+  - when: on_success
+
+# Reporting jobs: a PR comment plus a parallel Benchmarking Platform API
+# upload. allow_failure preserves the old || : semantics.
+# One pair per scenario: appsec and profiler benchmarks are manual, tracer
+# is not, and a need on an unplayed manual job makes GitLab skip the dependent.
 .benchmarks-report:
   stage: benchmarks-report
   allow_failure: true
   when: on_success
   tags: ["arch:amd64"]
-  image: $MICROBENCHMARKS_CI_IMAGE
+  image: $BENCHMARKING_PLATFORM_TOOLS_IMAGE
   timeout: 30m
+  variables:
+    GIT_STRATEGY: none
+    # See https://datadoghq.atlassian.net/wiki/spaces/APMINT/pages/7223313012/Flaky+Benchmarks+Monitoring for more details.
+    FLAKY_BENCHMARKS_REGEX: ""
+
+.benchmarks-report-guard:
   script:
     - export ARTIFACTS_DIR="$(pwd)/reports" && (mkdir "${ARTIFACTS_DIR}" || :)
-    - git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.ddbuild.io/DataDog/".insteadOf "https://github.com/DataDog/"
     - |
       if [ -f "reports/skip-reason.txt" ] && ! ls reports/candidate*.converted.json >/dev/null 2>&1; then
         echo "Benchmarks were skipped (no relevant file changes) - nothing to report"
@@ -325,42 +353,94 @@ benchmarks-appsec:
         echo "ERROR: Reports directory exists but is empty - benchmarks job had issues"
         exit 1
       fi
-    - bp-runner "${CI_PROJECT_DIR}/.gitlab/benchmarks/$BP_RUNNER_PR_COMMENT_CONFIG" --debug
+
+.benchmarks-report-pr-comment:
+  extends: .benchmarks-report
+  variables:
+    # Analyzer settings the PR comment's comparison output depends on.
+    SIGNIFICANT_IMPACT_THRESHOLD: "5.0"
+    MD_REPORT_ONLY_CHANGES: "1"
+  script:
+    - !reference [.benchmarks-report-guard, script]
+    # pr-commenter identifies its comment by this header.
+    - |
+      cat > /tmp/bp-runner.pr-comment.yml <<EOF
+      experiments:
+        - name: Post PR comment
+          steps:
+            - name: Post PR comment
+              run: post_pr_comment
+              header: Benchmarks [ ${BP_REPORT_SCENARIO:?} ]
+      EOF
+    - bp-runner /tmp/bp-runner.pr-comment.yml --debug
   artifacts:
     name: "reports"
     when: always
     paths:
       - reports/
     expire_in: 3 months
-  variables:
-    # See https://datadoghq.atlassian.net/wiki/spaces/APMINT/pages/7223313012/Flaky+Benchmarks+Monitoring for more details.
-    FLAKY_BENCHMARKS_REGEX: ""
-    # Analyzer settings the PR comment's comparison output depends on.
-    SIGNIFICANT_IMPACT_THRESHOLD: "5.0"
-    MD_REPORT_ONLY_CHANGES: "1"
+
+.benchmarks-report-upload-bp-api:
+  extends: .benchmarks-report
+  script:
+    - !reference [.benchmarks-report-guard, script]
+    - |
+      cat > /tmp/bp-runner.upload-bp-api.yml <<EOF
+      experiments:
+        - name: Upload to BP API
+          steps:
+            - name: No-op
+              run: shell
+              script: "true"
+      global_teardown:
+        - name: Upload to BP API
+          run: upload_to_bp_api
+          retries_on_failure: 3
+          project: dd-trace-php
+      EOF
+    - bp-runner /tmp/bp-runner.upload-bp-api.yml --debug
+  artifacts:
+    name: "bp-api-uploaded"
+    when: always
+    paths:
+      - reports/*.bp-api-uploaded.json
+    expire_in: 3 months
 
 benchmarks-pr-comment:
-  extends: .benchmarks-report
+  extends: .benchmarks-report-pr-comment
   rules: *benchmarks-tracer-rules
   needs: [benchmarks-tracer]
   variables:
-    BP_RUNNER_PR_COMMENT_CONFIG: "bp-runner.pr-comment.yml"
+    BP_REPORT_SCENARIO: tracer
+
+benchmarks-upload-bp-api:
+  extends: .benchmarks-report-upload-bp-api
+  rules: *benchmarks-tracer-rules
+  needs: [benchmarks-tracer]
 
 benchmarks-pr-comment-appsec:
-  extends: .benchmarks-report
-  rules:
-    - when: on_success
+  extends: .benchmarks-report-pr-comment
+  rules: *benchmarks-report-rules
   needs: [benchmarks-appsec]
   variables:
-    BP_RUNNER_PR_COMMENT_CONFIG: "bp-runner.pr-comment-appsec.yml"
+    BP_REPORT_SCENARIO: appsec
+
+benchmarks-upload-bp-api-appsec:
+  extends: .benchmarks-report-upload-bp-api
+  rules: *benchmarks-report-rules
+  needs: [benchmarks-appsec]
 
 benchmarks-pr-comment-profiler:
-  extends: .benchmarks-report
-  rules:
-    - when: on_success
+  extends: .benchmarks-report-pr-comment
+  rules: *benchmarks-report-rules
   needs: [benchmarks-profiler]
   variables:
-    BP_RUNNER_PR_COMMENT_CONFIG: "bp-runner.pr-comment-profiler.yml"
+    BP_REPORT_SCENARIO: profiler
+
+benchmarks-upload-bp-api-profiler:
+  extends: .benchmarks-report-upload-bp-api
+  rules: *benchmarks-report-rules
+  needs: [benchmarks-profiler]
 
 # Kafka and RabbitMQ produce/consume throughput with Data Streams Monitoring
 # off and on, against real brokers and agent; fails if DSM adds more than 3%
@@ -412,7 +492,7 @@ check-big-regressions:
   stage: gate
   needs: [ "benchmarks-tracer" ]
   tags: [ "arch:amd64" ]
-  image: registry.ddbuild.io/images/benchmarking-platform-tools-ubuntu@sha256:b682acae509fa391ac559705b66df07cac876e4c46641d2457077972a1c0bbb8
+  image: $BENCHMARKING_PLATFORM_TOOLS_IMAGE
   script: |
     if [ -f "reports/skip-reason.txt" ] && ! ls reports/candidate*.converted.json >/dev/null 2>&1; then
       echo "Benchmarks were skipped (no relevant file changes) - regression check not needed"
@@ -423,8 +503,10 @@ check-big-regressions:
     else
       echo "Reports directory found with content - running regression check"
       sides=candidate
-      if [ -s reports/baseline_branch.txt ]; then sides="baseline candidate"; fi
-      for result in tracer-bench-results tracer-bench-results-opcache tracer-tea-bench-results; do
+      # bp-runner writes a bare newline here when the branch has no PR.
+      if grep -q '[^[:space:]]' reports/baseline_branch.txt 2>/dev/null; then sides="baseline candidate"; fi
+      for result in tracer-bench-results-1 tracer-bench-results-2 \
+          tracer-bench-results-opcache-1 tracer-bench-results-opcache-2 tracer-tea-bench-results; do
         for side in $sides; do
           if [ ! -f "reports/${side}-${result}.converted.json" ]; then
             echo "ERROR: reports/${side}-${result}.converted.json is missing - a benchmarks-tracer shard had issues"

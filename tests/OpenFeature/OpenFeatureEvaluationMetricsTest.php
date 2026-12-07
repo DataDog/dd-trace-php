@@ -18,8 +18,8 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * Verifies the PHP 8 OpenFeature path records `feature_flag.evaluations` from
- * provider-owned EvaluationDetails. Native metric recording is disabled for the
- * OpenFeature evaluator path, so the provider records exactly once per evaluation.
+ * the terminal SDK outcome. Native root metric recording is disabled for the
+ * OpenFeature evaluator path, so the invocation hook records the root once.
  */
 final class OpenFeatureEvaluationMetricsTest extends TestCase
 {
@@ -59,8 +59,8 @@ final class OpenFeatureEvaluationMetricsTest extends TestCase
     {
         $recorder = new EvalMetricsRecordingRecorder();
         $evaluator = new OpenFeatureMetricEvaluator();
-        // Provider resolves a type mismatch before returning to the OpenFeature
-        // SDK, so no separate PHP OpenFeature hook is needed for this case.
+        // The provider resolves the type mismatch before returning to the SDK;
+        // its error code must survive terminal metric recording.
         $evaluator->setSuccess('flag.mismatch', 'not-an-int', EvaluationReason::STATIC_REASON);
 
         $provider = DataDogProvider::createWithDependencies(

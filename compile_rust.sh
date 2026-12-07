@@ -32,6 +32,8 @@ if test -n "$COMPILE_ASAN"; then
   # Rust link steps do not read LDFLAGS; link the runtime wherever Cargo
   # applies these Rust flags, matching the native instrumentation below.
   RUSTFLAGS="$RUSTFLAGS -Clink-arg=-fsanitize=address"
+  # ASan's fast unwinder walks frame pointers to record allocation stacks.
+  RUSTFLAGS="$RUSTFLAGS -Cforce-frame-pointers=yes"
   # With an explicit target, Cargo excludes host tools from RUSTFLAGS, but
   # global CFLAGS still reach their native dependencies. Keep those objects
   # unsanitized too: adding an ASan runtime to all host crates also adds it to
