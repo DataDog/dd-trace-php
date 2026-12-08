@@ -167,6 +167,17 @@ elif [[ ${PHP_MAJOR_MINOR} =~ ^7\.[0-3]$ && $(nproc) -gt 1 ]]; then
   if [[ -d ext/xmlwriter/tests ]]; then
     printf 'xmlwriter\n' > ext/xmlwriter/tests/CONFLICTS
   fi
+  # proc_open_pipes1-3 run proc_open_pipes_sleep.php, which each one's --CLEAN-- unlinks;
+  # fprintf_variation_* write, read back and unlink the same dump.txt. Group them with a
+  # --CONFLICTS-- section (allowed by 7.3's run-tests.php, ignored by older ones):
+  # a CONFLICTS file would serialize their large directories.
+  for group in general_functions/proc_open_pipes strings/fprintf_variation; do
+    for test in ext/standard/tests/"$group"*.phpt; do
+      if [[ -f $test ]] && ! grep -q '^--CONFLICTS--' "$test"; then
+        sed -i "0,/^--FILE--\$/s//--CONFLICTS--\n${group#*/}\n&/" "$test"
+      fi
+    done
+  done
   # Match run-tests.php's default discovery: core tests and loaded extensions.
   mapfile -t test_paths < <(php -r '
     $extensions = array_map("strtolower", get_loaded_extensions());
