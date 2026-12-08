@@ -398,6 +398,15 @@ extern "C" {
     pub fn ddog_php_prof_is_post_startup() -> bool;
 }
 
+#[cfg(php_frameless)]
+extern "C" {
+    /// Returns true if `func` is still present in `CG(function_table)` by
+    /// pointer identity, without dereferencing `func`. Used to skip entries in
+    /// `zend_flf_functions` whose `zend_function` was freed by
+    /// `disable_functions`.
+    pub fn ddog_php_prof_is_function_registered(func: *const zend_function) -> bool;
+}
+
 use crate::profiling::config::ConfigId;
 pub use zend_module_dep as ModuleDep;
 

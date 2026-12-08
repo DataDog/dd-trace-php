@@ -246,6 +246,27 @@ void ddog_php_prof_zend_mm_set_custom_handlers(zend_mm_heap *heap,
 #endif
 }
 
+#if CFG_FRAMELESS
+bool ddog_php_prof_is_function_registered(const zend_function *func) {
+    if (!func || !CG(function_table)) {
+        return false;
+    }
+
+    // php_module_startup() runs zend_disable_functions() before
+    // zend_post_startup_cb, which deletes disabled functions from
+    // CG(function_table) and frees them without updating zend_flf_functions[].
+    // Match by pointer identity without dereferencing func.
+    zend_function *entry;
+    ZEND_HASH_FOREACH_PTR(CG(function_table), entry) {
+        if (entry == func) {
+            return true;
+        }
+    } ZEND_HASH_FOREACH_END();
+
+    return false;
+}
+#endif
+
 zend_execute_data* ddog_php_prof_get_current_execute_data() {
     return EG(current_execute_data);
 }

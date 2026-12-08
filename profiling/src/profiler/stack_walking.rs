@@ -7,8 +7,8 @@ use std::borrow::Cow;
 
 #[cfg(php_frameless)]
 use crate::profiling::bindings::{
-    zend_flf_functions, zend_flf_handlers, ZEND_FRAMELESS_ICALL_0, ZEND_FRAMELESS_ICALL_1,
-    ZEND_FRAMELESS_ICALL_2, ZEND_FRAMELESS_ICALL_3,
+    ddog_php_prof_is_function_registered, zend_flf_functions, zend_flf_handlers,
+    ZEND_FRAMELESS_ICALL_0, ZEND_FRAMELESS_ICALL_1, ZEND_FRAMELESS_ICALL_2, ZEND_FRAMELESS_ICALL_3,
 };
 
 const COW_PHP_OPEN_TAG: Cow<str> = Cow::Borrowed("<?php");
@@ -149,7 +149,15 @@ unsafe fn validate_flf_pointers(
 pub unsafe fn validate_flf_table() {
     let count = validate_flf_pointers(zend_flf_handlers, zend_flf_functions);
     for i in 0..count {
-        let func = &**zend_flf_functions.add(i);
+        let func_ptr = *zend_flf_functions.add(i);
+        // `disable_functions` deletes functions from CG(function_table) and
+        // frees them without clearing their slot in `zend_flf_functions`.
+        // Skip freed entries; the compiler can never emit a frameless call for
+        // a disabled function.
+        if !ddog_php_prof_is_function_registered(func_ptr) {
+            continue;
+        }
+        let func = &*func_ptr;
         assert!(
             extract_function_name(func).is_some(),
             "zend_flf_functions[{i}] must have a non-empty function name"
