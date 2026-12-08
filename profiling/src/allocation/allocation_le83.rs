@@ -1,4 +1,7 @@
-use crate::profiling::allocation::{allocation_size_class, collect_allocation, untrack_allocation};
+use crate::profiling::allocation::{
+    allocation_size_class, collect_allocation, untrack_allocation, ZendMmAllocFn, ZendMmFreeFn,
+    ZendMmReallocFn,
+};
 use crate::profiling::bindings::{
     self as zend, datadog_php_install_handler, datadog_php_zif_handler,
     ddog_php_prof_copy_long_into_zval,
@@ -22,8 +25,10 @@ static mut GC_MEM_CACHES_HANDLER: zend::InternalFunctionHandler = None;
 type ZendHeapPrepareFn = unsafe fn(heap: *mut zend::_zend_mm_heap) -> c_int;
 type ZendHeapRestoreFn = unsafe fn(heap: *mut zend::_zend_mm_heap, custom_heap: c_int);
 
-/// `#[repr(C)]` keeps `heap` last at a 16-byte-aligned offset so it shares
-/// a cache line with `ProfilerGlobals::allocation_profiling_stats.next_sample`.
+/// `#[repr(C)]` puts the hot fields last with zero padding, right before
+/// `AllocationProfilingStats::next_sample`. Keeping `heap` 16-byte aligned
+/// between `orig_mm_free` and `orig_mm_alloc` lets ARM64 pair `(orig_mm_free, heap)`
+/// and `(heap, orig_mm_alloc)` into `ldp` loads inside one 64-byte cache line.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct ZendMMState {
@@ -36,11 +41,17 @@ pub struct ZendMMState {
     /// The engine's previous custom free function, if there is one.
     prev_custom_mm_free: Option<zend::VmMmCustomFreeFn>,
     prepare_restore_zend_heap: (ZendHeapPrepareFn, ZendHeapRestoreFn),
+    /// Cached resolved `_zend_mm_realloc` pointer to avoid per-call PLT/stub hops.
+    pub(crate) orig_mm_realloc: Option<ZendMmReallocFn>,
+    /// Cached resolved `_zend_mm_free` pointer, adjacent to `heap`.
+    pub(crate) orig_mm_free: Option<ZendMmFreeFn>,
     /// The heap installed in ZendMM at the time we install our custom
     /// handlers, this is also the heap our custom handlers are installed in.
     /// We need this in case there is no custom handlers installed prior to us,
     /// in order to forward our allocation calls to this heap.
     pub(crate) heap: Option<NonNull<zend::zend_mm_heap>>,
+    /// Cached resolved `_zend_mm_alloc` pointer, between `heap` and `next_sample`.
+    pub(crate) orig_mm_alloc: Option<ZendMmAllocFn>,
 }
 
 impl ZendMMState {
@@ -52,7 +63,10 @@ impl ZendMMState {
             prev_custom_mm_realloc: None,
             prev_custom_mm_free: None,
             prepare_restore_zend_heap: (prepare_zend_heap, restore_zend_heap),
+            orig_mm_realloc: None,
+            orig_mm_free: None,
             heap: None,
+            orig_mm_alloc: None,
         }
     }
 }
@@ -81,6 +95,9 @@ pub fn alloc_prof_rinit(heap_live_enabled: bool) {
         let heap = unsafe { zend::zend_mm_get_heap() };
 
         zend_mm_state.heap = NonNull::new(heap);
+        zend_mm_state.orig_mm_alloc = Some(zend::_zend_mm_alloc);
+        zend_mm_state.orig_mm_free = Some(zend::_zend_mm_free);
+        zend_mm_state.orig_mm_realloc = Some(zend::_zend_mm_realloc);
         zend_mm_state.heap_live_enabled = heap_live_enabled;
 
         if !is_zend_mm() {
@@ -332,15 +349,16 @@ unsafe fn alloc_prof_malloc_impl<const CUSTOM: bool>(len: size_t) -> *mut c_void
     let ptr = if CUSTOM {
         state.prev_custom_mm_alloc.unwrap()(len)
     } else {
-        // SAFETY: this callback is only invoked after rinit stores the heap and
-        // before rshutdown clears it.
+        // SAFETY: this callback is only invoked after rinit stores the heap
+        // and resolved ZendMM entry points, and before rshutdown clears them.
         let heap = state.heap.unwrap_unchecked().as_ptr();
+        let alloc = state.orig_mm_alloc.unwrap_unchecked();
         let (prepare, restore) = state.prepare_restore_zend_heap;
         let custom_heap = prepare(heap);
         #[cfg(php_debug)]
-        let ptr = zend::_zend_mm_alloc(heap, len, ptr::null(), 0, ptr::null(), 0);
+        let ptr = alloc(heap, len, ptr::null(), 0, ptr::null(), 0);
         #[cfg(not(php_debug))]
-        let ptr = zend::_zend_mm_alloc(heap, len);
+        let ptr = alloc(heap, len);
         restore(heap, custom_heap);
         ptr
     };
@@ -406,13 +424,14 @@ unsafe fn alloc_prof_free_impl<const TRACK: bool, const CUSTOM: bool>(ptr: *mut 
     if CUSTOM {
         state.prev_custom_mm_free.unwrap()(ptr);
     } else {
-        // SAFETY: this callback is only invoked after rinit stores the heap and
-        // before rshutdown clears it.
+        // SAFETY: this callback is only invoked after rinit stores the heap
+        // and resolved ZendMM entry points, and before rshutdown clears them.
         let heap = state.heap.unwrap_unchecked().as_ptr();
+        let free = state.orig_mm_free.unwrap_unchecked();
         #[cfg(php_debug)]
-        zend::_zend_mm_free(heap, ptr, core::ptr::null(), 0, core::ptr::null(), 0);
+        free(heap, ptr, core::ptr::null(), 0, core::ptr::null(), 0);
         #[cfg(not(php_debug))]
-        zend::_zend_mm_free(heap, ptr);
+        free(heap, ptr);
     }
 }
 
@@ -465,15 +484,16 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
     let ptr = if CUSTOM {
         state.prev_custom_mm_realloc.unwrap()(prev_ptr, len)
     } else {
-        // SAFETY: this callback is only invoked after rinit stores the heap and
-        // before rshutdown clears it.
+        // SAFETY: this callback is only invoked after rinit stores the heap
+        // and resolved ZendMM entry points, and before rshutdown clears them.
         let heap = state.heap.unwrap_unchecked().as_ptr();
+        let realloc = state.orig_mm_realloc.unwrap_unchecked();
         let (prepare, restore) = state.prepare_restore_zend_heap;
         let custom_heap = prepare(heap);
         #[cfg(php_debug)]
-        let ptr = zend::_zend_mm_realloc(heap, prev_ptr, len, ptr::null(), 0, ptr::null(), 0);
+        let ptr = realloc(heap, prev_ptr, len, ptr::null(), 0, ptr::null(), 0);
         #[cfg(not(php_debug))]
-        let ptr = zend::_zend_mm_realloc(heap, prev_ptr, len);
+        let ptr = realloc(heap, prev_ptr, len);
         restore(heap, custom_heap);
         ptr
     };
