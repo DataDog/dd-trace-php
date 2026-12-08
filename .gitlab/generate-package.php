@@ -442,6 +442,8 @@ foreach ($build_platforms as $platform) {
       - artifacts/pecl-offline/
     reports:
       junit: artifacts/pecl-offline/*-junit.xml
+  after_script:
+    - .gitlab/silent-upload-junit-to-datadog.sh "test.source.file:tests/"
 
 <?php
 foreach ($build_platforms as $platform) {
