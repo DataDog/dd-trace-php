@@ -2,7 +2,10 @@
 
 set -eux
 
-FRANKENPHP_VERSION=${FRANKENPHP_VERSION:-v1.12.7}
+# v1.13.4 is the first release that builds against PHP 8.6.
+if [[ -z "${FRANKENPHP_VERSION:-}" ]]; then
+  if [[ $(php-config --vernum) -ge 80600 ]]; then FRANKENPHP_VERSION=v1.13.5; else FRANKENPHP_VERSION=v1.12.7; fi
+fi
 frankenphpTarGzPath=github.com/dunglas/frankenphp/archive/refs/tags/${FRANKENPHP_VERSION}.tar.gz
 if [[ -n "${GITLAB_CI:-}" ]]; then
   frankenphpTarGzUrl=https://depot-read-api-bzl.us1.ddbuild.io/${frankenphpTarGzPath}

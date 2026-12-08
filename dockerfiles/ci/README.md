@@ -83,6 +83,11 @@ first, then the `<OS> build` of the excluded versions only, then re-run it as a
 check, publish every next-generation tag, and only then switch the CI
 references to them.
 
+Use the retag when a release changes only some versions (e.g. a PHP GA or
+patch): CI uses one generation for all versions, and rebuilding them all
+(`--no-cache --pull`) would also change the base packages and toolchains of the
+unchanged ones.
+
 ### Publishing is independent of building
 
 The `publish` jobs have **no dependencies**: they simply sync whatever currently
