@@ -139,12 +139,12 @@ unsafe fn validate_flf_pointers(
     i
 }
 
-/// Validates every registered frameless function entry once after module
-/// startup so the stack-walking hot path can skip per-frame NULL/name checks.
+/// Validates every registered frameless function entry once on first RINIT so
+/// the stack-walking hot path can skip per-frame NULL/name checks.
 ///
 /// # Safety
-/// Must be called after module startup (in `zend_post_startup_cb`), once PHP
-/// has finished registering frameless functions.
+/// Must be called after module startup and `zend_post_startup_cb` have finished
+/// registering frameless functions.
 #[cfg(php_frameless)]
 pub unsafe fn validate_flf_table() {
     let count = validate_flf_pointers(zend_flf_handlers, zend_flf_functions);
@@ -392,11 +392,11 @@ mod detail {
                             | ZEND_FRAMELESS_ICALL_1
                             | ZEND_FRAMELESS_ICALL_2
                             | ZEND_FRAMELESS_ICALL_3 => {
-                                // SAFETY: `validate_flf_table()` verified in
-                                // `zend_post_startup_cb` that `zend_flf_functions`
-                                // and all registered entries are non-NULL and have
-                                // non-empty names, so we skip redundant checks on
-                                // the hot path.
+                                // SAFETY: `validate_flf_table()` verified on first
+                                // RINIT (before `Profiler::init()`) that
+                                // `zend_flf_functions` and all registered entries
+                                // are non-NULL and have non-empty names, so we skip
+                                // redundant checks on the hot path.
                                 let function = unsafe {
                                     extract_function_name(
                                         &**zend_flf_functions

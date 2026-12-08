@@ -751,6 +751,12 @@ pub extern "C" fn ddog_php_prof_rinit(_type: c_int, _module_number: c_int) -> Ze
             } else if system_settings.profiling_experimental_cpu_time_enabled {
                 info!("CPU Time profiling enabled.");
             }
+            #[cfg(php_frameless)]
+            // SAFETY: runs once after MINIT and post_startup_cb have finished
+            // registering all frameless functions, before Profiler::init().
+            unsafe {
+                profiler::stack_walking::validate_flf_table();
+            }
         }
 
         exception::exception_profiling_first_rinit();

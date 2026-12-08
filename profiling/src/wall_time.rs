@@ -302,9 +302,6 @@ mod frameless {
 
     #[no_mangle]
     pub unsafe extern "C" fn ddog_php_prof_post_startup() {
-        if crate::profiling::config::profiling_enabled() {
-            crate::profiling::profiler::stack_walking::validate_flf_table();
-        }
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         trampoline::install();
     }
