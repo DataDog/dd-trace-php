@@ -378,7 +378,9 @@ extern "C" {
     /// if it detects incomplete initialization, which is always a bug but
     /// none-the-less has been seen in the wild. It may also return None if
     /// the run_time_cache is not available on this function type.
-    pub fn ddog_php_prof_function_run_time_cache(func: &zend_function) -> Option<&mut [usize; 2]>;
+    pub fn ddog_php_prof_function_run_time_cache(
+        func: *const zend_function,
+    ) -> Option<&'static mut [usize; 2]>;
 
     /// Returns the PHP_VERSION_ID of the engine at run-time, not the version
     /// the extension was built against at compile-time.
