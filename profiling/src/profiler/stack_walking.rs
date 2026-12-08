@@ -397,11 +397,13 @@ mod detail {
                                 // and all registered entries are non-NULL and have
                                 // non-empty names, so we skip redundant checks on
                                 // the hot path.
-                                let func = unsafe {
-                                    &**zend_flf_functions.offset(opline.extended_value as isize)
+                                let function = unsafe {
+                                    extract_function_name(
+                                        &**zend_flf_functions
+                                            .offset(opline.extended_value as isize),
+                                    )
+                                    .unwrap_unchecked()
                                 };
-                                let function =
-                                    unsafe { extract_function_name(func).unwrap_unchecked() };
                                 samples.try_push(ZendFrame {
                                     function,
                                     file: None,
