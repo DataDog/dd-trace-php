@@ -400,10 +400,7 @@ extern "C" {
 
 #[cfg(php_frameless)]
 extern "C" {
-    /// Returns true if `func` is still present in `CG(function_table)` by
-    /// pointer identity, without dereferencing `func`. Used to skip entries in
-    /// `zend_flf_functions` whose `zend_function` was freed by
-    /// `disable_functions`.
+    /// Returns true if `func` is registered in `CG(function_table)` (matched by pointer).
     pub fn ddog_php_prof_is_function_registered(func: *const zend_function) -> bool;
 }
 

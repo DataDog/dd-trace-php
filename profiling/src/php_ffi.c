@@ -252,10 +252,9 @@ bool ddog_php_prof_is_function_registered(const zend_function *func) {
         return false;
     }
 
-    // php_module_startup() runs zend_disable_functions() before
-    // zend_post_startup_cb, which deletes disabled functions from
-    // CG(function_table) and frees them without updating zend_flf_functions[].
     // Match by pointer identity without dereferencing func.
+    // `zend_disable_functions()` removes functions from `CG(function_table)`
+    // but not from `zend_flf_functions[]`, leaving dangling pointers
     zend_function *entry;
     ZEND_HASH_FOREACH_PTR(CG(function_table), entry) {
         if (entry == func) {

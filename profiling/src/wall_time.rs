@@ -245,8 +245,6 @@ mod frameless {
                 let wrapper = buffer.as_ptr().add(offset.0) as *mut c_void;
                 *zend_flf_handlers.add(i) = wrapper;
                 let func_ptr = *zend_flf_functions.add(i);
-                // `disable_functions` frees disabled internal functions without
-                // updating `zend_flf_functions`; do not dereference freed slots.
                 if !ddog_php_prof_is_function_registered(func_ptr) {
                     continue;
                 }

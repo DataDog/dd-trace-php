@@ -113,9 +113,6 @@ pub fn extract_function_name(func: &zend_function) -> Option<Cow<'static, str>> 
     Some(Cow::Owned(string))
 }
 
-/// Validates that `zend_flf_handlers` and `zend_flf_functions` are non-NULL,
-/// have matching lengths, contain no NULL entries before their NULL terminator,
-/// and returns the number of entries.
 #[cfg(php_frameless)]
 unsafe fn validate_flf_pointers(
     handlers: *const *mut core::ffi::c_void,
@@ -139,21 +136,15 @@ unsafe fn validate_flf_pointers(
     i
 }
 
-/// Validates every registered frameless function entry once on first RINIT so
-/// the stack-walking hot path can skip per-frame NULL/name checks.
+/// Validates active frameless function entries once on first RINIT.
 ///
 /// # Safety
-/// Must be called after module startup and `zend_post_startup_cb` have finished
-/// registering frameless functions.
+/// Must be called after module startup and `zend_post_startup_cb`.
 #[cfg(php_frameless)]
 pub unsafe fn validate_flf_table() {
     let count = validate_flf_pointers(zend_flf_handlers, zend_flf_functions);
     for i in 0..count {
         let func_ptr = *zend_flf_functions.add(i);
-        // `disable_functions` deletes functions from CG(function_table) and
-        // frees them without clearing their slot in `zend_flf_functions`.
-        // Skip freed entries; the compiler can never emit a frameless call for
-        // a disabled function.
         if !ddog_php_prof_is_function_registered(func_ptr) {
             continue;
         }
@@ -400,11 +391,8 @@ mod detail {
                             | ZEND_FRAMELESS_ICALL_1
                             | ZEND_FRAMELESS_ICALL_2
                             | ZEND_FRAMELESS_ICALL_3 => {
-                                // SAFETY: `validate_flf_table()` verified on first
-                                // RINIT (before `Profiler::init()`) that
-                                // `zend_flf_functions` and all registered entries
-                                // are non-NULL and have non-empty names, so we skip
-                                // redundant checks on the hot path.
+                                // SAFETY: `validate_flf_table()` verified on first RINIT (before
+                                // `Profiler::init()`) that `zend_flf_functions` is safe to access
                                 let function = unsafe {
                                     extract_function_name(
                                         &**zend_flf_functions
