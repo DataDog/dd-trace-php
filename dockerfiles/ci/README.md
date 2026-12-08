@@ -66,28 +66,6 @@ Windows has an extra manual job, **`Windows sign`** (a matrix with one
 instance per tag), since `Windows build` can't sign its own images (see
 above). Run it after `Windows build`, before `Windows publish`.
 
-### Rebuilding some versions in a new generation
-
-Bookworm, CentOS, Alpine and Windows also have a manual **`<OS> retag`** job
-(none while NEXT equals CURRENT). It starts the next generation without
-rebuilding it: every current tag is copied by digest to its next-generation tag
-(the same image, signed again), except the services in the `.env`'s
-`<OS>_RETAG_EXCLUDE` (space-separated, or `none`), which you rebuild instead.
-Set it together with the NEXT bump: the job fails while it is empty (you can
-also set `RETAG_EXCLUDE` when running the job). It logs
-`<current>@<digest> -> <next>` per tag. A next-generation tag that already
-exists must be a copy from an earlier run (same digest) or an excluded build's
-output (its digest is printed); any other one aborts the job before it pushes
-anything. So it is safe to re-run, and a re-run verifies every copy. Run it
-first, then the `<OS> build` of the excluded versions only, then re-run it as a
-check, publish every next-generation tag, and only then switch the CI
-references to them.
-
-Use the retag when a release changes only some versions (e.g. a PHP GA or
-patch): CI uses one generation for all versions, and rebuilding them all
-(`--no-cache --pull`) would also change the base packages and toolchains of the
-unchanged ones.
-
 ### Publishing is independent of building
 
 The `publish` jobs have **no dependencies**: they simply sync whatever currently
@@ -105,9 +83,8 @@ anything. It is up to you to ensure the image you publish actually exists in
   (`*_NEXT_VERSION`), and the Alpine and Windows PHP tags do too
   (`*_NEXT_SUFFIX`): bump it first so the rebuild lands on unused tags. The
   Services tags and the Alpine/Windows base and tool images are rebuilt in
-  place. NEXT is shared by every branch that has this `.env` (release branches,
-  open PRs), so for a generation master will consume, skip to a number that no
-  branch has as NEXT (e.g. CURRENT+2).
+  place. Builds overwrite without checking and every branch with this `.env`
+  builds into its NEXT, so pick one no other branch uses (e.g. CURRENT+2).
   (`tar xf` autodetects compression, so a `.tar.gz`, `.tar.xz` or `.tar.bz2` URL
   all work — just use the matching hash.)
 * **Add a new minor**: add a service to the compose file; for bookworm also add
