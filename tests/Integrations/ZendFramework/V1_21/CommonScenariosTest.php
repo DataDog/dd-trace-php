@@ -39,6 +39,35 @@ class CommonScenariosTest extends WebFrameworkTestCase
         $this->assertFlameGraph($traces, $spanExpectations);
     }
 
+    /**
+     * A request for a non-existent controller is turned into a 404 by Zend_Controller_Plugin_ErrorHandler.
+     * It is handled, so the root span must not be flagged as an error.
+     */
+    public function testMissingRouteIsNotAnError()
+    {
+        $spec = GetSpec::create('A GET request to a missing route', '/does_not_exist?key=value&pwd=should_redact')
+            ->expectStatusCode(404);
+
+        $traces = $this->tracesFromWebRequest(function () use ($spec) {
+            $this->call($spec);
+        });
+
+        $this->assertFlameGraph($traces, [
+            SpanAssertion::build('zf1.request', 'zf1', 'web', 'error@error default')
+                ->withExactAttributes([
+                    'zf1.controller' => 'error',
+                    'zf1.action' => 'error',
+                    'zf1.route_name' => 'default',
+                    'http.method' => 'GET',
+                    'http.url' => 'http://localhost/does_not_exist?key=value&<redacted>',
+                    'http.status_code' => '404',
+                    Tag::SPAN_KIND => "server",
+                    Tag::COMPONENT => "zendframework",
+                    '_dd.svc_src' => 'zf1',
+                ]),
+        ]);
+    }
+
     public function provideSpecs()
     {
         $specs = [

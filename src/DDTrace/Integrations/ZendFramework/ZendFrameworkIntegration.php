@@ -71,13 +71,22 @@ class ZendFrameworkIntegration extends Integration
             }
         );
 
-        \DDTrace\hook_method('Zend_Controller_Plugin_Broker', 'postDispatch', null, static function ($broker) {
+        // The exception is attached once the dispatch loop is over, because only then the final response code is
+        // known. Zend_Controller_Plugin_ErrorHandler turns exceptions such as an invalid controller or action into a
+        // 404 response by forwarding to the error controller, but the original exception remains on the response.
+        // Those exceptions have been handled and should not mark the request as failed.
+        \DDTrace\hook_method('Zend_Controller_Plugin_Broker', 'dispatchLoopShutdown', null, static function ($broker) {
             $rootSpan = \DDTrace\root_span();
             if (null === $rootSpan) {
                 return;
             }
 
-            if ($exceptions = $broker->getResponse()->getException()) {
+            $response = $broker->getResponse();
+            if ($exceptions = $response->getException()) {
+                $code = $response->getHttpResponseCode();
+                if ($code >= 400 && $code < 500) {
+                    return;
+                }
                 $rootSpan->exception = reset($exceptions);
             }
         });
