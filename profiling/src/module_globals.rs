@@ -4,6 +4,8 @@ use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::ptr;
 use core::sync::atomic::AtomicU32;
+#[cfg(not(php_zts))]
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 #[cfg(target_os = "linux")]
 use crate::profiling::process_context::ProcessContextCache;
@@ -112,28 +114,44 @@ pub unsafe fn get_tsrm_resource_from_cache(ls_cache: *mut c_void, id: i32) -> *m
     zts::tsrmg_bulk(ls_cache, id)
 }
 
+#[cfg(not(php_zts))]
+static PROFILER_GLOBALS: AtomicPtr<ProfilerGlobals> = AtomicPtr::new(ptr::null_mut());
+
+#[cfg(php_zts)]
+thread_local! {
+    // Const-initialized Copy TLS lowers to a direct native TLS slot with no
+    // lazy-init check and no thread-exit destructor.
+    static PROFILER_GLOBALS: Cell<*mut ProfilerGlobals> = const { Cell::new(ptr::null_mut()) };
+}
+
 #[cfg(php_zts)]
 #[inline]
-pub unsafe fn get_profiler_globals_from_cache(_ls_cache: *mut c_void) -> *mut ProfilerGlobals {
-    // Storage belongs to ext/datadog.c's shared `datadog_globals`.
-    // Its accessor uses PHP's static TSRMLS cache.
+pub(crate) unsafe fn get_profiler_globals_from_cache(
+    _ls_cache: *mut c_void,
+) -> *mut ProfilerGlobals {
     get_profiler_globals()
 }
 
 /// Returns a pointer to the profiler globals for the current thread.
 ///
 /// # Safety
-/// - `GINIT` must have initialized the current thread's globals, and PHP's
-///   current-thread accessor must be available.
+/// - `GINIT` must have initialized the current thread's globals on the owning
+///   thread (ZTS) or process (NTS).
 /// - The current thread's globals must not have been destroyed. GSHUTDOWN
 ///   must use its supplied pointer: the allocation being destroyed can belong
 ///   to another thread, and the current thread's globals may already be freed.
-#[inline]
-pub unsafe fn get_profiler_globals() -> *mut ProfilerGlobals {
-    unsafe extern "C" {
-        fn datadog_php_profiling_globals() -> *mut c_void;
+// Intentionally not `#[inline]`: in a crate with `rlib`, inlining across
+// modules forces `PROFILER_GLOBALS` to external linkage and adds a GOT load
+// on Linux PIC. With `codegen-units = 1`, LLVM still inlines it in release.
+pub(crate) unsafe fn get_profiler_globals() -> *mut ProfilerGlobals {
+    #[cfg(php_zts)]
+    {
+        PROFILER_GLOBALS.get()
     }
-    datadog_php_profiling_globals().cast()
+    #[cfg(not(php_zts))]
+    {
+        PROFILER_GLOBALS.load(Ordering::Relaxed)
+    }
 }
 
 /// Initializes the module globals. Called by PHP during thread initialization (GINIT).
@@ -165,6 +183,12 @@ pub unsafe extern "C" fn ginit(globals_ptr: *mut c_void) {
 
     // SAFETY: PHP supplied the storage to initialize in GINIT.
     allocation::ginit(globals);
+
+    // Publish after all fields are initialized.
+    #[cfg(php_zts)]
+    PROFILER_GLOBALS.set(globals);
+    #[cfg(not(php_zts))]
+    PROFILER_GLOBALS.store(globals, Ordering::Release);
 }
 
 /// Destroys the supplied module globals during thread or module shutdown.
@@ -198,6 +222,13 @@ pub unsafe extern "C" fn gshutdown(globals_ptr: *mut c_void) {
 
     ptr::drop_in_place(ptr::addr_of_mut!((*globals).request_locals));
     ptr::drop_in_place(ptr::addr_of_mut!((*globals).thread_name));
+
+    #[cfg(php_zts)]
+    if PROFILER_GLOBALS.get() == globals {
+        PROFILER_GLOBALS.set(ptr::null_mut());
+    }
+    #[cfg(not(php_zts))]
+    PROFILER_GLOBALS.store(ptr::null_mut(), Ordering::Release);
 }
 
 #[no_mangle]

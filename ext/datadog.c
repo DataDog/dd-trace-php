@@ -420,12 +420,6 @@ static PHP_GINIT_FUNCTION(datadog) {
 #endif
 }
 
-#ifdef PROFILING
-void *datadog_php_profiling_globals(void) {
-    return DATADOG_G(profiling_globals);
-}
-#endif
-
 // Rust code will call __cxa_thread_atexit_impl. This is a weak symbol; it's defined by glibc.
 // The problem is that calls to __cxa_thread_atexit_impl cause shared libraries to remain referenced until the calling thread terminates.
 // However in NTS builds the calling thread is the main thread and thus the shared object (i.e. ddtrace.so) WILL remain loaded.
