@@ -73,39 +73,60 @@ class ZendFrameworkIntegration extends Integration
 
         // The exception is captured right after the dispatch that threw it, i.e. before the forwarded error action
         // runs. An error action may send its response and exit (e.g. Zend_Controller_Action_Helper_Json::sendJson()),
-        // in which case neither a later postDispatch nor dispatchLoopShutdown is reached, so waiting for them would
-        // lose the exception of genuine server errors.
-        //
-        // Zend_Controller_Plugin_ErrorHandler (whose postDispatch runs before this hook) classifies exceptions such as
-        // an invalid controller or action as "not found" and forwards them to the error controller, which is expected
-        // to respond with a 404. Those have been handled and must not mark the request as failed.
-        \DDTrace\hook_method('Zend_Controller_Plugin_Broker', 'postDispatch', null, static function ($broker, $scope, $args) {
+        // in which case no later postDispatch nor dispatchLoopShutdown is reached, so deferring the capture would lose
+        // the exception of genuine server errors.
+        \DDTrace\hook_method('Zend_Controller_Plugin_Broker', 'postDispatch', null, static function ($broker) {
             $rootSpan = \DDTrace\root_span();
             if (null === $rootSpan) {
                 return;
             }
 
-            $exceptions = $broker->getResponse()->getException();
+            if ($exceptions = $broker->getResponse()->getException()) {
+                $rootSpan->exception = reset($exceptions);
+            }
+        });
+
+        // Zend_Controller_Plugin_ErrorHandler forwards exceptions (e.g. an invalid controller or action) to the error
+        // controller, which decides the response status. When that is a 4xx, the exception has been handled and must
+        // not mark the request as failed. The status is final once the response is being sent, which is the case
+        // both for the regular end of the dispatch loop and for an error action that sends the response and exits.
+        $dropHandledException = static function ($response) {
+            $rootSpan = \DDTrace\root_span();
+            if (null === $rootSpan) {
+                return;
+            }
+
+            $exceptions = $response->getException();
             if (!$exceptions) {
                 return;
             }
 
-            // The values of the Zend_Controller_Plugin_ErrorHandler::EXCEPTION_NO_* constants, spelled out so that
-            // this does not depend on that class being loaded.
-            $error = isset($args[0]) ? $args[0]->getParam('error_handler') : null;
-            if ($error instanceof \ArrayObject
-                && isset($error['type'])
-                && \in_array($error['type'], [
-                    'EXCEPTION_NO_ROUTE',
-                    'EXCEPTION_NO_CONTROLLER',
-                    'EXCEPTION_NO_ACTION',
-                ], true)
+            $code = $response->getHttpResponseCode();
+            // The property is typed, so it must not be read once it has been unset by a previous call.
+            if ($code >= 400 && $code < 500 && isset($rootSpan->exception)
+                && $rootSpan->exception === reset($exceptions)
             ) {
-                return;
+                unset($rootSpan->exception);
             }
+        };
 
-            $rootSpan->exception = reset($exceptions);
-        });
+        \DDTrace\hook_method(
+            'Zend_Controller_Response_Abstract',
+            'sendResponse',
+            static function ($response) use ($dropHandledException) {
+                $dropHandledException($response);
+            }
+        );
+
+        // Covers front controllers configured with returnResponse(), which do not send the response themselves.
+        \DDTrace\hook_method(
+            'Zend_Controller_Plugin_Broker',
+            'dispatchLoopShutdown',
+            null,
+            static function ($broker) use ($dropHandledException) {
+                $dropHandledException($broker->getResponse());
+            }
+        );
 
         return Integration::LOADED;
     }

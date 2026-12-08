@@ -126,6 +126,50 @@ class CommonScenariosTest extends WebFrameworkTestCase
         ]);
     }
 
+    /**
+     * ZF1 classifies the exception, but the application decides the response status. When the error action answers
+     * with a 5xx for an exception ZF1 treats as "not found", the request is a real server error.
+     *
+     * @dataProvider provideApplicationDecidedServerErrors
+     * @param string $uri
+     */
+    public function testNotFoundExceptionAnsweredWithServerErrorStaysAnError($uri)
+    {
+        $spec = GetSpec::create('A GET request to a missing route answered with a 500', $uri)
+            ->expectStatusCode(500);
+
+        $traces = $this->tracesFromWebRequest(function () use ($spec) {
+            $this->call($spec);
+        });
+
+        $this->assertFlameGraph($traces, [
+            SpanAssertion::build('zf1.request', 'zf1', 'web', 'error@error default')
+                ->withExactAttributes([
+                    'zf1.controller' => 'error',
+                    'zf1.action' => 'error',
+                    'zf1.route_name' => 'default',
+                    'http.method' => 'GET',
+                    'http.url' => 'http://localhost' . $uri,
+                    'http.status_code' => '500',
+                    Tag::SPAN_KIND => "server",
+                    Tag::COMPONENT => "zendframework",
+                    '_dd.svc_src' => 'zf1',
+                ])->setError(
+                    'Zend_Controller_Dispatcher_Exception',
+                    'Invalid controller specified (does_not_exist)',
+                    true
+                ),
+        ]);
+    }
+
+    public function provideApplicationDecidedServerErrors()
+    {
+        return [
+            'regular response' => ['/does_not_exist?status=500'],
+            'error action sends the response and exits' => ['/does_not_exist?status=500&json=1'],
+        ];
+    }
+
     public function provideSpecs()
     {
         $specs = [
