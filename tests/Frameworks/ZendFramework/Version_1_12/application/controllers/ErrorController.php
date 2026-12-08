@@ -33,6 +33,11 @@ class ErrorController extends Zend_Controller_Action
                 break;
         }
         
+        // Respond as JSON. The helper sends the response and exits, so the dispatch loop never finishes.
+        if ($errors->request->getParam('json')) {
+            $this->_helper->json(['message' => $this->view->message]);
+        }
+
         // Log exception, if logger available
         if ($log = $this->getLog()) {
             $log->log($this->view->message, $priority, $errors->exception);

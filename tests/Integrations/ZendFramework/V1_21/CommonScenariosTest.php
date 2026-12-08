@@ -69,6 +69,63 @@ class CommonScenariosTest extends WebFrameworkTestCase
         ]);
     }
 
+    /**
+     * An error action may send its response and exit (e.g. through the JSON action helper), so that the dispatch loop
+     * never finishes. A real server error must still carry its original exception.
+     */
+    public function testServerErrorSentByExitingErrorActionKeepsException()
+    {
+        $spec = GetSpec::create('A GET request with an exception sent as JSON', '/error?json=1')
+            ->expectStatusCode(500);
+
+        $traces = $this->tracesFromWebRequest(function () use ($spec) {
+            $this->call($spec);
+        });
+
+        $this->assertFlameGraph($traces, [
+            SpanAssertion::build('zf1.request', 'zf1', 'web', 'error@error default')
+                ->withExactAttributes([
+                    'zf1.controller' => 'error',
+                    'zf1.action' => 'error',
+                    'zf1.route_name' => 'default',
+                    'http.method' => 'GET',
+                    'http.url' => 'http://localhost/error?json=1',
+                    'http.status_code' => '500',
+                    Tag::SPAN_KIND => "server",
+                    Tag::COMPONENT => "zendframework",
+                    '_dd.svc_src' => 'zf1',
+                ])->setError('Exception', 'Controller error', true),
+        ]);
+    }
+
+    /**
+     * Same as above, but for a missing route: still a handled 404, not an error.
+     */
+    public function testMissingRouteSentByExitingErrorActionIsNotAnError()
+    {
+        $spec = GetSpec::create('A GET request to a missing route sent as JSON', '/does_not_exist?json=1')
+            ->expectStatusCode(404);
+
+        $traces = $this->tracesFromWebRequest(function () use ($spec) {
+            $this->call($spec);
+        });
+
+        $this->assertFlameGraph($traces, [
+            SpanAssertion::build('zf1.request', 'zf1', 'web', 'error@error default')
+                ->withExactAttributes([
+                    'zf1.controller' => 'error',
+                    'zf1.action' => 'error',
+                    'zf1.route_name' => 'default',
+                    'http.method' => 'GET',
+                    'http.url' => 'http://localhost/does_not_exist?json=1',
+                    'http.status_code' => '404',
+                    Tag::SPAN_KIND => "server",
+                    Tag::COMPONENT => "zendframework",
+                    '_dd.svc_src' => 'zf1',
+                ]),
+        ]);
+    }
+
     public function provideSpecs()
     {
         $specs = [

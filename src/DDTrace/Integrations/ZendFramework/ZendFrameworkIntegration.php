@@ -71,24 +71,40 @@ class ZendFrameworkIntegration extends Integration
             }
         );
 
-        // The exception is attached once the dispatch loop is over, because only then the final response code is
-        // known. Zend_Controller_Plugin_ErrorHandler turns exceptions such as an invalid controller or action into a
-        // 404 response by forwarding to the error controller, but the original exception remains on the response.
-        // Those exceptions have been handled and should not mark the request as failed.
-        \DDTrace\hook_method('Zend_Controller_Plugin_Broker', 'dispatchLoopShutdown', null, static function ($broker) {
+        // The exception is captured right after the dispatch that threw it, i.e. before the forwarded error action
+        // runs. An error action may send its response and exit (e.g. Zend_Controller_Action_Helper_Json::sendJson()),
+        // in which case neither a later postDispatch nor dispatchLoopShutdown is reached, so waiting for them would
+        // lose the exception of genuine server errors.
+        //
+        // Zend_Controller_Plugin_ErrorHandler (whose postDispatch runs before this hook) classifies exceptions such as
+        // an invalid controller or action as "not found" and forwards them to the error controller, which is expected
+        // to respond with a 404. Those have been handled and must not mark the request as failed.
+        \DDTrace\hook_method('Zend_Controller_Plugin_Broker', 'postDispatch', null, static function ($broker, $scope, $args) {
             $rootSpan = \DDTrace\root_span();
             if (null === $rootSpan) {
                 return;
             }
 
-            $response = $broker->getResponse();
-            if ($exceptions = $response->getException()) {
-                $code = $response->getHttpResponseCode();
-                if ($code >= 400 && $code < 500) {
-                    return;
-                }
-                $rootSpan->exception = reset($exceptions);
+            $exceptions = $broker->getResponse()->getException();
+            if (!$exceptions) {
+                return;
             }
+
+            // The values of the Zend_Controller_Plugin_ErrorHandler::EXCEPTION_NO_* constants, spelled out so that
+            // this does not depend on that class being loaded.
+            $error = isset($args[0]) ? $args[0]->getParam('error_handler') : null;
+            if ($error instanceof \ArrayObject
+                && isset($error['type'])
+                && \in_array($error['type'], [
+                    'EXCEPTION_NO_ROUTE',
+                    'EXCEPTION_NO_CONTROLLER',
+                    'EXCEPTION_NO_ACTION',
+                ], true)
+            ) {
+                return;
+            }
+
+            $rootSpan->exception = reset($exceptions);
         });
 
         return Integration::LOADED;
