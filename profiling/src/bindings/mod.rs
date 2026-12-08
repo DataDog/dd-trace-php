@@ -114,10 +114,51 @@ impl _zend_object {
     }
 }
 
-impl _zend_function {
+/// Borrowed view of a `zend_function` union narrowed to its active variant.
+///
+/// PHP allocates internal functions as `sizeof(zend_internal_function)`, which
+/// is smaller than `sizeof(zend_function)` (sized for `zend_op_array`). Forming
+/// `&zend_function` for an internal function is UB in Rust because LLVM treats
+/// it as `dereferenceable(sizeof(zend_function))`. Always construct this enum
+/// from the raw pointer instead.
+#[derive(Clone, Copy)]
+pub enum ZendFunction<'a> {
+    Internal(&'a zend_internal_function),
+    User(&'a zend_op_array),
+}
+
+impl<'a> ZendFunction<'a> {
+    /// Creates a `ZendFunction` from a raw pointer by checking `type_` before
+    /// forming a reference to the active union variant.
+    ///
+    /// # Safety
+    /// `ptr` must be null or point to a valid `zend_internal_function` (when
+    /// `type_ == ZEND_INTERNAL_FUNCTION`) or `zend_op_array` (otherwise) for
+    /// at least `'a`.
+    #[inline]
+    pub unsafe fn from_ptr(ptr: *const zend_function) -> Option<Self> {
+        if ptr.is_null() {
+            return None;
+        }
+        if (*ptr).type_ == ZEND_INTERNAL_FUNCTION {
+            Some(Self::Internal(&(*ptr).internal_function))
+        } else {
+            Some(Self::User(&(*ptr).op_array))
+        }
+    }
+
+    /// Returns the raw `zend_function` pointer for passing back to C APIs.
+    #[inline]
+    pub fn as_ptr(self) -> *const zend_function {
+        match self {
+            Self::Internal(func) => (func as *const zend_internal_function).cast(),
+            Self::User(op_array) => (op_array as *const zend_op_array).cast(),
+        }
+    }
+
     /// Returns a slice to the zend_string's data if it's present and not
     /// empty; otherwise returns None.
-    fn zend_string_to_optional_bytes(zstr: Option<&mut zend_string>) -> Option<&[u8]> {
+    fn zend_string_to_optional_bytes(zstr: Option<&'a mut zend_string>) -> Option<&'a [u8]> {
         /* Safety: zai_str_from_zstr can be called with any valid zend_string
          * pointer, and the tailing .into_bytes() will be safe as the former
          * will always return a view with a non-null pointer.
@@ -131,16 +172,23 @@ impl _zend_function {
     }
 
     /// Returns the function name, if there is one and it's not an empty string.
-    pub fn name(&self) -> Option<&[u8]> {
+    pub fn name(self) -> Option<&'a [u8]> {
+        let function_name = match self {
+            Self::Internal(func) => func.function_name,
+            Self::User(op_array) => op_array.function_name,
+        };
         // Safety: function name is a valid mutable reference if not null.
-        Self::zend_string_to_optional_bytes(unsafe { self.common.function_name.as_mut() })
+        Self::zend_string_to_optional_bytes(unsafe { function_name.as_mut() })
     }
 
     /// Returns the name of the function's stored scope (not runtime scope).
-    pub fn scope_name(&self) -> Option<&[u8]> {
-        // Safety: common is always safe to access. Assume scope is a valid
-        // reference if not null.
-        unsafe { self.common.scope.as_ref() }.and_then(|scope| {
+    pub fn scope_name(self) -> Option<&'a [u8]> {
+        let scope = match self {
+            Self::Internal(func) => func.scope,
+            Self::User(op_array) => op_array.scope,
+        };
+        // Safety: assume scope is a valid reference if not null.
+        unsafe { scope.as_ref() }.and_then(|scope| {
             // Safety: assume scope name is a valid mutable reference if not null.
             let scope_name = unsafe { scope.name.as_mut() };
             Self::zend_string_to_optional_bytes(scope_name)
@@ -148,34 +196,27 @@ impl _zend_function {
     }
 
     /// Returns the module name, if there is one. May return Some(b"\0").
-    pub fn module_name(&self) -> Option<&[u8]> {
-        if self.is_internal() {
-            // Safety: union access is guarded by is_internal(), and assume
-            // its module is valid.
-            unsafe { self.internal_function.module.as_ref() }
-                .filter(|module| !module.name.is_null())
-                // Safety: assume module.name has a valid c string.
-                .map(|module| unsafe { CStr::from_ptr(module.name as *const c_char) }.to_bytes())
-        } else {
-            None
+    pub fn module_name(self) -> Option<&'a [u8]> {
+        match self {
+            Self::Internal(func) => {
+                // Safety: assume module is valid if not null.
+                unsafe { func.module.as_ref() }
+                    .filter(|module| !module.name.is_null())
+                    // Safety: assume module.name has a valid c string.
+                    .map(|module| {
+                        unsafe { CStr::from_ptr(module.name as *const c_char) }.to_bytes()
+                    })
+            }
+            Self::User(_) => None,
         }
-    }
-
-    #[inline]
-    pub fn is_internal(&self) -> bool {
-        // SAFETY: the function's type field is always safe to access.
-        unsafe { self.type_ == ZEND_INTERNAL_FUNCTION }
     }
 
     /// Returns the op_array if this is a user function or eval code.
     #[inline]
-    pub fn op_array(&self) -> Option<&_zend_op_array> {
-        if !self.is_internal() {
-            // SAFETY: If it's not internal, then both user and eval types use
-            // the op_array field.
-            unsafe { Some(&self.op_array) }
-        } else {
-            None
+    pub fn op_array(self) -> Option<&'a zend_op_array> {
+        match self {
+            Self::User(op_array) => Some(op_array),
+            Self::Internal(_) => None,
         }
     }
 }
@@ -724,6 +765,7 @@ pub struct ZaiConfigMemoizedEntry {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use core::mem;
 
     // If this fails, then ddog_php_prof_function_run_time_cache needs to be
@@ -735,5 +777,32 @@ mod tests {
             mem::align_of::<&[usize; 2]>(),
             mem::align_of::<*mut usize>()
         );
+    }
+
+    #[test]
+    fn test_zend_function_from_ptr() {
+        assert_eq!(
+            mem::size_of::<Option<ZendFunction<'_>>>(),
+            2 * mem::size_of::<usize>()
+        );
+
+        assert!(unsafe { ZendFunction::from_ptr(ptr::null()) }.is_none());
+
+        // Allocate only sizeof(zend_internal_function), matching PHP's layout.
+        let mut internal: zend_internal_function = unsafe { mem::zeroed() };
+        internal.type_ = ZEND_INTERNAL_FUNCTION;
+        let internal_ptr = (&internal as *const zend_internal_function).cast::<zend_function>();
+        let func = unsafe { ZendFunction::from_ptr(internal_ptr) }.unwrap();
+        assert!(matches!(func, ZendFunction::Internal(_)));
+        assert!(func.op_array().is_none());
+        assert_eq!(func.as_ptr(), internal_ptr);
+
+        let mut op_array: zend_op_array = unsafe { mem::zeroed() };
+        op_array.type_ = ZEND_INTERNAL_FUNCTION.wrapping_add(1);
+        let user_ptr = (&op_array as *const zend_op_array).cast::<zend_function>();
+        let func = unsafe { ZendFunction::from_ptr(user_ptr) }.unwrap();
+        assert!(matches!(func, ZendFunction::User(_)));
+        assert!(func.op_array().is_some());
+        assert_eq!(func.as_ptr(), user_ptr);
     }
 }

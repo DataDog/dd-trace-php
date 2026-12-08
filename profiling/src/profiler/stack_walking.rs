@@ -1,6 +1,5 @@
 use crate::profiling::bindings::{
-    zai_str_from_zstr, zend_execute_data, zend_function, zend_op, zend_op_array,
-    ZEND_INTERNAL_FUNCTION,
+    zai_str_from_zstr, zend_execute_data, zend_op, zend_op_array, ZendFunction,
 };
 use crate::profiling::profiler::Backtrace;
 use crate::profiling::vec_ext::VecExt;
@@ -56,7 +55,7 @@ pub enum CollectStackSampleError {
 /// Namespaces are part of the class_name or function_name respectively.
 /// Closures and anonymous classes get reformatted by the backend (or maybe
 /// frontend, either way it's not our concern, at least not right now).
-pub fn extract_function_name(func: &zend_function) -> Option<Cow<'static, str>> {
+pub fn extract_function_name(func: ZendFunction<'_>) -> Option<Cow<'static, str>> {
     let method_name: &[u8] = func.name().unwrap_or(b"");
 
     /* The top of the stack seems to reasonably often not have a function, but
@@ -330,24 +329,12 @@ mod detail {
             let Some(execute_data) = (unsafe { execute_data_ptr.as_ref() }) else {
                 break;
             };
-            let func_ptr = execute_data.func;
-            if !func_ptr.is_null() {
-                // Check type through the raw pointer before forming any
-                // reference to op_array: PHP allocates internal functions as
-                // sizeof(zend_internal_function), which is smaller than
-                // sizeof(zend_function).
-                let op_array = if unsafe { (*func_ptr).type_ != ZEND_INTERNAL_FUNCTION } {
-                    // SAFETY: non-internal zend_function is a full zend_op_array.
-                    Some(unsafe { &(*func_ptr).op_array })
-                } else {
-                    None
-                };
-
+            if let Some(func) = unsafe { ZendFunction::from_ptr(execute_data.func) } {
                 // It's possible that this is a fake frame put there by the
                 // engine, see accel_preload on PHP 8.4 and the local variable
                 // `fake_execute_data`. The frame is zeroed in this case, so
                 // we can check for null.
-                let lineno = if let Some(op_array) = op_array {
+                let lineno = if let Some(op_array) = func.op_array() {
                     if let Some(opline) = safely_get_opline(op_array, execute_data.opline) {
                         #[cfg(php_frameless)]
                         match opline.opcode as u32 {
@@ -355,14 +342,16 @@ mod detail {
                             | ZEND_FRAMELESS_ICALL_1
                             | ZEND_FRAMELESS_ICALL_2
                             | ZEND_FRAMELESS_ICALL_3 => {
-                                let func = unsafe {
-                                    &**zend_flf_functions.offset(opline.extended_value as isize)
+                                let flf_ptr = unsafe {
+                                    *zend_flf_functions.offset(opline.extended_value as isize)
                                 };
-                                samples.try_push(ZendFrame {
-                                    function: extract_function_name(func).unwrap(),
-                                    file: None,
-                                    line: 0,
-                                })?;
+                                if let Some(flf_func) = unsafe { ZendFunction::from_ptr(flf_ptr) } {
+                                    samples.try_push(ZendFrame {
+                                        function: extract_function_name(flf_func).unwrap(),
+                                        file: None,
+                                        line: 0,
+                                    })?;
+                                }
                             }
                             _ => {}
                         }
@@ -374,8 +363,7 @@ mod detail {
                     0
                 };
 
-                let maybe_frame =
-                    unsafe { collect_call_frame(func_ptr, op_array, lineno, string_set) };
+                let maybe_frame = unsafe { collect_call_frame(func, lineno, string_set) };
                 if let Some(frame) = maybe_frame {
                     samples.try_push(frame)?;
 
@@ -416,21 +404,20 @@ mod detail {
     }
 
     unsafe fn collect_call_frame(
-        func: *const zend_function,
-        op_array: Option<&zend_op_array>,
+        func: ZendFunction<'_>,
         lineno: u32,
         string_set: &mut StringSet,
     ) -> Option<ZendFrame> {
         use crate::profiling::bindings::ddog_php_prof_function_run_time_cache;
 
-        let (function, file, line) = match ddog_php_prof_function_run_time_cache(func) {
+        let (function, file, line) = match ddog_php_prof_function_run_time_cache(func.as_ptr()) {
             Some(slots) => {
                 let mut string_cache = StringCache {
                     cache_slots: slots,
                     string_set,
                 };
                 let function = handle_function_cache_slot(func, &mut string_cache);
-                let (file, line) = match op_array {
+                let (file, line) = match func.op_array() {
                     Some(op_array) => handle_file_cache_slot(op_array, lineno, &mut string_cache),
                     None => (None, 0),
                 };
@@ -459,8 +446,8 @@ mod detail {
                     // wrong, but it's not that important.
                     _ = FUNCTION_CACHE_STATS.try_with_borrow_mut(|stats| stats.not_applicable += 1);
                 }
-                let function = extract_function_name(&*func);
-                let (file, line) = extract_file_and_line(op_array, lineno);
+                let function = extract_function_name(func);
+                let (file, line) = extract_file_and_line(func.op_array(), lineno);
                 (function, file, line)
             }
         };
@@ -476,12 +463,12 @@ mod detail {
         }
     }
 
-    unsafe fn handle_function_cache_slot(
-        func: *const zend_function,
+    fn handle_function_cache_slot(
+        func: ZendFunction<'_>,
         string_cache: &mut StringCache,
     ) -> Option<Cow<'static, str>> {
         let fname =
-            string_cache.get_or_insert(0, || extract_function_name(&*func).map(Cow::into_owned))?;
+            string_cache.get_or_insert(0, || extract_function_name(func).map(Cow::into_owned))?;
         Some(Cow::Owned(fname))
     }
 
@@ -560,14 +547,9 @@ mod detail {
     }
 
     unsafe fn collect_call_frame(execute_data: &zend_execute_data) -> Option<ZendFrame> {
-        let func = execute_data.func;
-        if !func.is_null() {
-            let function = extract_function_name(&*func);
-            let op_array = if (*func).type_ != ZEND_INTERNAL_FUNCTION {
-                Some(&(*func).op_array)
-            } else {
-                None
-            };
+        if let Some(func) = ZendFunction::from_ptr(execute_data.func) {
+            let function = extract_function_name(func);
+            let op_array = func.op_array();
             let lineno = op_array
                 .and_then(|oa| safely_get_opline(oa, execute_data.opline))
                 .map_or(0, |op| op.lineno);
