@@ -323,7 +323,7 @@ finished:
     # Installing dependencies with composer
     - |
       export COMPOSER_MEMORY_LIMIT=-1 # disable composer memory limit completely
-      .gitlab/run-with-retryable-download.sh composer update --no-interaction
+      .gitlab/run-with-retryable-download.sh composer update --no-interaction || exit $?
     # Compiling dd-tace-php files into single file
     - make generate
     # Showing folder containing generated files
@@ -369,14 +369,14 @@ foreach ($build_platforms as $platform) {
 <?php if ($flavour === 'nts'): ?>
     # CentOS 7 release artifacts use Clang/Rust ThinLTO for NTS and ZTS.
     - switch-php "${PHP_VERSION}"
-    - .gitlab/run-with-retryable-download.sh make -s xlang-lto
+    - .gitlab/run-with-retryable-download.sh make -s xlang-lto || exit $?
     - mkdir -p "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>"
     - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/nts/combined/ddtrace.so" "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}.so"
     # The PHP debug ABI still uses the regular non-LTO build.
-    - .gitlab/run-with-retryable-download.sh .gitlab/build-profiler.sh "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>" "debug" "combined" "ddtrace-${ABI_NO}-debug.so"
+    - .gitlab/run-with-retryable-download.sh .gitlab/build-profiler.sh "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>" "debug" "combined" "ddtrace-${ABI_NO}-debug.so" || exit $?
 <?php else: ?>
     - switch-php "${PHP_VERSION}-zts"
-    - .gitlab/run-with-retryable-download.sh make -s xlang-lto
+    - .gitlab/run-with-retryable-download.sh make -s xlang-lto || exit $?
     - mkdir -p "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>"
     - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/zts/combined/ddtrace.so" "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}-zts.so"
 <?php endif; ?>
@@ -385,7 +385,7 @@ foreach ($build_platforms as $platform) {
     # which the non-interactive runner shell does not expand.
     - source "$BASH_ENV"
     - switch_php "${PHP_VERSION}<?= $flavour === 'zts' ? '-zts' : '' ?>"
-    - .gitlab/run-with-retryable-download.sh make -s xlang-lto
+    - .gitlab/run-with-retryable-download.sh make -s xlang-lto || exit $?
     - mkdir -p "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>"
     - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/<?= $flavour ?>/combined/ddtrace.so" "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}-alpine<?= $flavour === 'zts' ? '-zts' : '' ?>.so"
 <?php endif; ?>
@@ -511,7 +511,7 @@ foreach ($build_platforms as $platform) {
     - switch-php "${PHP_VERSION}<?= $zts_suffix ?>"
 <?php endif; ?>
     # PHP 7.0 remains tracer-only in both self-contained and SSI builds.
-    - .gitlab/run-with-retryable-download.sh make -s xlang-lto
+    - .gitlab/run-with-retryable-download.sh make -s xlang-lto || exit $?
     - mkdir -p "extensions_<?= $arch_dir ?>"
     - cp "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/combined/ddtrace.so" "extensions_<?= $arch_dir ?>/ddtrace-${ABI_NO}<?= $suffix ?><?= $zts_suffix ?>.so"
   artifacts:
@@ -553,7 +553,7 @@ foreach ($build_platforms as $platform) {
 <?php else: ?>
     - switch-php "${PHP_VERSION}<?= $zts_suffix ?>"
 <?php endif; ?>
-    - .gitlab/run-with-retryable-download.sh make -s build-ssi-ddtrace
+    - .gitlab/run-with-retryable-download.sh make -s build-ssi-ddtrace || exit $?
     - cp "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/ssi/ddtrace.so" "standalone_<?= $arch_dir ?>/ddtrace-${ABI_NO}<?= $suffix ?><?= $zts_suffix ?>.so"
     - rm "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/ssi/libdatadog_php.so"
 <?php endforeach; ?>
@@ -670,13 +670,13 @@ foreach ($build_platforms as $platform) {
     - export SSI_COMMON_REFERENCE="$PWD/libdatadog_php_<?= $arch_dir . $suffix ?>.so"
 <?php if ($platform['host_os'] === 'linux-gnu'): ?>
     - switch-php "${PHP_VERSION}"
-    - .gitlab/run-with-retryable-download.sh ./tooling/bin/build-xlang-lto ssi-combined "$PWD/ssi_<?= $arch_dir ?>"
+    - .gitlab/run-with-retryable-download.sh ./tooling/bin/build-xlang-lto ssi-combined "$PWD/ssi_<?= $arch_dir ?>" || exit $?
     - mv "ssi_<?= $arch_dir ?>/ddtrace.so" "ssi_<?= $arch_dir ?>/ddtrace-${ABI_NO}.so"
     - switch-php "${PHP_VERSION}-zts"
-    - .gitlab/run-with-retryable-download.sh ./tooling/bin/build-xlang-lto ssi-combined "$PWD/ssi_<?= $arch_dir ?>"
+    - .gitlab/run-with-retryable-download.sh ./tooling/bin/build-xlang-lto ssi-combined "$PWD/ssi_<?= $arch_dir ?>" || exit $?
     - mv "ssi_<?= $arch_dir ?>/ddtrace.so" "ssi_<?= $arch_dir ?>/ddtrace-${ABI_NO}-zts.so"
 <?php else: ?>
-    - .gitlab/run-with-retryable-download.sh ./.gitlab/build-ssi-combined-alpine.sh "ssi_<?= $arch_dir ?>" "${ABI_NO}"
+    - .gitlab/run-with-retryable-download.sh ./.gitlab/build-ssi-combined-alpine.sh "ssi_<?= $arch_dir ?>" "${ABI_NO}" || exit $?
 <?php endif; ?>
     # The shared DSO is packaged from the single sidecar job, not each PHP job.
     - rm "ssi_<?= $arch_dir ?>/libdatadog_php.so"
@@ -1269,8 +1269,8 @@ endforeach;
     - tar -xzf packages/dd-library-php-*-aarch64-linux-musl.tar.gz
     - php_api=$(php -i | awk '/^PHP[ \t]+API[ \t]+=>/ { print $NF }')
     - cp "dd-library-php/trace/ext/${php_api}/ddtrace-zts.so" tmp/build_extension/modules/ddtrace.so
-    - COMPOSER_MEMORY_LIMIT=-1 .gitlab/run-with-retryable-download.sh composer update --no-interaction
-    - .gitlab/run-with-retryable-download.sh make composer_tests_update
+    - COMPOSER_MEMORY_LIMIT=-1 .gitlab/run-with-retryable-download.sh composer update --no-interaction || exit $?
+    - .gitlab/run-with-retryable-download.sh make composer_tests_update || exit $?
     - .gitlab/wait-for-service-ready.sh
   script:
     # The Fabric proxy changes network failure semantics in integration tests.
@@ -1295,8 +1295,8 @@ endforeach;
     DOCKER_COMPOSE_DOWNLOAD_NAME: docker-compose-linux-x86_64
   before_script:
 <?php dockerhub_login() ?>
-    - .gitlab/run-with-retryable-download.sh apt-get update
-    - .gitlab/run-with-retryable-download.sh apt install -y php git make curl
+    - .gitlab/run-with-retryable-download.sh apt-get update || exit $?
+    - .gitlab/run-with-retryable-download.sh apt install -y php git make curl || exit $?
     - .gitlab/download-file.sh "${GITHUB_RELEASES_MIRROR}/docker/compose/releases/download/v2.36.0/${DOCKER_COMPOSE_DOWNLOAD_NAME}" /usr/local/bin/docker-compose
     - chmod +x /usr/local/bin/docker-compose
     - mv packages/* .

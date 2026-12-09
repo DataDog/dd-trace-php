@@ -83,7 +83,7 @@ stages:
     KUBERNETES_CPU_REQUEST: 12
     KUBERNETES_MEMORY_REQUEST: 4Gi
     KUBERNETES_MEMORY_LIMIT: 8Gi
-  script: .gitlab/compile_extension.sh
+  script: .gitlab/compile_extension.sh || exit $?
   after_script: |
     export out_dir="modules/${PHP_MAJOR_MINOR}-${SWITCH_PHP_VERSION}-${host_os}-${ARCH}/"
     mkdir -p "${out_dir}"
@@ -331,7 +331,7 @@ windows_test_c_job("windows test_c: zts", "zts", [
     KUBERNETES_CPU_REQUEST: 1
     KUBERNETES_MEMORY_REQUEST: 2Gi
   before_script:
-    - .gitlab/run-with-retryable-download.sh composer update --no-interaction
+    - .gitlab/run-with-retryable-download.sh composer update --no-interaction || exit $?
   script:
     - make generate
   artifacts:
@@ -748,9 +748,9 @@ endforeach;
     COMPOSER_VERSION: 2
   before_script:
 <?php before_script_steps(true) ?>
-    - if [[ "$MAKE_TARGET" != "test_composer" ]] || ! [[ "$PHP_MAJOR_MINOR" =~ 8.[01] ]]; then .gitlab/run-with-retryable-download.sh sudo composer self-update --$COMPOSER_VERSION --no-interaction; fi
-    - COMPOSER_MEMORY_LIMIT=-1 .gitlab/run-with-retryable-download.sh composer update --no-interaction # disable composer memory limit completely
-    - .gitlab/run-with-retryable-download.sh make composer_tests_update
+    - if [[ "$MAKE_TARGET" != "test_composer" ]] || ! [[ "$PHP_MAJOR_MINOR" =~ 8.[01] ]]; then .gitlab/run-with-retryable-download.sh sudo composer self-update --$COMPOSER_VERSION --no-interaction; fi || exit $?
+    - COMPOSER_MEMORY_LIMIT=-1 .gitlab/run-with-retryable-download.sh composer update --no-interaction || exit $? # disable composer memory limit completely
+    - .gitlab/run-with-retryable-download.sh make composer_tests_update || exit $?
     - .gitlab/wait-for-service-ready.sh
   script:
     # The Fabric proxy changes network failure semantics in integration tests.
