@@ -398,9 +398,9 @@ foreach ($profiler_minor_major_targets as $version) {
       (cd ..;
         # PHP's distclean recursively removes native archives and proc-macro DSOs.
         cache_keep="${CI_PROJECT_DIR}/../profiler-target-${CI_JOB_ID}"
-        mv "${CARGO_TARGET_DIR}" "${cache_keep}"
+        mv "${CARGO_TARGET_DIR}" "${cache_keep}" || exit $?
         make distclean || true
-        mv "${cache_keep}" "${CARGO_TARGET_DIR}"
+        mv "${cache_keep}" "${CARGO_TARGET_DIR}" || exit $?
         phpize && DDTRACE_PROFILING_FEATURES="debug_stats,test,tracing,tracing-subscriber,trigger_time_sample" ./configure --enable-ddtrace-tracer --enable-ddtrace-profiling --enable-ddtrace-rust-build-std && "${CI_PROJECT_DIR}/.gitlab/run-with-retryable-download.sh" make -j$(nproc)
       ) || exit $?
     - test -f "${CI_PROJECT_DIR}/modules/ddtrace.so" || { echo "ERROR combined ZTS build did not produce modules/ddtrace.so"; find "${CI_PROJECT_DIR}/modules" -maxdepth 1 -type f -print; exit 1; }
