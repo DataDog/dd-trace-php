@@ -27,7 +27,11 @@ retry_or_tempfail() {
 # Bound apt: a stalled mirror fetch otherwise hangs until the 1 h job timeout.
 apt_get() { timeout 300 apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 "$@"; }
 
-SURY_MIRROR="${SURY_MIRROR:-https://depot-read-api-bzl.us1.ddbuild.io/debian.octopuce.fr/snapshots/sury-php/20261111010406/}"
+# Live Sury, so verify installs what customers get. Bullseye overrides this
+# through SURY_MIRROR (see the verify debian before_script in
+# .gitlab/generate-package.php): live Sury purged the bullseye pool, so it
+# reads the last snapshot that still carries it instead.
+SURY_MIRROR="${SURY_MIRROR:-https://packages.sury.org/php/}"
 
 add_sury_repo() {
     retry_or_tempfail curl -sSfL -o /etc/apt/trusted.gpg.d/php.gpg "${SURY_MIRROR}apt.gpg"
