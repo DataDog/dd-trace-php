@@ -24,8 +24,8 @@ $windows_minor_major_targets = array_values(array_filter($all_minor_major_target
 $profiler_minor_major_targets = array_values(array_filter($all_minor_major_targets, function($v) { return version_compare($v, "7.1", ">="); }));
 
 // Newest GA PHP release. Jobs that need a released PHP (lint, Configuration Consistency,
-// sidecar uid verify) run on it. Bump to "8.6" at PHP 8.6 GA.
-$latest_ga_minor_major = "8.5";
+// sidecar uid verify, verify debian) run on it.
+$latest_ga_minor_major = "8.6";
 
 // In GitLab CI we use k8s and have to bind to `127.0.0.1`
 $service_bind_address = "0.0.0.0";
