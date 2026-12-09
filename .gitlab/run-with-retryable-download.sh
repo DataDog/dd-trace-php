@@ -30,7 +30,10 @@ fi
 
 # Composer reports an HTTP error it gave up on as
 # 'The "URL" file could not be downloaded (HTTP/2 504 )'.
-if [[ " $* " == *composer* ]] && grep -zEq 'file[[:space:]]+could[[:space:]]+not[[:space:]]+be[[:space:]]+downloaded[[:space:]]+\(HTTP/[0-9.]+[[:space:]]+(429|5[0-9]{2})([[:space:]]|\))' "$build_log"; then
+# Symfony can split a word across lines, so remove console whitespace before matching.
+if [[ " $* " == *composer* ]] &&
+    tr -d '[:space:]' < "$build_log" |
+        grep -E 'filecouldnotbedownloaded\(HTTP/(1\.[01]|2(\.0)?|3(\.0)?)(429|5[0-9]{2})([^0-9]|$)' >/dev/null; then
     echo "Transient composer download failure (HTTP 429/5xx); exiting 75 for GitLab retry." >&2
     exit 75
 fi
