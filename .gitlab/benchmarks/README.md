@@ -278,11 +278,12 @@ runners), so a faithful local run needs a comparable machine.
 
 ## Other benchmark suites (not in this directory)
 
-- `macrobenchmarks` and the `linux-php-*-parallel` jobs: defined in
-  `.gitlab/benchmarks.yml` but their steps still live in the
-  `php/laravel-realworld` branch of
-  [benchmarking-platform](https://github.com/DataDog/benchmarking-platform)
-  and in [apm-sdks-benchmarks](https://github.com/DataDog/apm-sdks-benchmarks/tree/main/.gitlab).
+- `macrobenchmarks`: defined in `.gitlab/benchmarks.yml` but its steps still
+  live in the `php/laravel-realworld` branch of
+  [benchmarking-platform](https://github.com/DataDog/benchmarking-platform).
+  Its results feed `check-slo-breaches`, the pre-release gate whose
+  `dd-gitlab/check-slo-breaches` status the release tags require, and
+  `notify-slo-breaches`.
 - `dsm-throughput`: steps live in the `php/data-streams-monitoring` branch of
   benchmarking-platform.
 - The Speedlab macrobenchmarks: see below.
@@ -292,7 +293,7 @@ runners), so a faithful local run needs a comparable machine.
 `.gitlab/benchmarks.yml` includes the Speedlab macrobenchmark jobs from
 [`DataDog/apm-reliability/speedlab`](https://gitlab.ddbuild.io/DataDog/apm-reliability/speedlab)
 in the `benchmarks` stage of the `package-trigger` child pipeline, next to the
-`macrobenchmarks` and `linux-php-*-parallel` jobs. They measure this
+`macrobenchmarks` jobs. They measure this
 pipeline's commit: each benchmark job stages the bundle and `datadog-setup.php`
 that the package jobs built, runs the suite on its own EC2 host, and its
 convert job turns the results into Benchmarking Platform format.

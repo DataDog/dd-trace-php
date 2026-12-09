@@ -7,7 +7,6 @@ Loader test on amd64 libc:*
 macrobenchmarks:*
 PHP Language Tests:*
 PHP language tests:*
-php-laravel-realworld-parallel-check-slo-breaches
 randomized tests:*
 test appsec extension:*
 test_extension_ci: *, valgrind]
