@@ -181,6 +181,10 @@ STEP;
 // The runner only exempts the aliases of a job's own services from the Fabric egress proxy;
 // tests in jobs without them would otherwise get "no healthy upstream" or 403 from it.
 preg_match('(^\.services(.*?)\n(\S|\Z))ms', file_get_contents(__FILE__), $services_block);
+if (!isset($services_block[1])) {
+    fwrite(STDERR, "generate-common.php: could not locate the .services block\n");
+    exit(1);
+}
 preg_match_all('(^ +alias: (\S+)$)m', $services_block[1], $service_aliases);
 define('SERVICE_ALIASES', implode(',', array_unique($service_aliases[1])));
 

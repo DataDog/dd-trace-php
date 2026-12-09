@@ -135,7 +135,7 @@ function windows_test_c_job($job_name, $thread_safety, $targets) {
         $code = $LASTEXITCODE
         Write-Host $out
         if ($code -eq 0) { return }
-        if ($out -match 'manifest unknown|no matching manifest|not found|unauthorized|denied') { Write-Host "ERROR: cannot pull $image (exit $code)"; exit 1 }
+        if ($out -match 'manifest unknown|no matching manifest|not found') { Write-Host "ERROR: cannot pull $image (exit $code)"; exit 1 }
         Write-Host "docker pull $image failed (exit $code); exiting 75 so GitLab retries"; exit 75
     }
 

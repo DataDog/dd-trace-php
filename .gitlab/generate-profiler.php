@@ -93,7 +93,7 @@ foreach ($profiler_minor_major_targets as $version) {
         # Exercise the shipped self-contained tracer+profiler product.
         export PROFILER_SO="${CI_PROJECT_DIR}/tmp/build_combined/modules/ddtrace.so"
         profiler_ri=ddtrace
-        make compile_combined
+        .gitlab/run-with-retryable-download.sh make compile_combined
       else
         profiler_ri=datadog-profiling
         make compile_profiler PROFILER_FEATURES=trigger_time_sample

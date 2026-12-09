@@ -553,7 +553,7 @@ foreach ($build_platforms as $platform) {
 <?php else: ?>
     - switch-php "${PHP_VERSION}<?= $zts_suffix ?>"
 <?php endif; ?>
-    - make -s build-ssi-ddtrace
+    - .gitlab/run-with-retryable-download.sh make -s build-ssi-ddtrace
     - cp "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/ssi/ddtrace.so" "standalone_<?= $arch_dir ?>/ddtrace-${ABI_NO}<?= $suffix ?><?= $zts_suffix ?>.so"
     - rm "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/ssi/libdatadog_php.so"
 <?php endforeach; ?>

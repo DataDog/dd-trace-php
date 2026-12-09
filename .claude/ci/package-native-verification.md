@@ -11,6 +11,7 @@ in the `verify` stage of the **package-trigger** child pipeline and use native r
 **Source:**
 - `.gitlab/generate-package.php` -- defines all jobs listed below
 - `dockerfiles/verify_packages/verify.sh` -- main verification script for distro jobs
+- `dockerfiles/verify_packages/apt_common.sh` -- shared apt/retry helpers (Sury setup)
 - `dockerfiles/verify_packages/{alpine,centos,debian}/install.sh` -- per-distro install helpers
 - `dockerfiles/verify_packages/verify_tar_gz_root.sh` -- tar.gz ownership verification
 - `dockerfiles/verify_packages/verify_no_ext_json.sh` -- JSON-less PHP verification
