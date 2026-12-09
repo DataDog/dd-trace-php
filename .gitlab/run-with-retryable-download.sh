@@ -30,7 +30,7 @@ fi
 
 # Composer reports an HTTP error it gave up on as
 # 'The "URL" file could not be downloaded (HTTP/2 504 )'.
-if [[ " $* " == *composer* ]] && grep -Eq 'file could not be downloaded \(HTTP/[0-9.]+ (429|5[0-9]{2})' "$build_log"; then
+if [[ " $* " == *composer* ]] && grep -zEq 'file[[:space:]]+could[[:space:]]+not[[:space:]]+be[[:space:]]+downloaded[[:space:]]+\(HTTP/[0-9.]+[[:space:]]+(429|5[0-9]{2})([[:space:]]|\))' "$build_log"; then
     echo "Transient composer download failure (HTTP 429/5xx); exiting 75 for GitLab retry." >&2
     exit 75
 fi
