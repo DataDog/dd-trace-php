@@ -114,12 +114,6 @@ jobs:
           key: ${{ needs.cargo-deps.outputs.cache-key }}
           fail-on-cache-miss: true
 
-      - name: Cache Cargo target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/build-cargo/
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-target-asan-${{ matrix.php-version }}-${{ matrix.php-build }}-${{ hashFiles('rust-toolchain.toml') }}-${{ github.sha }}-${{ hashFiles('.github/workflows/prof_asan.yml') }}
-
       - name: Build and install profiler
         run: |
           set -eux
@@ -186,12 +180,6 @@ jobs:
           path: ${{ env.CARGO_DEPENDENCY_CACHE_PATHS }}
           key: ${{ needs.cargo-deps.outputs.cache-key }}
           fail-on-cache-miss: true
-
-      - name: Cache Cargo target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/build-cargo/
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-target-c-ubsan-8.5-${{ matrix.php-build }}-${{ github.sha }}-${{ hashFiles('.github/workflows/prof_asan.yml') }}
 
       - name: Build and install profiler
         run: |

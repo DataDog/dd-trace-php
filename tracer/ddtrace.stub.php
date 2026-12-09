@@ -70,7 +70,9 @@ namespace DDTrace {
         public ?int $serialId = null;
         /** @var array<int, array{key: string, value: string|float|bool, destinations: string[]}> */
         public array $features = [];
+        public array $dependencyEvaluations = [];
         public array $providerState = [];
+        public array $exposureCandidates = [];
         public ?string $errorMessage = null;
         public ?bool $hasConfig = null;
         public ?int $configVersion = null;
@@ -612,6 +614,49 @@ namespace DDTrace {
     function set_user(string $userId, array $metadata = [], bool|null $propagate = null): void {}
 
     /**
+     * Get a value from the process-lifetime routing cache, used by the
+     * integrations to cache normalized routes.
+     *
+     * @internal
+     * @param string $key The cache key
+     * @return string|false The cached value, or 'false' when the key is not cached
+     */
+    function routing_cache_get(string $key): string|false {}
+
+    /**
+     * Store a value in the process-lifetime routing cache. Once the cache is
+     * full, inserting a new key evicts the oldest one.
+     *
+     * @internal
+     * @param string $key The cache key
+     * @param string $value The value to cache
+     */
+    function routing_cache_set(string $key, string $value): void {}
+
+    /**
+     * Get a normalized route from the process-shared cache. The cache is
+     * backed by shm_generational_cache and shared across FPM pool workers
+     * (and ZTS threads) of the same master, so a value set in one worker is
+     * visible to the others.
+     *
+     * @internal
+     * @param string $key The cache key
+     * @return string|false The cached value, or 'false' when the key is not cached
+     */
+    function normalized_route_cache_get(string $key): string|false {}
+
+    /**
+     * Store a normalized route in the process-shared cache. Over capacity,
+     * the approximate-LRU generational policy of shm_generational_cache
+     * drops the oldest generation; there is no per-entry FIFO guarantee.
+     *
+     * @internal
+     * @param string $key The cache key
+     * @param string $value The value to cache
+     */
+    function normalized_route_cache_set(string $key, string $value): void {}
+
+    /**
      * Close child spans of a parent span if a non-internal span is given,
      * else if 'null' is given, close active, non-internal spans
      *
@@ -955,12 +1000,14 @@ namespace DDTrace {
      * @param int $expectedType One of the DDTrace\FFE_* constants.
      * @param string|null $targetingKey The targeting key for evaluation context.
      * @param array $attributes Flat key-value map of evaluation context attributes (string keys, primitive values).
-     * @param bool $recordExposure Whether to record the exposure now, rather than through record_ffe_exposure().
+     * @param bool $recordMetric Record the requested flag's native metric. Reached prerequisites always record metrics when DD_METRICS_OTEL_ENABLED is enabled.
+     * @param bool $recordExposure Process the requested flag's exposure and, unless deferred, its eligible prerequisite exposures.
+     * @param bool $deferExposures Collect eligible prerequisite exposures for later finalization, plus the requested flag when recordExposure is true.
      * @return FfeResult|null Object with the native evaluation result fields. Null only if evaluation engine is unavailable.
      *
      * @internal Used by the Datadog feature flag client.
      */
-    function ffe_evaluate(string $flagKey, int $expectedType, ?string $targetingKey, array $attributes, bool $recordMetric = true, bool $recordExposure = true): ?FfeResult {}
+    function ffe_evaluate(string $flagKey, int $expectedType, ?string $targetingKey, array $attributes, bool $recordMetric = true, bool $recordExposure = true, bool $deferExposures = false): ?FfeResult {}
 
     /**
      * Check if FFE (Feature Flag Evaluation) configuration is loaded.
