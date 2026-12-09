@@ -24,6 +24,7 @@ case "${arch}" in
 esac
 
 # Install jq if not already available
+jq_cmd=jq
 if ! command -v jq > /dev/null 2>&1; then
   echo "Installing jq..."
 
@@ -36,7 +37,7 @@ if ! command -v jq > /dev/null 2>&1; then
   fi
 
   chmod +x "${jq_path}"
-  export PATH="/tmp:${PATH}"
+  jq_cmd="${jq_path}"
 fi
 
 # Install unzip if not already available
@@ -65,8 +66,8 @@ vaultoutput="$("${script_dir}/run-vault.sh" --depot kv get --format=json kv/k8s/
   exit 0
 }
 
-user="$(echo "$vaultoutput" | jq -r '.data.data.user')"
-token="$(echo "$vaultoutput" | jq -r '.data.data.token')"
+user="$(echo "$vaultoutput" | "$jq_cmd" -r '.data.data.user')"
+token="$(echo "$vaultoutput" | "$jq_cmd" -r '.data.data.token')"
 
 if [ -z "${user}" ] || [ -z "${token}" ] || [ "${user}" = "null" ] || [ "${token}" = "null" ]; then
   echo "Warning: Docker Hub credentials are empty or invalid. Skipping Docker Hub authentication." >&2
