@@ -8,7 +8,6 @@ export DATADOG_SITE="datadoghq.com"
 export DD_ENV="ci"
 export DD_SERVICE="${DD_SERVICE:-dd-trace-php-tests}"
 export VAULT_SECRET_PATH="kv/k8s/gitlab-runner/dd-trace-php/datadoghq-api-key"
-export VAULT_VERSION="1.20.0"
 : "${GITHUB_RELEASES_MIRROR:?GITHUB_RELEASES_MIRROR must be set}"
 
 # Parse arguments for tags (e.g., component:tracer test.type:unit)
@@ -23,11 +22,9 @@ fi
 arch="$(uname -m)"
 case "${arch}" in
   x86_64)
-    vault_arch="amd64"
     datadog_ci_arch="x64"
     ;;
   aarch64|arm64)
-    vault_arch="arm64"
     datadog_ci_arch="arm64"
     ;;
   *)
@@ -91,43 +88,11 @@ fi
 
 echo "Dependencies installed successfully"
 
-# Install Vault if not already available
-if ! command -v vault &> /dev/null; then
-  echo "Installing Vault CLI..."
-
-  vault_path="/tmp/vault"
-  vault_zip="${vault_path}.zip"
-
-  echo "Downloading Vault ${VAULT_VERSION} for ${vault_arch}..."
-  if ! "${script_dir}/download-file.sh" "https://releases.hashicorp.com/vault/${VAULT_VERSION}/vault_${VAULT_VERSION}_linux_${vault_arch}.zip" \
-      "${vault_zip}"; then
-    echo "Warning: Failed to download Vault. Skipping JUnit upload." >&2
-    exit 0
-  fi
-
-  echo "Extracting Vault..."
-  if ! unzip -o -q "${vault_zip}" -d /tmp; then
-    echo "Warning: Failed to extract Vault. Skipping JUnit upload." >&2
-    exit 0
-  fi
-
-  chmod +x "${vault_path}"
-  rm -f "${vault_zip}"
-
-  echo "Vault installed successfully"
-fi
-
 # Fetch DATADOG_API_KEY from Vault if not already set
 if [[ -z "${DATADOG_API_KEY:-}" ]]; then
   echo "DATADOG_API_KEY not set, attempting to fetch from Vault..."
 
-  # Use the downloaded vault binary if it exists, otherwise use system vault
-  vault_cmd="vault"
-  if [ -f "/tmp/vault" ]; then
-    vault_cmd="/tmp/vault"
-  fi
-
-  DATADOG_API_KEY="$("${vault_cmd}" kv get --format=json "${VAULT_SECRET_PATH}" | jq -r '.data.data.key')" || {
+  DATADOG_API_KEY="$("${script_dir}/run-vault.sh" kv get --format=json "${VAULT_SECRET_PATH}" | jq -r '.data.data.key')" || {
     echo "Warning: Failed to fetch DATADOG_API_KEY from Vault. Skipping JUnit upload." >&2
     exit 0
   }

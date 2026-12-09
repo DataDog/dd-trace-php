@@ -333,6 +333,7 @@ finished:
       - VERSION
       - ./src/bridge/_generated*.php
       - .gitlab/dockerhub-login.sh
+      - .gitlab/run-vault.sh
       - .gitlab/silent-upload-junit-to-datadog.sh
       - .gitlab/upload-junit-to-datadog.sh
       - .gitlab/download-file.sh
@@ -1921,8 +1922,7 @@ endforeach;
       test "$(git -C system-tests rev-parse --is-shallow-repository)" = "true"
     - CI_IMAGE="$CI_JOB_IMAGE" python3 system-tests/utils/ci/gitlab/build_ci_image.py --check-only
 <?php dockerhub_login() ?>
-    # dockerhub-login.sh installs /tmp/vault only when vault is not on PATH; the ci-runner image ships it.
-    - $(command -v vault || echo /tmp/vault) kv get --format=json "kv/k8s/gitlab-runner/dd-trace-php/datadoghq-api-key" | python3 -c "import sys,json;print(json.load(sys.stdin)['data']['data']['key'])" > /tmp/.dd-api-key 2>/dev/null || echo "Could not fetch the Datadog API key from Vault" >&2
+    - .gitlab/run-vault.sh --depot kv get --format=json "kv/k8s/gitlab-runner/dd-trace-php/datadoghq-api-key" | python3 -c "import sys,json;print(json.load(sys.stdin)['data']['data']['key'])" > /tmp/.dd-api-key 2>/dev/null || echo "Could not fetch the Datadog API key from Vault" >&2
     - mv packages/{datadog-setup.php,dd-library-php-*x86_64-linux-gnu.tar.gz} system-tests/binaries
     - cd system-tests
     - ln -sf /system-tests/venv venv

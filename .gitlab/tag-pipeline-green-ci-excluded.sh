@@ -26,20 +26,8 @@ fail() {
   exit 0
 }
 
-vault_path="/tmp/vault"
-# Extract with perl: the dd-octo-sts-ci-base image has no unzip.
-if [ ! -x "${vault_path}" ]; then
-  "${script_dir}/download-file.sh" \
-    "https://releases.hashicorp.com/vault/1.20.0/vault_1.20.0_linux_amd64.zip" \
-    "${vault_path}.zip" >/dev/null 2>&1 \
-    && perl -MIO::Uncompress::Unzip=unzip -e 'unzip($ARGV[0] => $ARGV[1], Name => "vault") or die' \
-      "${vault_path}.zip" "${vault_path}" \
-    && chmod +x "${vault_path}" \
-    && rm -f "${vault_path}.zip"
-fi
-
-api_key="$("${vault_path}" kv get --format=json \
-  kv/k8s/gitlab-runner/dd-trace-php/datadoghq-api-key 2>/dev/null | jq -r '.data.data.key // empty' 2>/dev/null)"
+api_key="$("${script_dir}/run-vault.sh" kv get --format=json \
+  kv/k8s/gitlab-runner/dd-trace-php/datadoghq-api-key | jq -r '.data.data.key // empty' 2>/dev/null)"
 
 [ -n "${api_key}" ] || fail "could not fetch the Datadog API key from Vault — skipping green_ci.excluded tag"
 

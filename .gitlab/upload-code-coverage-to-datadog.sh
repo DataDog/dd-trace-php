@@ -19,39 +19,8 @@ if [[ -n "${DD_API_KEY:-}" ]]; then
 elif [[ -n "${DATADOG_API_KEY:-}" ]]; then
   DD_API_KEY="${DATADOG_API_KEY}"
 else
-  vault_version="1.20.0"
-  vault_path="/tmp/vault"
-  vault_zip="${vault_path}.zip"
-
-  if [[ ! -x "${vault_path}" ]]; then
-    case "$(uname -m)" in
-      x86_64)
-        vault_arch="amd64"
-        datadog_ci_arch="x64"
-        ;;
-      aarch64|arm64)
-        vault_arch="arm64"
-        datadog_ci_arch="arm64"
-        ;;
-      *)
-        echo "ERROR: unsupported architecture for Vault: $(uname -m)" >&2
-        exit 1
-        ;;
-    esac
-
-    "${script_dir}/download-file.sh" \
-      "https://releases.hashicorp.com/vault/${vault_version}/vault_${vault_version}_linux_${vault_arch}.zip" \
-      "${vault_zip}"
-    unzip -o -q "${vault_zip}" -d /tmp
-    chmod +x "${vault_path}"
-    rm -f "${vault_zip}"
-  fi
-
-  if ! vault_output="$("${vault_path}" kv get --format=json \
-    kv/k8s/gitlab-runner/dd-trace-php/datadoghq-api-key)"; then
-    echo "ERROR: Vault unreachable while fetching DD_API_KEY; exiting 75 so GitLab auto-retries" >&2
-    exit 75
-  fi
+  vault_output="$("${script_dir}/run-vault.sh" kv get --format=json \
+    kv/k8s/gitlab-runner/dd-trace-php/datadoghq-api-key)"
 
   DD_API_KEY="$(jq -r '.data.data.key' <<< "${vault_output}")"
   if [[ -z "${DD_API_KEY}" || "${DD_API_KEY}" == "null" ]]; then
