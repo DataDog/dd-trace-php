@@ -5,12 +5,6 @@ include:
     file: 'images/templates/gitlab/check-slo-breaches.template.yml'
   - project: 'DataDog/benchmarking-platform-tools'
     file: 'images/templates/gitlab/notify-slo-breaches.template.yml'
-  - project: 'DataDog/apm-reliability/apm-sdks-benchmarks'
-    file: '.gitlab/ci-php-laravel-realworld-parallel.yml'
-  - project: 'DataDog/apm-reliability/apm-sdks-benchmarks'
-    file: '.gitlab/ci-php-symfony-realworld-parallel.yml'
-  - project: 'DataDog/apm-reliability/apm-sdks-benchmarks'
-    file: '.gitlab/ci-php-wordpress-parallel.yml'
   # Speedlab macrobenchmarks measuring this pipeline's commit; allowed to fail,
   # started per the workflow:rules below.
   # See .gitlab/benchmarks/README.md.
@@ -62,70 +56,6 @@ include:
   - when: manual
     allow_failure: true
     interruptible: true
-
-linux-php-laravel-realworld-parallel:
-  retry: *benchmarks-retry
-  needs:
-    - job: "package extension (bundles): [amd64, x86_64-unknown-linux-gnu]"
-      artifacts: true
-    - job: datadog-setup.php
-      artifacts: true
-  rules: *macrobenchmarks-rules
-  variables:
-    DD_TRACER_ARTIFACT_DIR: "$CI_PROJECT_DIR/packages"
-
-linux-php-symfony-realworld-parallel:
-  retry: *benchmarks-retry
-  needs:
-    - job: "package extension (bundles): [amd64, x86_64-unknown-linux-gnu]"
-      artifacts: true
-    - job: datadog-setup.php
-      artifacts: true
-  rules: *macrobenchmarks-rules
-  variables:
-    DD_TRACER_ARTIFACT_DIR: "$CI_PROJECT_DIR/packages"
-
-linux-php-wordpress-parallel:
-  retry: *benchmarks-retry
-  needs:
-    - job: "package extension (bundles): [amd64, x86_64-unknown-linux-gnu]"
-      artifacts: true
-    - job: datadog-setup.php
-      artifacts: true
-  rules: *macrobenchmarks-rules
-  variables:
-    DD_TRACER_ARTIFACT_DIR: "$CI_PROJECT_DIR/packages"
-
-# The suites' follow-up jobs consume their run job's artifacts through
-# `needs`. GitLab starts a job that needs an optional manual job without
-# waiting for it, so the follow-up jobs take the run jobs' rules: they run
-# where the run jobs run and stay manual elsewhere.
-php-laravel-realworld-parallel-generate-slos:
-  rules: *macrobenchmarks-rules
-
-php-laravel-realworld-parallel-check-slo-breaches:
-  rules: *macrobenchmarks-rules
-
-php-laravel-realworld-parallel-upload-results:
-  rules: *macrobenchmarks-rules
-
-php-symfony-realworld-parallel-generate-slos:
-  rules: *macrobenchmarks-rules
-
-php-symfony-realworld-parallel-check-slo-breaches:
-  rules: *macrobenchmarks-rules
-
-php-symfony-realworld-parallel-upload-results:
-  rules: *macrobenchmarks-rules
-
-php-wordpress-parallel-generate-slos:
-  rules: *macrobenchmarks-rules
-
-php-wordpress-parallel-check-slo-breaches:
-  rules: *macrobenchmarks-rules
-
-php-wordpress-parallel-upload-results:
-  rules: *macrobenchmarks-rules
 
 variables:
   # Microbenchmarks CI image, consumed by the benchmark jobs below. Repin to the
