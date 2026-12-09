@@ -5,7 +5,8 @@ retry_or_tempfail() {
         { rc=0; "$@" 2>&1 || rc=$?; echo "$rc" >"$out.rc"; } | tee "$out"
         rc=$(cat "$out.rc")
         [ "$rc" -eq 0 ] && break
-        if grep -Eq '^E: .*snapshots/sury-php/.*(404 +Not Found|does not have a Release file)' "$out" ||
+        if grep -Eq '^E: .*snapshots/sury-php/.*404 +Not Found' "$out" ||
+            grep -zEq 'Err:[0-9]+ [^[:space:]]*snapshots/sury-php/[^[:space:]]* [^[:space:]]+ [^[:space:]]+[[:space:]]+404([[:space:]]|$)' "$out" ||
             { case "$*" in *snapshots/sury-php/*) true ;; *) false ;; esac && grep -q 'returned error: 404' "$out"; }; then
             echo "Command failed with a 404 from the Sury snapshot, which retrying cannot fix (exit $rc): $*" >&2
             rm -f "$out" "$out.rc"
@@ -29,6 +30,6 @@ apt_get() { timeout 300 apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries
 SURY_MIRROR="${SURY_MIRROR:-https://packages.sury.org/php/}"
 
 add_sury_repo() {
-    retry_or_tempfail curl -sSfL --retry 5 --retry-delay 2 --retry-connrefused -o /etc/apt/trusted.gpg.d/php.gpg "${SURY_MIRROR}apt.gpg"
+    retry_or_tempfail timeout 300 curl -sSfL --retry 5 --retry-delay 2 --retry-connrefused -o /etc/apt/trusted.gpg.d/php.gpg "${SURY_MIRROR}apt.gpg"
     printf 'deb %s %s main\n' "${SURY_MIRROR}" "$(lsb_release -sc)" > /etc/apt/sources.list.d/php.list
 }
