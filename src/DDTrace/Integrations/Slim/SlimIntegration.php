@@ -81,6 +81,18 @@ class SlimIntegration extends Integration
                                 $rootSpan->resource =
                                     $_SERVER['REQUEST_METHOD'] . ' ' . ($return->getName() ?: $return->getPattern());
                             }
+
+                            SlimIntegration::registerSlimEndpoints($router);
+                        }
+                    );
+
+                    // Slim 3: Route::prepare(ServerRequestInterface $request, array $arguments) receives the
+                    // URL-decoded arguments captured by the router for the matched route.
+                    \DDTrace\hook_method(
+                        'Slim\\Route',
+                        'prepare',
+                        static function ($route, $scope, $args) {
+                            SlimIntegration::pushPathParams($args[1] ?? null);
                         }
                     );
                 }
@@ -93,6 +105,18 @@ class SlimIntegration extends Integration
                             /** @var \Slim\Interfaces\RouteInterface $route */
                             $route = $return;
                             $rootSpan->attributes[Tag::HTTP_ROUTE] = $route->getPattern();
+
+                            SlimIntegration::registerSlimEndpoints($router);
+                        }
+                    );
+
+                    // Slim 4: Route::prepare(array $arguments) receives the URL-decoded arguments
+                    // captured by the routing results for the matched route.
+                    \DDTrace\hook_method(
+                        'Slim\\Routing\\Route',
+                        'prepare',
+                        static function ($route, $scope, $args) {
+                            SlimIntegration::pushPathParams($args[0] ?? null);
                         }
                     );
                 }
@@ -162,5 +186,43 @@ class SlimIntegration extends Integration
         );
 
         return Integration::LOADED;
+    }
+
+    /**
+     * Sends the route path parameters to the WAF. Static routes (no parameters) send nothing.
+     *
+     * @param mixed $arguments The arguments captured from the URL by the router.
+     */
+    public static function pushPathParams($arguments)
+    {
+        if (!\function_exists('datadog\appsec\push_addresses') || !\is_array($arguments) || empty($arguments)) {
+            return;
+        }
+
+        \datadog\appsec\push_addresses(["server.request.path_params" => $arguments]);
+    }
+
+    /**
+     * Publishes every registered route to telemetry as an app-endpoint. Both
+     * Slim 3 (Slim\Router) and Slim 4 (Slim\Routing\RouteCollector) expose a
+     * matching getRoutes()/getPattern()/getMethods() shape; group prefixes are
+     * already folded into getPattern() by Slim at registration time.
+     *
+     * @param \Slim\Router|\Slim\Routing\RouteCollector $router
+     */
+    public static function registerSlimEndpoints($router)
+    {
+        if (\DDTrace\are_endpoints_collected()) {
+            return;
+        }
+
+        foreach ($router->getRoutes() as $route) {
+            $pattern = $route->getPattern();
+            foreach ($route->getMethods() as $method) {
+                \DDTrace\add_endpoint($pattern, 'http.request', $method . ' ' . $pattern, $method);
+            }
+        }
+
+        \DDTrace\flush_endpoints();
     }
 }

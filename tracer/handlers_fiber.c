@@ -149,7 +149,7 @@ static void dd_observe_fiber_init(zend_fiber_context *context) {
     if (context->kind == zend_ce_fiber) {
         zend_fiber *fiber = zend_fiber_from_context(context);
         stack->fiber_entry_function = fiber->fci_cache.function_handler;
-        if (fiber->fci_cache.function_handler->common.fn_flags & ZEND_ACC_RETURN_REFERENCE) {
+        if (fiber->fci_cache.function_handler && (fiber->fci_cache.function_handler->common.fn_flags & ZEND_ACC_RETURN_REFERENCE)) {
             fiber->fci_cache.function_handler = (zend_function *)&dd_ref_fiber_wrapper;
         } else {
             fiber->fci_cache.function_handler = (zend_function *)&dd_fiber_wrapper;

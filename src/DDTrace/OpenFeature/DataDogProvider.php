@@ -61,7 +61,10 @@ final class DataDogProvider extends AbstractProvider
             } else {
                 NativeEvaluator::submitFlagEvaluation($observation);
             }
-        }, false);
+        }, false, function (array $batch): void {
+            $recorder = $this->observationScope()->recorder;
+            if ($recorder !== null) $recorder->captureExposures($batch);
+        });
         if (function_exists('DDTrace\\Internal\\record_ffe_exposure')) {
             $this->exposureRecorder = 'DDTrace\\Internal\\record_ffe_exposure';
         }
@@ -123,7 +126,11 @@ final class DataDogProvider extends AbstractProvider
     {
         // The SDK asks once per invocation. A fresh hook keeps finalization
         // state separate even when a before hook fails before ours runs.
-        return array_merge(parent::getHooks(), [new FlagEvaluationHook($this->observationScope(), $this->exposureRecorder)]);
+        return array_merge(parent::getHooks(), [new FlagEvaluationHook(
+            $this->observationScope(),
+            $this->exposureRecorder,
+            $this->metricRecorder
+        )]);
     }
 
     private function observationScope(): object
@@ -242,9 +249,8 @@ final class DataDogProvider extends AbstractProvider
             $details
         );
         $this->warnIfRuntimeNotReady($details);
-        // The PHP OpenFeature SDK does not pass ResolutionDetails to finally
-        // hooks, so PHP records metrics here after native evaluation has the
-        // final provider result.
+        // Stage the provider result until application hooks finish. Direct
+        // provider calls have no SDK lifecycle and record immediately.
         $this->recordEvaluationMetric($flagKey, $details);
         // APM span enrichment is recorded inside NativeEvaluator::evaluate()
         // (the shared choke point), so there is nothing to do here.
@@ -332,13 +338,19 @@ final class DataDogProvider extends AbstractProvider
 
     private function recordEvaluationMetric(string $flagKey, EvaluationDetails $details): void
     {
-        $this->metricRecorder->record(EvaluationMetric::create(
+        $metric = EvaluationMetric::create(
             $flagKey,
             $details->getVariant(),
             $details->getReason(),
             $details->getErrorCode(),
             $this->allocationKey($details)
-        ));
+        );
+        $observation = $this->observationScope()->recorder;
+        if ($observation !== null) {
+            $observation->captureMetric($metric);
+        } else {
+            $this->metricRecorder->record($metric);
+        }
     }
 
     private function allocationKey(EvaluationDetails $details): ?string

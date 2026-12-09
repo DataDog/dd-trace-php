@@ -1,4 +1,3 @@
-use crate::bytes::MaybeOwnedZendString;
 use datadog_ffe::cdn::{CdnConfig, CdnEndpoint, EndpointError};
 use datadog_ffe::rules_based::{
     self as ffe, AssignmentReason, AssignmentValue, Attribute, Configuration, EvaluationContext,
@@ -304,27 +303,127 @@ const TYPE_FLOAT: i32 = 2;
 const TYPE_BOOLEAN: i32 = 3;
 const TYPE_OBJECT: i32 = 4;
 
+// Owns the engine snapshot without calling Zend allocators. C borrows views
+// from this batch, copies them after Rust returns, and releases it on bailout.
+pub struct FfeEvaluation {
+    result: FfeResult,
+    dependencies: Vec<FfeDependency>,
+}
+
+struct FfeDependency {
+    key: Str,
+    result: FfeResult,
+    exposure_eligible: bool,
+}
+
+struct FfeResult {
+    value_json: Option<String>,
+    variant: Option<Str>,
+    allocation_key: Option<Str>,
+    reason: i32,
+    error_code: i32,
+    serial_id: i32,
+    has_serial_id: bool,
+    do_log: bool,
+    observe_full_evaluation_data: bool,
+    valid: bool,
+    features: Option<Box<FfeFeatures>>,
+}
+
+/// All slices and features are borrowed until ddog_ffe_evaluation_drop.
+/// NULL slices mean absent strings; non-NULL empty slices mean empty strings.
 #[repr(C)]
-pub struct FfeResult {
-    pub value_json: MaybeOwnedZendString,
-    pub variant: MaybeOwnedZendString,
-    pub allocation_key: MaybeOwnedZendString,
+pub struct FfeResultView<'a> {
+    pub value_json: CharSlice<'a>,
+    pub variant: CharSlice<'a>,
+    pub allocation_key: CharSlice<'a>,
     pub reason: i32,
     pub error_code: i32,
-    // serial_id is the selected split's serial id, carried for APM span
-    // enrichment (ffe_flags_enc). The source field is Option<i32>; since the
-    // C ABI cannot represent Option<i32> as a plain field, we surface the
-    // presence separately via has_serial_id. Consumers MUST gate on
-    // has_serial_id (the Pattern B "missing variant => default" semantic) and
-    // never treat serial_id == 0 as "absent".
     pub serial_id: i32,
     pub has_serial_id: bool,
     pub do_log: bool,
-    // Consent belongs to the configuration snapshot used for this evaluation.
     pub observe_full_evaluation_data: bool,
     pub valid: bool,
-    /// NULL when the selected split has no features. Release with ddog_ffe_features_drop.
-    pub features: Option<Box<FfeFeatures>>,
+    pub features: Option<&'a FfeFeatures>,
+}
+
+#[repr(C)]
+pub struct FfeDependencyView<'a> {
+    pub key: CharSlice<'a>,
+    pub result: FfeResultView<'a>,
+    pub exposure_eligible: bool,
+}
+
+impl FfeResult {
+    fn view(&self) -> FfeResultView<'_> {
+        fn string(value: Option<&str>) -> CharSlice<'_> {
+            value.map_or_else(
+                // NULL with length zero is an allowed FFI slice sentinel.
+                || unsafe { CharSlice::from_raw_parts(std::ptr::null(), 0) },
+                CharSlice::from,
+            )
+        }
+        FfeResultView {
+            value_json: string(self.value_json.as_deref()),
+            variant: string(self.variant.as_deref()),
+            allocation_key: string(self.allocation_key.as_deref()),
+            reason: self.reason,
+            error_code: self.error_code,
+            serial_id: self.serial_id,
+            has_serial_id: self.has_serial_id,
+            do_log: self.do_log,
+            observe_full_evaluation_data: self.observe_full_evaluation_data,
+            valid: self.valid,
+            features: self.features.as_deref(),
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ddog_ffe_evaluation_result(evaluation: &FfeEvaluation) -> FfeResultView<'_> {
+    evaluation.result.view()
+}
+
+#[no_mangle]
+pub extern "C" fn ddog_ffe_evaluation_dependencies_count(evaluation: &FfeEvaluation) -> usize {
+    evaluation.dependencies.len()
+}
+
+/// An out-of-range index returns an invalid result and an empty key.
+#[no_mangle]
+pub extern "C" fn ddog_ffe_evaluation_dependency_get(
+    evaluation: &FfeEvaluation,
+    index: usize,
+) -> FfeDependencyView<'_> {
+    match evaluation.dependencies.get(index) {
+        Some(dependency) => FfeDependencyView {
+            key: CharSlice::from(dependency.key.as_str()),
+            result: dependency.result.view(),
+            exposure_eligible: dependency.exposure_eligible,
+        },
+        None => FfeDependencyView {
+            key: CharSlice::empty(),
+            result: FfeResultView {
+                value_json: CharSlice::empty(),
+                variant: CharSlice::empty(),
+                allocation_key: CharSlice::empty(),
+                reason: REASON_ERROR,
+                error_code: ERROR_GENERAL,
+                serial_id: 0,
+                has_serial_id: false,
+                do_log: false,
+                observe_full_evaluation_data: false,
+                valid: false,
+                features: None,
+            },
+            exposure_eligible: false,
+        },
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn ddog_ffe_evaluation_drop(evaluation: Option<Box<FfeEvaluation>>) {
+    drop(evaluation);
 }
 
 pub struct FfeFeatures(Arc<[Feature]>);
@@ -391,11 +490,6 @@ pub extern "C" fn ddog_ffe_features_destination(
         })
 }
 
-#[no_mangle]
-pub extern "C" fn ddog_ffe_features_drop(features: Option<Box<FfeFeatures>>) {
-    drop(features);
-}
-
 #[repr(C)]
 pub struct FfeAttribute<'a> {
     pub key: CharSlice<'a>,
@@ -405,6 +499,8 @@ pub struct FfeAttribute<'a> {
     pub bool_value: bool,
 }
 
+/// Build an owned snapshot; conversion to Zend values happens in C after return.
+/// Release with ddog_ffe_evaluation_drop, including if C bails out consuming it.
 #[no_mangle]
 pub extern "C" fn ddog_ffe_evaluate(
     flag_key: CharSlice<'_>,
@@ -412,14 +508,14 @@ pub extern "C" fn ddog_ffe_evaluate(
     targeting_key: CharSlice<'_>,
     attributes: *const FfeAttribute<'_>,
     attributes_count: usize,
-) -> FfeResult {
+) -> Option<Box<FfeEvaluation>> {
     if flag_key.as_raw_parts().0.is_null() {
-        return invalid_result();
+        return None;
     }
 
     let flag_key = match flag_key.try_to_utf8() {
         Ok(flag_key) => flag_key,
-        Err(_) => return invalid_result(),
+        Err(_) => return None,
     };
 
     let expected_type = match expected_type {
@@ -428,7 +524,7 @@ pub extern "C" fn ddog_ffe_evaluate(
         TYPE_FLOAT => ExpectedFlagType::Float,
         TYPE_BOOLEAN => ExpectedFlagType::Boolean,
         TYPE_OBJECT => ExpectedFlagType::Object,
-        _ => return invalid_result(),
+        _ => return None,
     };
 
     let targeting_key = if targeting_key.as_raw_parts().0.is_null() {
@@ -444,15 +540,13 @@ pub extern "C" fn ddog_ffe_evaluate(
     let context = EvaluationContext::new(targeting_key, Arc::new(attributes));
     let expects_object = matches!(expected_type, ExpectedFlagType::Object);
 
-    FFE_STATE.with(|state| {
+    let (result, evaluations) = FFE_STATE.with(|state| {
         let state = state.borrow();
-        let assignment = ffe::get_assignment(
-            state.config.as_ref(),
-            flag_key,
-            &context,
-            expected_type,
-            ffe::now(),
-        );
+        let evaluation = match state.config.as_ref() {
+            Some(config) => config.eval_flag_with_trace(flag_key, &context, expected_type, ffe::now(), ffe::EvaluationOptions::default()),
+            None => ffe::EvaluationResult::from_error(EvaluationError::ConfigurationMissing),
+        };
+        let assignment = evaluation.result;
         if let Err(error) = &assignment {
             debug!("Feature Flags: native resolution failed (flagKey={flag_key:?}, configVersion={}): {error}", state.version);
         }
@@ -476,8 +570,32 @@ pub extern "C" fn ddog_ffe_evaluate(
             .config
             .as_ref()
             .is_some_and(Configuration::observe_full_evaluation_data);
-        result
-    })
+        (result, evaluation.evaluations)
+    });
+    let dependencies = evaluations
+        .into_iter()
+        .map(|record| {
+            let mut dependency = match record.result {
+                Err(EvaluationError::FlagDisabled | EvaluationError::DefaultAllocationNull) => {
+                    error_result(ERROR_GENERAL, REASON_ERROR)
+                }
+                assignment => result_from_assignment(assignment),
+            };
+            dependency.observe_full_evaluation_data = result.observe_full_evaluation_data;
+            let exposure_eligible = record.exposure_eligible
+                && result.error_code == ERROR_NONE
+                && result.variant.is_some();
+            FfeDependency {
+                key: record.flag_key,
+                result: dependency,
+                exposure_eligible,
+            }
+        })
+        .collect();
+    Some(Box::new(FfeEvaluation {
+        result,
+        dependencies,
+    }))
 }
 
 fn is_json_container(value: &AssignmentValue) -> bool {
@@ -535,9 +653,9 @@ fn result_from_assignment(assignment: Result<ffe::Assignment, EvaluationError>) 
         Ok(assignment) => {
             let value_json = assignment_value_to_json(&assignment.value);
             FfeResult {
-                value_json: Some(value_json.as_str().into()),
-                variant: Some(assignment.variation_key.as_str().into()),
-                allocation_key: Some(assignment.allocation_key.as_str().into()),
+                value_json: Some(value_json),
+                variant: Some(assignment.variation_key),
+                allocation_key: Some(assignment.allocation_key),
                 reason: match assignment.reason {
                     AssignmentReason::Static => REASON_STATIC,
                     AssignmentReason::TargetingMatch => REASON_TARGETING_MATCH,
@@ -590,22 +708,6 @@ fn error_result(error_code: i32, reason: i32) -> FfeResult {
     }
 }
 
-fn invalid_result() -> FfeResult {
-    FfeResult {
-        value_json: None,
-        variant: None,
-        allocation_key: None,
-        reason: REASON_ERROR,
-        error_code: ERROR_GENERAL,
-        serial_id: 0,
-        has_serial_id: false,
-        do_log: false,
-        observe_full_evaluation_data: false,
-        valid: false,
-        features: None,
-    }
-}
-
 fn assignment_value_to_json(value: &AssignmentValue) -> String {
     match value {
         AssignmentValue::String(value) => serde_json::to_string(value.as_str()).unwrap_or_default(),
@@ -621,15 +723,7 @@ fn assignment_value_to_json(value: &AssignmentValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bytes::{OwnedZendString, ZendString};
-    use std::alloc::{alloc_zeroed, dealloc, Layout};
     use std::ffi::CString;
-    use std::mem;
-    use std::ptr;
-    use std::ptr::NonNull;
-    use std::sync::Once;
-
-    static INIT_ZEND_STRING_FUNCTIONS: Once = Once::new();
 
     #[test]
     fn evp_endpoint_uses_canonical_https_intake() {
@@ -671,56 +765,6 @@ mod tests {
         for key in ["", "key\r\nInjected: value"] {
             assert!(ddog_ffe_evp_endpoint_new("datadoghq.com".into(), key.into()).is_none());
         }
-    }
-
-    fn setup_zend_string_functions() {
-        INIT_ZEND_STRING_FUNCTIONS.call_once(|| unsafe {
-            crate::bytes::ddog_init_span_func(
-                test_free_zend_string,
-                test_addref_zend_string,
-                test_init_zend_string,
-            );
-        });
-    }
-
-    extern "C" fn test_addref_zend_string(value: &mut ZendString) {
-        value.refcount = value.refcount.saturating_add(1);
-    }
-
-    extern "C" fn test_init_zend_string(value: CharSlice<'_>) -> OwnedZendString {
-        let bytes = value.as_bytes();
-        let layout = zend_string_layout(bytes.len());
-        let raw = unsafe { alloc_zeroed(layout) as *mut ZendString };
-        let raw = NonNull::new(raw).expect("test allocation should succeed");
-
-        unsafe {
-            let zend_string = raw.as_ptr();
-            (*zend_string).refcount = 1;
-            (*zend_string).type_info = 0;
-            (*zend_string).h = 0;
-            (*zend_string).len = bytes.len();
-            ptr::copy_nonoverlapping(bytes.as_ptr(), (*zend_string).val.as_mut_ptr(), bytes.len());
-            *(*zend_string).val.as_mut_ptr().add(bytes.len()) = 0;
-        }
-
-        OwnedZendString(raw)
-    }
-
-    extern "C" fn test_free_zend_string(value: OwnedZendString) {
-        unsafe {
-            let raw = value.0.as_ptr();
-            let layout = zend_string_layout((*raw).len);
-            dealloc(raw as *mut u8, layout);
-        }
-        mem::forget(value);
-    }
-
-    fn zend_string_layout(len: usize) -> Layout {
-        Layout::from_size_align(
-            mem::size_of::<ZendString>() + len,
-            mem::align_of::<ZendString>(),
-        )
-        .expect("test zend_string layout should be valid")
     }
 
     fn char_slice(value: &CString) -> CharSlice<'_> {
@@ -775,9 +819,176 @@ mod tests {
         }
     }"#;
 
+    fn evaluate(
+        flag_key: CharSlice<'_>,
+        expected_type: i32,
+        targeting_key: CharSlice<'_>,
+        attributes: *const FfeAttribute<'_>,
+        attributes_count: usize,
+    ) -> FfeResult {
+        ddog_ffe_evaluate(
+            flag_key,
+            expected_type,
+            targeting_key,
+            attributes,
+            attributes_count,
+        )
+        .expect("valid evaluation input")
+        .result
+    }
+
+    #[test]
+    fn prerequisite_snapshots_keep_failed_and_rejected_evaluations() {
+        let json = CString::new(include_str!("../../tests/ext/ffe/dependent_flags.json")).unwrap();
+        assert!(ddog_ffe_load_config(char_slice(&json)));
+        for (key, expected_error, prerequisite, eligible) in [
+            ("root", ERROR_NONE, "parent", true),
+            ("rejected", ERROR_NONE, "parent", false),
+            ("missing", ERROR_GENERAL, "absent", false),
+            ("requires-disabled", ERROR_GENERAL, "disabled", false),
+        ] {
+            let evaluation = ddog_ffe_evaluate(
+                key.into(),
+                TYPE_BOOLEAN,
+                "subject".into(),
+                std::ptr::null(),
+                0,
+            )
+            .unwrap();
+            assert_eq!(
+                ddog_ffe_evaluation_result(&evaluation).error_code,
+                expected_error,
+                "{key}"
+            );
+            assert_eq!(ddog_ffe_evaluation_dependencies_count(&evaluation), 1);
+            let dependency = ddog_ffe_evaluation_dependency_get(&evaluation, 0);
+            assert_eq!(dependency.key.as_bytes(), prerequisite.as_bytes());
+            assert_eq!(dependency.exposure_eligible, eligible);
+            assert!(!dependency.result.observe_full_evaluation_data);
+            if key == "requires-disabled" {
+                assert_eq!(dependency.result.error_code, ERROR_GENERAL);
+                assert!(dependency.result.variant.as_raw_parts().0.is_null());
+            }
+            assert!(
+                !ddog_ffe_evaluation_dependency_get(&evaluation, 1)
+                    .result
+                    .valid
+            );
+            ddog_ffe_evaluation_drop(Some(evaluation));
+        }
+        clear_config();
+    }
+
+    #[test]
+    fn disabled_and_unassigned_prerequisites_are_errors_but_direct_results_are_not() {
+        let wire: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/ext/ffe/dependent_flags.json")).unwrap();
+        for (enabled, direct_reason) in [(false, REASON_DISABLED), (true, REASON_DEFAULT)] {
+            let mut config = wire.clone();
+            config["flags"]["parent"]["enabled"] = enabled.into();
+            if enabled {
+                config["flags"]["parent"]["allocations"] = serde_json::json!([]);
+            }
+            let json = CString::new(config.to_string()).unwrap();
+            assert!(ddog_ffe_load_config(char_slice(&json)));
+            let evaluation = ddog_ffe_evaluate(
+                "root".into(),
+                TYPE_BOOLEAN,
+                "subject".into(),
+                std::ptr::null(),
+                0,
+            )
+            .unwrap();
+            assert_eq!(evaluation.result.error_code, ERROR_GENERAL);
+            assert_eq!(evaluation.dependencies.len(), 1);
+            assert_eq!(evaluation.dependencies[0].key.as_str(), "parent");
+            assert_eq!(evaluation.dependencies[0].result.error_code, ERROR_GENERAL);
+            assert_eq!(evaluation.dependencies[0].result.reason, REASON_ERROR);
+            assert!(evaluation.dependencies[0].result.variant.is_none());
+            assert!(!evaluation.dependencies[0].exposure_eligible);
+            let direct = evaluate(
+                "parent".into(),
+                TYPE_BOOLEAN,
+                "subject".into(),
+                std::ptr::null(),
+                0,
+            );
+            assert_eq!(direct.error_code, ERROR_NONE);
+            assert_eq!(direct.reason, direct_reason);
+            assert!(direct.variant.is_none());
+        }
+        clear_config();
+    }
+
+    #[test]
+    fn scalar_json_root_suppresses_prerequisite_exposures() {
+        let mut wire: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/ext/ffe/dependent_flags.json")).unwrap();
+        wire["observeFullEvaluationData"] = true.into();
+        wire["flags"]["root"]["variationType"] = "JSON".into();
+        wire["flags"]["root"]["variations"] = serde_json::json!({"on":{"key":"on","value":42}});
+        let json = CString::new(wire.to_string()).unwrap();
+        assert!(ddog_ffe_load_config(char_slice(&json)));
+        let evaluation = ddog_ffe_evaluate(
+            "root".into(),
+            TYPE_OBJECT,
+            "subject".into(),
+            std::ptr::null(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(evaluation.result.error_code, ERROR_TYPE_MISMATCH);
+        assert_eq!(evaluation.dependencies.len(), 1);
+        assert!(!evaluation.dependencies[0].exposure_eligible);
+        assert!(
+            evaluation.dependencies[0]
+                .result
+                .observe_full_evaluation_data
+        );
+        clear_config();
+    }
+
+    #[test]
+    fn evaluation_snapshot_outlives_configuration_and_needs_no_zend_allocator() {
+        let mut config: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/ext/ffe/dependent_flags.json")).unwrap();
+        config["flags"]["parent"]["allocations"][0]["splits"][0]["features"] = serde_json::json!([
+            {"key":"snapshot", "value":"retained", "destinations":["EXPOSURE"]}
+        ]);
+        let json = CString::new(config.to_string()).unwrap();
+        assert!(ddog_ffe_load_config(char_slice(&json)));
+        let evaluation = ddog_ffe_evaluate(
+            "root".into(),
+            TYPE_BOOLEAN,
+            "subject".into(),
+            std::ptr::null(),
+            0,
+        )
+        .unwrap();
+        clear_config();
+        assert_eq!(
+            ddog_ffe_evaluation_result(&evaluation)
+                .value_json
+                .as_bytes(),
+            b"true"
+        );
+        let dependency = ddog_ffe_evaluation_dependency_get(&evaluation, 0);
+        assert_eq!(dependency.key.as_bytes(), b"parent");
+        assert_eq!(dependency.result.variant.as_bytes(), b"on");
+        let features = dependency.result.features.unwrap();
+        assert_eq!(
+            ddog_ffe_features_get(features, 0).string_value.as_bytes(),
+            b"retained"
+        );
+        ddog_ffe_evaluation_drop(Some(evaluation));
+        ddog_ffe_evaluation_drop(None);
+        assert!(
+            ddog_ffe_evaluate("root".into(), -1, "subject".into(), std::ptr::null(), 0).is_none()
+        );
+    }
+
     #[test]
     fn empty_targeting_key_is_not_dropped() {
-        setup_zend_string_functions();
         clear_config();
         let config =
             CString::new(EMPTY_TARGETING_KEY_CONFIG).expect("test fixture is valid cstring");
@@ -785,7 +996,7 @@ mod tests {
 
         let flag_key =
             CString::new("empty.targeting.shard.flag").expect("test flag key is valid cstring");
-        let result = ddog_ffe_evaluate(
+        let result = evaluate(
             char_slice(&flag_key),
             TYPE_STRING,
             CharSlice::from(""),
@@ -832,7 +1043,7 @@ mod tests {
     fn evaluate_json_flag(value: &str) -> FfeResult {
         assert!(ddog_ffe_load_config(char_slice(&json_flag_config(value))));
         let flag_key = CString::new("json.flag").expect("test flag key is valid cstring");
-        ddog_ffe_evaluate(
+        evaluate(
             char_slice(&flag_key),
             TYPE_OBJECT,
             CharSlice::from("user"),
@@ -843,7 +1054,6 @@ mod tests {
 
     #[test]
     fn scalar_json_object_flags_are_type_mismatches() {
-        setup_zend_string_functions();
         clear_config();
         for value in ["42", r#""text""#, "null"] {
             let result = evaluate_json_flag(value);
@@ -903,7 +1113,7 @@ mod tests {
 
     fn evaluate_string_flag(flag_key: &str, expected_type: i32) -> FfeResult {
         let flag_key = CString::new(flag_key).unwrap();
-        ddog_ffe_evaluate(
+        evaluate(
             char_slice(&flag_key),
             expected_type,
             CharSlice::from("user"),
@@ -924,7 +1134,6 @@ mod tests {
 
     #[test]
     fn evaluation_exposes_the_selected_split_features() {
-        setup_zend_string_functions();
         clear_config();
         let config = CString::new(FEATURES_CONFIG).unwrap();
         assert!(ddog_ffe_load_config(char_slice(&config)));
@@ -960,7 +1169,7 @@ mod tests {
             ddog_ffe_features_destination(features, 3, 0).as_bytes(),
             b""
         );
-        ddog_ffe_features_drop(result.features);
+        drop(result.features);
 
         assert!(evaluate_string_flag("without.features", TYPE_STRING)
             .features
@@ -976,11 +1185,10 @@ mod tests {
 
     #[test]
     fn evaluation_captures_consent_from_its_configuration() {
-        setup_zend_string_functions();
         clear_config();
         let flag_key = CString::new("empty.targeting.shard.flag").unwrap();
         let evaluate = |value_type| {
-            ddog_ffe_evaluate(
+            evaluate(
                 char_slice(&flag_key),
                 value_type,
                 CharSlice::from(""),
