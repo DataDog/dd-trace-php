@@ -91,10 +91,10 @@ fi
 
 # Transient Depot HTTP 5xx / transport errors during APT fetches (e.g. first-miss S3
 # cache fill) exit 75 for GitLab retry; 404s from immutable snapshots keep their exit code.
-if grep -Eq '(Err:[0-9]+|E: Failed to fetch) https?://depot-read-api-bzl\.us1\.ddbuild\.io/.*(50[0234]|Could not connect|Connection timed out|Connection reset|Could not resolve)' "$build_log" ||
+if grep -Eq '(Err:[0-9]+|E: Failed to fetch) https?://depot-read-api-bzl\.us1\.ddbuild\.io/.*(50[0234]|Could not connect|Connection timed out|Connection reset|Could not resolve|Temporary failure resolving)' "$build_log" ||
     awk '
         /Err:[0-9]+ https?:\/\/depot-read-api-bzl\.us1\.ddbuild\.io\// { depot_apt = 1; next }
-        depot_apt && /^[[:space:]]*(50[0234]([[:space:]]|$)|Could not connect|Connection timed out|Connection reset|Could not resolve)/ { retry = 1 }
+        depot_apt && /^[[:space:]]*(50[0234]([[:space:]]|$)|Could not connect|Connection timed out|Connection reset|Could not resolve|Temporary failure resolving)/ { retry = 1 }
         depot_apt { depot_apt = 0 }
         END { exit !retry }
     ' "$build_log"; then
