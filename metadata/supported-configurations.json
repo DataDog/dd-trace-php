@@ -931,7 +931,7 @@
         "default": "false"
       }
     ],
-    "DD_TRACE_AWSSDK_ENABLED": [
+    "DD_TRACE_AWS_SDK_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",

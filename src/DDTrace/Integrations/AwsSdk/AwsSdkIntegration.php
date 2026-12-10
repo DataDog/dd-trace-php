@@ -7,7 +7,7 @@ use DDTrace\Integrations\Integration;
 
 class AwsSdkIntegration extends Integration
 {
-    const NAME = 'awssdk';
+    const NAME = 'aws_sdk';
 
     const DSM_ATTRIBUTE = '_datadog';
     const DSM_CONTEXT_KEY = 'dd-pathway-ctx-base64';
