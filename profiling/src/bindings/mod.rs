@@ -204,7 +204,9 @@ impl<'a> ZendFunction<'a> {
     /// Returns the module name, if there is one. May return Some(b"\0").
     pub fn module_name(self) -> Option<&'a [u8]> {
         match self {
-            Self::Internal(func) => {
+            // PHP 7 overloaded functions do not set `module`, so it may be
+            // garbage. Only read it for real internal functions.
+            Self::Internal(func) if func.type_ == ZEND_INTERNAL_FUNCTION => {
                 // Safety: assume module is valid if not null.
                 unsafe { func.module.as_ref() }
                     .filter(|module| !module.name.is_null())
@@ -213,7 +215,7 @@ impl<'a> ZendFunction<'a> {
                         unsafe { CStr::from_ptr(module.name as *const c_char) }.to_bytes()
                     })
             }
-            Self::User(_) => None,
+            _ => None,
         }
     }
 
@@ -820,11 +822,14 @@ mod tests {
         assert!(func.op_array().is_none());
         assert_eq!(func.as_ptr(), internal_ptr);
 
-        // ZEND_OVERLOADED_FUNCTION on PHP 7, also a zend_internal_function.
+        // ZEND_OVERLOADED_FUNCTION on PHP 7, also a zend_internal_function,
+        // but `module` is not set and must not be read.
         internal.type_ = 3;
+        internal.module = ptr::NonNull::dangling().as_ptr();
         let internal_ptr = (&internal as *const zend_internal_function).cast::<zend_function>();
         let func = unsafe { ZendFunction::from_ptr(internal_ptr) }.unwrap();
         assert!(matches!(func, ZendFunction::Internal(_)));
+        assert!(func.module_name().is_none());
 
         let mut op_array: zend_op_array = unsafe { mem::zeroed() };
         op_array.type_ = ZEND_USER_FUNCTION;
