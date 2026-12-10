@@ -93,7 +93,7 @@ stages:
   stage: docker-publish
   needs:
     - "push appsec docker images multiarch"
-  image: registry.ddbuild.io/agent-delivery/dd-pkg:v0.10.0@sha256:8be3aa0cf72ceebe98f1683af84b943fec34d3ca410530f6301f13b6b6894eb1
+  image: registry.ddbuild.io/agent-delivery/dd-pkg:v159349830-5b76aaad@sha256:8dbe9f8d9f386651bd6d29d0a0c56026ccdefccc42194109e711ae68d3ab00b5
   tags: [ "arch:arm64" ]
   variables:
     IMG_REGISTRIES: "dev"
