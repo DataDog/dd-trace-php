@@ -1464,7 +1464,7 @@ endforeach;
     APT_CA_BUNDLE: "$CI_PROJECT_DIR/ci-ca-bundle/ca-certificates.crt"
   before_script:
 <?php unset_dd_runner_env_vars() ?>
-    - .gitlab/apt-install-ubuntu.sh php8.1-cli php8.1-dom php8.1-opcache php8.1-dev libcurl4 || exit $?
+    - .gitlab/apt-install-ubuntu.sh php8.1-cli php8.1-dom php8.1-opcache php-pear libcurl4 || exit $?
     - rm /etc/php/8.1/cli/conf.d/10-opcache.ini
   script:
     - php datadog-setup.php --php-bin all --file $(ls packages/dd-library-php-*-x86_64-linux-gnu.tar.gz)
@@ -1477,20 +1477,11 @@ endforeach;
       tests/ext/fibers/fiber_observer_bailout.phpt
       tests/ext/sandbox/fatal_errors_are_tracked_002.phpt
       tests/ext/sandbox/fatal_errors_ignored_in_shutdown.phpt
-    - >-
-      REPORT_EXIT_STATUS=1 DD_TRACE_GIT_METADATA_ENABLED=0
-      php -d datadog.trace.enabled=0 /usr/lib/php/20210902/build/run-tests.php
-      -q -j1 --show-diff --set-timeout 60 -g "FAIL,XFAIL,BORK,WARN,LEAK,XLEAK,SKIP"
-      -p "$(which php)" -d datadog.trace.cli_enabled=1 tests/ext
+    - DD_TRACE_GIT_METADATA_ENABLED=0 pecl run-tests --showdiff --ini=" -d datadog.trace.cli_enabled=1" $(find tests/ext -type d)
     # Ubuntu's PHP is GCC-built (HYBRID VM): the only place the JIT declare-handler register bugs can show up.
     - phpenmod -v 8.1 -s cli opcache
     - php -d opcache.enable_cli=1 -d opcache.jit_buffer_size=64M -r 'exit((int) !opcache_get_status()["jit"]["on"]);' || { echo "JIT is not enabled, the JIT tests would be meaningless"; exit 1; }
-    - >-
-      REPORT_EXIT_STATUS=1 DD_TRACE_GIT_METADATA_ENABLED=0
-      php -d datadog.trace.enabled=0 /usr/lib/php/20210902/build/run-tests.php
-      -q -j1 --show-diff --set-timeout 60 -g "FAIL,XFAIL,BORK,WARN,LEAK,XLEAK,SKIP"
-      -p "$(which php)" -d datadog.trace.cli_enabled=1 -d opcache.protect_memory=1
-      tests/opcache/resolver_jit.phpt tests/opcache/resolver_jit_function.phpt tests/opcache/override_argument_jit.phpt
+    - DD_TRACE_GIT_METADATA_ENABLED=0 pecl run-tests --showdiff --ini=" -d datadog.trace.cli_enabled=1 -d opcache.protect_memory=1" tests/opcache/resolver_jit.phpt tests/opcache/resolver_jit_function.phpt tests/opcache/override_argument_jit.phpt
 
 "framework test":
   stage: verify
