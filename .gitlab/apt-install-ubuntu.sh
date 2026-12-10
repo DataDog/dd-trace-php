@@ -29,8 +29,8 @@ fi
 
 apt_opts=(
     -o Acquire::Check-Valid-Until=false
-    -o Acquire::http::Timeout=30
-    -o Acquire::https::Timeout=30
+    -o Acquire::http::Timeout=120
+    -o Acquire::https::Timeout=120
     -o Acquire::Retries=5
 )
 # Minimal Ubuntu images (e.g. ubuntu:jammy) lack ca-certificates; such jobs pass a bundle via APT_CA_BUNDLE.
@@ -44,5 +44,5 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 runner="$(dirname -- "$0")/run-with-retryable-download.sh"
-"$runner" timeout 300 apt-get "${apt_opts[@]}" update || exit $?
-"$runner" timeout 300 apt-get "${apt_opts[@]}" install -y --no-install-recommends "$@" || exit $?
+"$runner" timeout 900 apt-get "${apt_opts[@]}" update || exit $?
+"$runner" timeout 900 apt-get "${apt_opts[@]}" install -y --no-install-recommends "$@" || exit $?
