@@ -222,6 +222,7 @@ variables:
   LIB_INJECTION_IMAGE_MAX_SIZE_BYTES: 320_000_000
 
   REPO_NOTIFICATION_CHANNEL: "#guild-dd-php"
+  SUPPORTED_VERSIONS_GENERATOR: "tooling/tested_versions/generate_supported_versions.sh"
 
 include:
   - local: .gitlab/one-pipeline.locked.yml
@@ -234,6 +235,10 @@ validate_supported_configurations_v2_local_file:
   variables:
     LOCAL_JSON_PATH: "metadata/supported-configurations.json"
     BACKFILLED: "true"
+
+# One-pipeline's packaging image has no PHP.
+generate-supported-versions:
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-8.4_bookworm-15"
 
 update_central_configurations_version_range_v2:
   extends: .update_central_configurations_version_range_v2

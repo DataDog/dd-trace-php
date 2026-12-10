@@ -69,6 +69,7 @@ package-lock.json
 yarn.lock
 cookies.txt
 tests/tested_versions
+/supported_versions.json
 .gitlab/*-gen.yml
 .gitlab-ci-local/
 /.claude/settings.local.json

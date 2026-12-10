@@ -1,7 +1,6 @@
 {
-    "scripts": {
-        "generate": [
-            "php generate_tested_versions_artifact.php"
-        ]
+    "require": {
+        "php": ">=7.1",
+        "composer/semver": "^3.4"
     }
 }

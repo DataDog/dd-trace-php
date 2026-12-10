@@ -55,7 +55,6 @@ stages:
   - test
   - "integrations test"
   - "web test"
-  - "aggregate versions"
 
 #variables:
 #  CI_DEBUG_SERVICES: "true"
@@ -738,7 +737,6 @@ endforeach;
     - DD_TRACE_AGENT_TIMEOUT=1000 make $MAKE_TARGET RUST_DEBUG_BUILD=1 PHPUNIT_JUNIT="artifacts/tests/results.xml" <?= ASSERT_NO_MEMLEAKS ?>
 <?php after_script(".", true); ?>
     - find tests -type f \( -name 'phpunit_error.log' -o -name 'nginx_*.log' -o -name 'apache_*.log' -o -name 'php_fpm_*.log' -o -name 'frankenphp_error.log' -o -name 'dd_php_error.log' \) -exec cp --parents '{}' artifacts \;
-    - make tested_versions && cp tests/tested_versions/tested_versions.json artifacts/tested_versions_${MAKE_TARGET}_${PHP_MAJOR_MINOR}_${DD_TRACE_TEST_SAPI:-cli}.json
 
 <?php
 
@@ -753,8 +751,6 @@ $services["pdo"] = "mysql";
 $services["kafka"] = ["kafka", "zookeeper"];  // Overwrite auto-generated entry
 
 $jobs = [];
-// Every .cli_integration_test job writes a tested_versions_*.json; "aggregate tested versions" reads only those.
-$tested_versions_jobs = [];
 preg_match_all('(^TEST_(?<type>INTEGRATIONS|WEB)_(?<major>\d+)(?<minor>\d)[^\n]+(?<targets>.*?)^(?!\t))ms', file_get_contents(__DIR__ . "/../Makefile"), $matches, PREG_SET_ORDER);
 foreach ($matches as $m) {
     $major_minor = "{$m["major"]}.{$m["minor"]}";
@@ -780,8 +776,7 @@ foreach ($jobs as $type => $type_jobs):
             }
             foreach ($sapis as $sapi):
 ?>
-<?php $tested_versions_jobs[] = "$target: [$major_minor" . ($sapi ? ", $sapi" : "") . "]"; ?>
-"<?= end($tested_versions_jobs) ?>":
+"<?= $target ?>: [<?= $major_minor ?><?= $sapi ? ", $sapi" : "" ?>]":
   extends: .cli_integration_test
   stage: "<?= $type ?> test"
   needs:
@@ -864,8 +859,7 @@ endforeach;
 foreach ($all_minor_major_targets as $major_minor):
     foreach (["test_auto_instrumentation", "test_composer", "test_integration"] as $test):
 ?>
-<?php $tested_versions_jobs[] = "$test: [$major_minor]"; ?>
-"<?= end($tested_versions_jobs) ?>":
+"<?= $test ?>: [<?= $major_minor ?>]":
   extends: .cli_integration_test
   needs:
     - job: "compile extension: debug"
@@ -888,8 +882,7 @@ foreach ($all_minor_major_targets as $major_minor):
 ?>
 
 <?php foreach(["cli-server", "cgi-fcgi"] as $sapi): ?>
-<?php $tested_versions_jobs[] = "test_distributed_tracing: [$major_minor, $sapi]"; ?>
-"<?= end($tested_versions_jobs) ?>":
+"test_distributed_tracing: [<?= $major_minor ?>, <?= $sapi ?>]":
   extends: .cli_integration_test
   needs:
     - job: "compile extension: debug"
@@ -963,38 +956,3 @@ foreach ($xdebug_test_matrix as [$major_minor, $xdebug]):
 
 <?php endforeach; ?>
 
-"aggregate tested versions":
-  stage: "aggregate versions"
-  image: registry.ddbuild.io/images/dd-octo-sts-ci-base:2025.06-1
-  tags: [ "arch:amd64" ]
-  when: always
-  # Without this list the job downloads every earlier job's artifacts, including ~200 that write no tested_versions_*.json.
-  dependencies:
-<?php foreach ($tested_versions_jobs as $job): ?>
-    - "<?= $job ?>"
-<?php endforeach; ?>
-  id_tokens:
-    DDOCTOSTS_ID_TOKEN:
-      aud: dd-octo-sts
-  script:
-    - git config --global --add safe.directory "$CI_PROJECT_DIR"
-    - git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-    - git config --global user.name "github-actions[bot]"
-    - dd-octo-sts debug --scope DataDog/dd-trace-php --policy gitlab-ci-aggregate-versions
-    - dd-octo-sts token --scope DataDog/dd-trace-php --policy gitlab-ci-aggregate-versions > github_token.txt
-    - export GITHUB_TOKEN=$(cat github_token.txt)
-    - ./tooling/tested_versions/create_or_update_supported_versions_pr.sh
-  after_script:
-    # Revoke the GitHub token after usage
-    - if [[ -f github_token.txt ]]; then dd-octo-sts revoke -t $(cat github_token.txt) || true; fi
-  artifacts:
-    paths:
-      - "aggregated_tested_versions.json"
-      - "integration_versions.md"
-    when: "always"
-  rules:
-    # Run automatically on master even if previous jobs failed (flaky tests may still provide artifacts)
-    - if: $CI_COMMIT_REF_NAME == "master"
-      when: always
-    - when: manual
-      allow_failure: true
