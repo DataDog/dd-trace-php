@@ -1056,12 +1056,14 @@ endforeach;
     - mkdir -p "build/packages"
     - make "build/packages/datadog-setup.php"
     - mv "build/packages/" "packages/"
+    - mkdir -p ci-ca-bundle && cp /etc/ssl/certs/ca-certificates.crt ci-ca-bundle/
   needs:
     - job: "prepare code"
       artifacts: true
   artifacts:
     paths:
       - "packages/datadog-setup.php"
+      - "ci-ca-bundle/ca-certificates.crt"
 
 # Loading compatibility consumes ordinary release artifacts, not correctness
 # builds with test-only functions that can collide before MINIT.
@@ -1459,6 +1461,7 @@ endforeach;
     KUBERNETES_MEMORY_REQUEST: 2Gi
     KUBERNETES_MEMORY_LIMIT: 4Gi
     RUST_BACKTRACE: 1
+    APT_CA_BUNDLE: "$CI_PROJECT_DIR/ci-ca-bundle/ca-certificates.crt"
   before_script:
 <?php unset_dd_runner_env_vars() ?>
     - .gitlab/apt-install-ubuntu.sh php8.1-cli php8.1-dom php8.1-opcache php8.1-dev || exit $?

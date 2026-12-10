@@ -33,9 +33,13 @@ apt_opts=(
     -o Acquire::https::Timeout=30
     -o Acquire::Retries=5
 )
-# Minimal Ubuntu images (e.g. ubuntu:jammy) lack ca-certificates; APT still verifies InRelease GPG + SHA256.
+# Minimal Ubuntu images (e.g. ubuntu:jammy) lack ca-certificates; such jobs pass a bundle via APT_CA_BUNDLE.
 if [ ! -f /etc/ssl/certs/ca-certificates.crt ]; then
-    apt_opts+=(-o Acquire::https::depot-read-api-bzl.us1.ddbuild.io::Verify-Peer=false)
+    if [ ! -f "${APT_CA_BUNDLE:-}" ]; then
+        echo "ERROR: no system CA bundle; set APT_CA_BUNDLE to a CA bundle file" >&2
+        exit 1
+    fi
+    apt_opts+=(-o "Acquire::https::CAInfo=${APT_CA_BUNDLE}")
 fi
 
 export DEBIAN_FRONTEND=noninteractive
