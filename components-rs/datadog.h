@@ -450,6 +450,12 @@ void ddog_sidecar_enable_appsec(ddog_CharSlice log_file_path, ddog_CharSlice log
 ddog_MaybeError ddog_sidecar_connect_master_php(void);
 
 /**
+ * Call in the parent right before fork when this process runs a thread-mode listener: builds the
+ * default HTTP connector, or waits for the build in progress, so no child inherits it half-built.
+ */
+void ddog_sidecar_before_fork_php(void);
+
+/**
  * # Safety
  * Call in the child after fork, before starting threads. Inherited sidecar tasks
  * and references to their state must not be used afterward.
