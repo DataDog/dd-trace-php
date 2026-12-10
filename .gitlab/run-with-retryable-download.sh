@@ -83,6 +83,12 @@ if grep -Fq 'Mirror sync in progress?' "$build_log"; then
     exit 75
 fi
 
+# Depot keeps what a timed-out APT call already fetched, so a job retry can finish.
+if [ "$build_status" -eq 124 ] && [ "${1:-}" = timeout ] && [ "${3:-}" = apt-get ]; then
+    echo "Ubuntu APT command timed out; exiting 75 for GitLab retry." >&2
+    exit 75
+fi
+
 # Transient Depot HTTP 5xx / transport errors during APT fetches (e.g. first-miss S3
 # cache fill) exit 75 for GitLab retry; 404s from immutable snapshots keep their exit code.
 if grep -Eq '(Err:[0-9]+|E: Failed to fetch) https?://depot-read-api-bzl\.us1\.ddbuild\.io/.*(50[0234]|Could not connect|Connection timed out|Connection reset|Could not resolve)' "$build_log" ||
