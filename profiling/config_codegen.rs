@@ -106,7 +106,7 @@ fn render_accessors(ty: &str, name: &str) -> String {
         "DOUBLE" => ("f64", "config_double", "memoized_config_double"),
         "STRING" => ("String", "config_string", "memoized_config_string"),
         "MAP" => (
-            "crate::profiling::config::ConfigMap",
+            "crate::profiling::config::ConfigMap<'_>",
             "config_map",
             "memoized_config_map",
         ),
@@ -114,7 +114,7 @@ fn render_accessors(ty: &str, name: &str) -> String {
     };
 
     format!(
-        "#[cfg(feature = \"profiling\")]\n#[allow(dead_code, non_snake_case)]\npub(crate) unsafe fn get_{name}() -> {return_type} {{\n    crate::profiling::config::{current}(ConfigId::{name})\n}}\n\
-         #[cfg(feature = \"profiling\")]\n#[allow(dead_code, non_snake_case)]\npub(crate) unsafe fn get_global_{name}() -> {return_type} {{\n    crate::profiling::config::{memoized}(ConfigId::{name})\n}}\n\n"
+        "#[cfg(feature = \"profiling\")]\n#[allow(dead_code, non_snake_case)]\npub(crate) fn get_{name}(cfg: &crate::profiling::config::RequestConfig) -> {return_type} {{\n    crate::profiling::config::{current}(cfg, ConfigId::{name})\n}}\n\
+         #[cfg(feature = \"profiling\")]\n#[allow(dead_code, non_snake_case)]\npub(crate) fn get_global_{name}(cfg: &crate::profiling::config::SystemConfig) -> {return_type} {{\n    crate::profiling::config::{memoized}(cfg, ConfigId::{name})\n}}\n\n"
     )
 }

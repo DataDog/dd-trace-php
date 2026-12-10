@@ -153,7 +153,7 @@ unsafe fn extract_file_and_line(
     match execute_data.func.as_ref() {
         Some(func) if !func.is_internal() => {
             // Safety: zai_str_from_zstr will return a valid ZaiStr.
-            let bytes = zai_str_from_zstr(func.op_array.filename.as_mut()).as_bytes();
+            let bytes = zai_str_from_zstr(func.op_array.filename.as_ref()).as_bytes();
             let file = if bytes.len() <= MAX_STR_LEN {
                 Cow::Owned(String::from_utf8_lossy(bytes).into_owned())
             } else {
@@ -483,7 +483,7 @@ mod detail {
                 };
 
                 // SAFETY: calling C function with correct args.
-                let file = zai_str_from_zstr(func.op_array.filename.as_mut()).into_string();
+                let file = zai_str_from_zstr(func.op_array.filename.as_ref()).into_string();
                 Some(file)
             }
         });

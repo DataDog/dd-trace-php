@@ -268,7 +268,7 @@ unsafe extern "C" fn ddog_php_prof_zend_error_observer(
             .into_owned()
     };
     #[cfg(not(zend_error_observer_80))]
-    let filename = unsafe { zai_str_from_zstr(file.as_mut()) }
+    let filename = unsafe { zai_str_from_zstr(file.as_ref()) }
         .to_string_lossy()
         .into_owned();
 
@@ -276,7 +276,7 @@ unsafe extern "C" fn ddog_php_prof_zend_error_observer(
     if let Some(profiler) = Profiler::get() {
         let now = now.as_nanos() as i64;
         profiler.collect_fatal(now, filename, line, unsafe {
-            zend::zai_str_from_zstr(message.as_mut()).into_string()
+            zend::zai_str_from_zstr(message.as_ref()).into_string()
         });
     }
 }
@@ -300,7 +300,7 @@ unsafe extern "C" fn ddog_php_prof_zend_accel_schedule_restart_hook(reason: i32)
         if let Some(profiler) = Profiler::get() {
             let now = now.as_nanos() as i64;
             let file = unsafe {
-                zend::zai_str_from_zstr(zend::zend_get_executed_filename_ex().as_mut())
+                zend::zai_str_from_zstr(zend::zend_get_executed_filename_ex().as_ref())
                     .into_string()
             };
             profiler.collect_opcache_restart(
@@ -610,7 +610,7 @@ unsafe extern "C" fn ddog_php_prof_compile_string(
             return op_array;
         }
 
-        let filename = zai_str_from_zstr(zend_get_executed_filename_ex().as_mut()).into_string();
+        let filename = zai_str_from_zstr(zend_get_executed_filename_ex().as_ref()).into_string();
 
         let line = zend::zend_get_executed_lineno();
 
@@ -675,7 +675,7 @@ unsafe extern "C" fn ddog_php_prof_compile_file(
         // for example "/var/www/html/../vendor/foo/bar.php" while during stack walking we get
         // "/var/html/vendor/foo/bar.php". This makes sure it is the exact same string we'd
         // collect in stack walking and therefore we are fully utilizing the pprof string table
-        let filename = zai_str_from_zstr((*op_array).filename.as_mut()).into_string();
+        let filename = zai_str_from_zstr((*op_array).filename.as_ref()).into_string();
 
         trace!(
             "Compile file \"{filename}\" with include type \"{include_type}\" took {} nanoseconds",
