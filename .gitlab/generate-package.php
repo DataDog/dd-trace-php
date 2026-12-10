@@ -1464,7 +1464,7 @@ endforeach;
     APT_CA_BUNDLE: "$CI_PROJECT_DIR/ci-ca-bundle/ca-certificates.crt"
   before_script:
 <?php unset_dd_runner_env_vars() ?>
-    - .gitlab/apt-install-ubuntu.sh php8.1-cli php8.1-dom php8.1-opcache php8.1-dev || exit $?
+    - .gitlab/apt-install-ubuntu.sh php8.1-cli php8.1-dom php8.1-opcache php8.1-dev libcurl4 || exit $?
     - rm /etc/php/8.1/cli/conf.d/10-opcache.ini
   script:
     - php datadog-setup.php --php-bin all --file $(ls packages/dd-library-php-*-x86_64-linux-gnu.tar.gz)
