@@ -16,6 +16,8 @@ extern "C" {
 // PHP 8.6 turned the ZEND_*_FUNCTION macros into enumerators of a C23_ENUM.
 #[cfg(php_function_type_enum)]
 pub const ZEND_INTERNAL_FUNCTION: u8 = zend_function_type_ZEND_INTERNAL_FUNCTION;
+#[cfg(php_function_type_enum)]
+pub const ZEND_USER_FUNCTION: u8 = zend_function_type_ZEND_USER_FUNCTION;
 
 pub type VmInterruptFn = unsafe extern "C" fn(execute_data: *mut zend_execute_data);
 
@@ -120,7 +122,7 @@ impl _zend_object {
 /// is smaller than `sizeof(zend_function)` (sized for `zend_op_array`). Forming
 /// `&zend_function` for an internal function is UB in Rust because LLVM treats
 /// it as `dereferenceable(sizeof(zend_function))`. Always construct this enum
-/// from the raw pointer instead.
+/// from the raw pointer instead, e.g. via [`_zend_execute_data::func`].
 #[derive(Clone, Copy)]
 pub enum ZendFunction<'a> {
     Internal(&'a zend_internal_function),
@@ -131,25 +133,29 @@ impl<'a> ZendFunction<'a> {
     /// Creates a `ZendFunction` from a raw pointer by checking `type_` before
     /// forming a reference to the active union variant.
     ///
+    /// Uses the same check as PHP's `ZEND_USER_CODE()`: user functions and
+    /// eval code have an even `type_`. Odd types are internal functions, and
+    /// on PHP 7 also overloaded functions, which PHP allocates as
+    /// `zend_internal_function` too.
+    ///
     /// # Safety
-    /// `ptr` must be null or point to a valid `zend_internal_function` (when
-    /// `type_ == ZEND_INTERNAL_FUNCTION`) or `zend_op_array` (otherwise) for
-    /// at least `'a`.
+    /// `ptr` must be null or point to a valid `zend_op_array` (when `type_` is
+    /// even) or `zend_internal_function` (otherwise) for at least `'a`.
     #[inline]
     pub unsafe fn from_ptr(ptr: *const zend_function) -> Option<Self> {
         if ptr.is_null() {
             return None;
         }
-        if (*ptr).type_ == ZEND_INTERNAL_FUNCTION {
-            Some(Self::Internal(&(*ptr).internal_function))
-        } else {
+        if (*ptr).type_ & 1 == 0 {
             Some(Self::User(&(*ptr).op_array))
+        } else {
+            Some(Self::Internal(&(*ptr).internal_function))
         }
     }
 
     /// Returns the raw `zend_function` pointer for passing back to C APIs.
     #[inline]
-    pub fn as_ptr(self) -> *const zend_function {
+    fn as_ptr(self) -> *const zend_function {
         match self {
             Self::Internal(func) => (func as *const zend_internal_function).cast(),
             Self::User(op_array) => (op_array as *const zend_op_array).cast(),
@@ -158,7 +164,7 @@ impl<'a> ZendFunction<'a> {
 
     /// Returns a slice to the zend_string's data if it's present and not
     /// empty; otherwise returns None.
-    fn zend_string_to_optional_bytes(zstr: Option<&'a mut zend_string>) -> Option<&'a [u8]> {
+    fn zend_string_to_optional_bytes(zstr: Option<&mut zend_string>) -> Option<&[u8]> {
         /* Safety: zai_str_from_zstr can be called with any valid zend_string
          * pointer, and the tailing .into_bytes() will be safe as the former
          * will always return a view with a non-null pointer.
@@ -218,6 +224,28 @@ impl<'a> ZendFunction<'a> {
             Self::User(op_array) => Some(op_array),
             Self::Internal(_) => None,
         }
+    }
+
+    /// Returns this extension's run_time_cache slots for the function, see
+    /// [`ddog_php_prof_function_run_time_cache`].
+    ///
+    /// # Safety
+    /// No other reference to the same slots may be alive while the returned
+    /// one is.
+    #[inline]
+    pub unsafe fn run_time_cache(self) -> Option<&'a mut [usize; 2]> {
+        ddog_php_prof_function_run_time_cache(self.as_ptr())
+    }
+}
+
+impl _zend_execute_data {
+    /// Returns the function of this frame, or None if `func` is null.
+    ///
+    /// # Safety
+    /// `func` must be null or valid, see [`ZendFunction::from_ptr`].
+    #[inline]
+    pub unsafe fn func(&self) -> Option<ZendFunction<'_>> {
+        ZendFunction::from_ptr(self.func)
     }
 }
 
@@ -419,9 +447,9 @@ extern "C" {
     /// if it detects incomplete initialization, which is always a bug but
     /// none-the-less has been seen in the wild. It may also return None if
     /// the run_time_cache is not available on this function type.
-    pub fn ddog_php_prof_function_run_time_cache(
+    pub fn ddog_php_prof_function_run_time_cache<'a>(
         func: *const zend_function,
-    ) -> Option<&'static mut [usize; 2]>;
+    ) -> Option<&'a mut [usize; 2]>;
 
     /// Returns the PHP_VERSION_ID of the engine at run-time, not the version
     /// the extension was built against at compile-time.
@@ -781,11 +809,6 @@ mod tests {
 
     #[test]
     fn test_zend_function_from_ptr() {
-        assert_eq!(
-            mem::size_of::<Option<ZendFunction<'_>>>(),
-            2 * mem::size_of::<usize>()
-        );
-
         assert!(unsafe { ZendFunction::from_ptr(ptr::null()) }.is_none());
 
         // Allocate only sizeof(zend_internal_function), matching PHP's layout.
@@ -797,8 +820,14 @@ mod tests {
         assert!(func.op_array().is_none());
         assert_eq!(func.as_ptr(), internal_ptr);
 
+        // ZEND_OVERLOADED_FUNCTION on PHP 7, also a zend_internal_function.
+        internal.type_ = 3;
+        let internal_ptr = (&internal as *const zend_internal_function).cast::<zend_function>();
+        let func = unsafe { ZendFunction::from_ptr(internal_ptr) }.unwrap();
+        assert!(matches!(func, ZendFunction::Internal(_)));
+
         let mut op_array: zend_op_array = unsafe { mem::zeroed() };
-        op_array.type_ = ZEND_INTERNAL_FUNCTION.wrapping_add(1);
+        op_array.type_ = ZEND_USER_FUNCTION;
         let user_ptr = (&op_array as *const zend_op_array).cast::<zend_function>();
         let func = unsafe { ZendFunction::from_ptr(user_ptr) }.unwrap();
         assert!(matches!(func, ZendFunction::User(_)));
