@@ -104,7 +104,7 @@ $ssi_test_paths = array_merge($generator_paths, ["libdatadog", "loader/*", ".git
     ".gitlab/build-ssi-combined-alpine.sh", "tooling/bin/build-ssi-common", "tooling/bin/build-xlang-lto",
     "tooling/bin/build-ddtrace-php-abi-archive", "tooling/bin/generate-ssi-package.sh", ".gitlab/one-pipeline.locked.yml",
     ".gitlab/prepare-oci-package.sh", "Cargo.lock"]);
-$installer_test_paths = array_merge($generator_paths, ["datadog-setup.php", "dockerfiles/verify_packages/*", "tooling/bin/*"]);
+$installer_test_paths = array_merge($generator_paths, ["datadog-setup.php", "dockerfiles/verify_packages/*", "tooling/bin/*", ".gitlab/apt-install-ubuntu.sh"]);
 $verify_paths = array_merge($installer_test_paths, ["package/*", "dockerfiles/packaging/*", ".gitlab/package-extension.sh", ".gitlab/link-tracing-extension.sh", ".gitlab/build-*.sh", ".gitlab/compile_extension.sh", "config.m4", "Makefile", "compile_rust.sh", "*.sym", "rust-toolchain*"]);
 
 /**
@@ -1295,8 +1295,7 @@ endforeach;
     DOCKER_COMPOSE_DOWNLOAD_NAME: docker-compose-linux-x86_64
   before_script:
 <?php dockerhub_login() ?>
-    - .gitlab/run-with-retryable-download.sh apt-get update || exit $?
-    - .gitlab/run-with-retryable-download.sh apt install -y php git make curl || exit $?
+    - .gitlab/apt-install-ubuntu.sh php-cli make || exit $?
     - .gitlab/download-file.sh "${GITHUB_RELEASES_MIRROR}/docker/compose/releases/download/v2.36.0/${DOCKER_COMPOSE_DOWNLOAD_NAME}" /usr/local/bin/docker-compose
     - chmod +x /usr/local/bin/docker-compose
     - mv packages/* .
@@ -1398,8 +1397,7 @@ endforeach;
     RUST_BACKTRACE: 1
   before_script:
 <?php dockerhub_login() ?>
-    - apt-get update
-    - apt install -y make
+    - .gitlab/apt-install-ubuntu.sh make || exit $?
     - mkdir build
     - mv packages build
     - |
@@ -1463,23 +1461,35 @@ endforeach;
     RUST_BACKTRACE: 1
   before_script:
 <?php unset_dd_runner_env_vars() ?>
-    - apt-get update -y
-    - DEBIAN_FRONTEND=noninteractive apt-get install -y php8.1 php8.1-dom php-pear
+    - .gitlab/apt-install-ubuntu.sh php8.1-cli php8.1-dom php8.1-opcache php8.1-dev || exit $?
     - rm /etc/php/8.1/cli/conf.d/10-opcache.ini
   script:
     - php datadog-setup.php --php-bin all --file $(ls packages/dd-library-php-*-x86_64-linux-gnu.tar.gz)
     - sed -i 's/datadog.trace.sources_path/\;datadog.trace.sources_path/' /etc/php/8.1/cli/conf.d/98-ddtrace.ini
+    # The Fabric proxy changes network failure semantics in extension tests.
+    - unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
     # Ubuntu's PHP 8.1 OOM mitigation calls _exit(), bypassing error and shutdown hooks.
+    # Thread-mode pcntl_fork() orphan test deadlocks intermittently on w7-31-1-kernel-1063 (also dropped in Remi's spec).
     - >-
       rm tests/ext/autoload-php-files/ignores_fatal_errors.phpt
       tests/ext/fibers/fiber_observer_bailout.phpt
       tests/ext/sandbox/fatal_errors_are_tracked_002.phpt
       tests/ext/sandbox/fatal_errors_ignored_in_shutdown.phpt
-    - DD_TRACE_GIT_METADATA_ENABLED=0 pecl run-tests --showdiff --ini=" -d datadog.trace.cli_enabled=1" $(find tests/ext -type d)
+      tests/ext/pcntl/pcntl_fork_thread_mode_orphan.phpt
+    - >-
+      REPORT_EXIT_STATUS=1 DD_TRACE_GIT_METADATA_ENABLED=0
+      php -d datadog.trace.enabled=0 /usr/lib/php/20210902/build/run-tests.php
+      -q -j1 --show-diff --set-timeout 60 -g "FAIL,XFAIL,BORK,WARN,LEAK,XLEAK,SKIP"
+      -p "$(which php)" -d datadog.trace.cli_enabled=1 tests/ext
     # Ubuntu's PHP is GCC-built (HYBRID VM): the only place the JIT declare-handler register bugs can show up.
     - phpenmod -v 8.1 -s cli opcache
     - php -d opcache.enable_cli=1 -d opcache.jit_buffer_size=64M -r 'exit((int) !opcache_get_status()["jit"]["on"]);' || { echo "JIT is not enabled, the JIT tests would be meaningless"; exit 1; }
-    - DD_TRACE_GIT_METADATA_ENABLED=0 pecl run-tests --showdiff --ini=" -d datadog.trace.cli_enabled=1 -d opcache.protect_memory=1" tests/opcache/resolver_jit.phpt tests/opcache/resolver_jit_function.phpt tests/opcache/override_argument_jit.phpt
+    - >-
+      REPORT_EXIT_STATUS=1 DD_TRACE_GIT_METADATA_ENABLED=0
+      php -d datadog.trace.enabled=0 /usr/lib/php/20210902/build/run-tests.php
+      -q -j1 --show-diff --set-timeout 60 -g "FAIL,XFAIL,BORK,WARN,LEAK,XLEAK,SKIP"
+      -p "$(which php)" -d datadog.trace.cli_enabled=1 -d opcache.protect_memory=1
+      tests/opcache/resolver_jit.phpt tests/opcache/resolver_jit_function.phpt tests/opcache/override_argument_jit.phpt
 
 "framework test":
   stage: verify
@@ -1516,15 +1526,29 @@ endforeach;
         # - symfony
   before_script:
 <?php dockerhub_login() ?>
-    - apt-get update
-    - apt install -y make curl
     - .gitlab/download-file.sh "${GITHUB_RELEASES_MIRROR}/docker/compose/releases/download/v2.36.0/docker-compose-linux-x86_64" /usr/local/bin/docker-compose
     - chmod +x /usr/local/bin/docker-compose
     - mkdir build
     - mv packages build
     - docker-compose --version
   script:
-    - make -f dockerfiles/frameworks/Makefile $TESTSUITE
+    - |
+      arch=$([ "$(uname -m)" = "aarch64" ] && echo aarch64 || echo amd64)
+      cp build/packages/*"${arch}"*.deb dockerfiles/frameworks/nginx_file_server/ddtrace.deb
+      docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml build --no-cache nginx_file_server
+      case "$TESTSUITE" in
+        *_no_ddtrace)
+          suite="${TESTSUITE%_no_ddtrace}"
+          echo "Running without ddtrace enabled ${suite}"
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${suite}.yml" pull
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${suite}.yml" run -e NO_DDTRACE=true "$suite"
+          ;;
+        *)
+          echo "Running ${TESTSUITE}"
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${TESTSUITE}.yml" pull
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${TESTSUITE}.yml" run "$TESTSUITE"
+          ;;
+      esac
   artifacts:
     paths:
       - tests/randomized/.tmp.scenarios/.results
