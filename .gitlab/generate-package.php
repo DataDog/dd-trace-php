@@ -1469,13 +1469,11 @@ endforeach;
     # The Fabric proxy changes network failure semantics in extension tests.
     - unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
     # Ubuntu's PHP 8.1 OOM mitigation calls _exit(), bypassing error and shutdown hooks.
-    # Thread-mode pcntl_fork() orphan test deadlocks intermittently on w7-31-1-kernel-1063 (also dropped in Remi's spec).
     - >-
       rm tests/ext/autoload-php-files/ignores_fatal_errors.phpt
       tests/ext/fibers/fiber_observer_bailout.phpt
       tests/ext/sandbox/fatal_errors_are_tracked_002.phpt
       tests/ext/sandbox/fatal_errors_ignored_in_shutdown.phpt
-      tests/ext/pcntl/pcntl_fork_thread_mode_orphan.phpt
     - >-
       REPORT_EXIT_STATUS=1 DD_TRACE_GIT_METADATA_ENABLED=0
       php -d datadog.trace.enabled=0 /usr/lib/php/20210902/build/run-tests.php
