@@ -27,7 +27,7 @@ rust_build_log=$(mktemp)
 trap 'rm -f "$rust_build_log"' EXIT
 DDTRACE_PHP_INCLUDES="$(php-config --includes)" SHARED=1 ./compile_rust.sh 2>&1 | tee "$rust_build_log" &
 rust_build_pid=$!
-if [[ "${DD_USE_SCCACHE:-}" == "1" && -n "${DD_SCCACHE_CC:-}" && -n "${DD_SCCACHE_CXX:-}" ]]; then
+if [[ -n "${DD_SCCACHE_CC:-}" ]]; then
   CC="$DD_SCCACHE_CC" CXX="$DD_SCCACHE_CXX" make -j static &
 else
   make -j static &
@@ -53,7 +53,6 @@ if [ "$rust_build_status" -ne 0 ]; then
 fi
 
 # Link extension
-# shellcheck disable=SC2046
 cc -shared -Wl,-whole-archive "${MODULES_DIR}/ddtrace.a" \
   -Wl,-no-whole-archive $(cat "${EXTENSION_DIR}/ddtrace-fat.ldflags") \
   -Wl,--retain-symbols-file="${EXTENSION_DIR}/ddtrace-fat.sym" \
