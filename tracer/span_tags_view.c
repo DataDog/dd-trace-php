@@ -120,23 +120,12 @@ static zval *dd_tags_special_prop(ddtrace_span_data *span, enum dd_tags_special 
     return prop;
 }
 
+static zend_string *dd_tags_special_property_names[DD_TAGS_IGNORE_ERROR + 1];
+
 static void dd_tags_special_set(ddtrace_span_data *span, enum dd_tags_special special, zval *value) {
-    static const char *const properties[] = {
-        [DD_TAGS_SERVICE] = "service",
-        [DD_TAGS_RESOURCE] = "resource",
-        [DD_TAGS_NAME] = "name",
-        [DD_TAGS_TYPE] = "type",
-        [DD_TAGS_ENV] = "env",
-        [DD_TAGS_VERSION] = "version",
-        [DD_TAGS_COMPONENT] = "component",
-        [DD_TAGS_SPAN_KIND] = "spanKind",
-        [DD_TAGS_IGNORE_ERROR] = "ignoreError",
-    };
-    zend_string *name = zend_string_init(properties[special], strlen(properties[special]), 0);
     // Use the same handlers as a property assignment: service changes clear inherited versions,
     // and root metadata changes must also update the sidecar and shared OTel thread context.
-    zend_update_property_ex(span->std.ce, &span->std, name, value);
-    zend_string_release(name);
+    zend_update_property_ex(span->std.ce, &span->std, dd_tags_special_property_names[special], value);
 }
 
 static zend_long dd_tags_span_kind_of(zval *value) {
@@ -719,6 +708,22 @@ static const zend_function_entry dd_span_tags_view_methods[] = {
 };
 
 void ddtrace_register_span_tags_view(void) {
+    static const char *const special_properties[] = {
+        [DD_TAGS_SERVICE] = "service",
+        [DD_TAGS_RESOURCE] = "resource",
+        [DD_TAGS_NAME] = "name",
+        [DD_TAGS_TYPE] = "type",
+        [DD_TAGS_ENV] = "env",
+        [DD_TAGS_VERSION] = "version",
+        [DD_TAGS_COMPONENT] = "component",
+        [DD_TAGS_SPAN_KIND] = "spanKind",
+        [DD_TAGS_IGNORE_ERROR] = "ignoreError",
+    };
+    for (enum dd_tags_special special = DD_TAGS_SERVICE; special <= DD_TAGS_IGNORE_ERROR; ++special) {
+        dd_tags_special_property_names[special] =
+            zend_string_init_interned(special_properties[special], strlen(special_properties[special]), 1);
+    }
+
     zend_class_entry ce;
     INIT_NS_CLASS_ENTRY(ce, "DDTrace", "SpanTagsView", dd_span_tags_view_methods);
     ddtrace_ce_span_tags_view = zend_register_internal_class(&ce);
