@@ -87,7 +87,7 @@ stages:
   image: 486234852809.dkr.ecr.us-east-1.amazonaws.com/docker:29.4.0-noble
   before_script:
 <?php echo $ecrLoginSnippet, "\n"; ?>
-    - apt update && apt install -y openjdk-17-jre
+    - .gitlab/apt-install-ubuntu.sh openjdk-17-jre-headless || exit $?
 
 .appsec_image_publish:
   stage: docker-publish
@@ -193,8 +193,7 @@ stages:
 <?php echo $ecrLoginSnippet, "\n"; ?>
 <?php dockerhub_login() ?>
   script:
-    - .gitlab/run-with-retryable-download.sh apt update
-    - .gitlab/run-with-retryable-download.sh apt install -y openjdk-17-jre
+    - .gitlab/apt-install-ubuntu.sh openjdk-17-jre-headless || exit $?
     - find "$CI_PROJECT_DIR"/appsec/tests/integration/build || true
     - |
       cd appsec/tests/integration
@@ -280,7 +279,7 @@ stages:
 <?php echo $ecrLoginSnippet, "\n"; ?>
 <?php dockerhub_login() ?>
   script:
-    - apt update && apt install -y openjdk-17-jre
+    - .gitlab/apt-install-ubuntu.sh openjdk-17-jre-headless || exit $?
     - |
       cd appsec/tests/integration
       CACHE_PATH=build/php-appsec-volume-caches-${ARCH}.tar.gz
@@ -314,7 +313,7 @@ stages:
 <?php echo $ecrLoginSnippet, "\n"; ?>
 <?php dockerhub_login() ?>
   script:
-    - apt update && apt install -y openjdk-17-jre
+    - .gitlab/apt-install-ubuntu.sh openjdk-17-jre-headless || exit $?
     - |
       cd appsec/tests/integration
       CACHE_PATH=build/php-appsec-volume-caches-${ARCH}.tar.gz
@@ -369,7 +368,7 @@ stages:
 <?php echo $ecrLoginSnippet, "\n"; ?>
 <?php dockerhub_login() ?>
   script:
-    - apt update && apt install -y openjdk-17-jre
+    - .gitlab/apt-install-ubuntu.sh openjdk-17-jre-headless || exit $?
     - |
       cd appsec/tests/integration
       CACHE_PATH=build/php-appsec-volume-caches-${ARCH}.tar.gz
@@ -514,7 +513,7 @@ stages:
     DDSIGN_ID_TOKEN:
       aud: image-integrity
   before_script:
-    - apt update && apt install -y openjdk-17-jre
+    - .gitlab/apt-install-ubuntu.sh openjdk-17-jre-headless || exit $?
   variables:
     KUBERNETES_CPU_REQUEST: 2
     KUBERNETES_MEMORY_REQUEST: 4Gi
