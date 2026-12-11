@@ -39,6 +39,8 @@ void datadog_log_ginit(void) {
 
 _Atomic(int) datadog_error_log_fd = -1;
 static _Atomic(uintmax_t) dd_error_log_fd_rotated = 0;
+// Whether datadog_log_rinit() opened datadog_error_log_fd from error_log (not DD_TRACE_LOG_FILE in MINIT).
+static bool dd_error_log_fd_from_rinit;
 
 void datadog_log_minit(void) {
     if (ZSTR_LEN(get_global_DD_TRACE_LOG_FILE())) {
@@ -91,6 +93,21 @@ void datadog_log_rinit(char *error_log) {
     if (!atomic_compare_exchange_strong_int(&datadog_error_log_fd, &expected, desired)) {
         // if it didn't exchange, then we need to free it
         close(desired);
+    } else if (desired >= 0) {
+        dd_error_log_fd_from_rinit = true;
+    }
+}
+
+// The preload request opened the error_log of the process that forks the workers: each worker opens its own.
+void datadog_log_reset_rinit_fd(void) {
+    if (!dd_error_log_fd_from_rinit) {
+        return;
+    }
+    dd_error_log_fd_from_rinit = false;
+    int error_log_fd = atomic_load(&datadog_error_log_fd);
+    atomic_store(&datadog_error_log_fd, -1);
+    if (error_log_fd != -1) {
+        close(error_log_fd);
     }
 }
 
@@ -115,6 +132,7 @@ int datadog_get_fd_path(int fd, char *buf) {
 }
 
 void datadog_log_mshutdown(void) {
+    dd_error_log_fd_from_rinit = false;
     int error_log_fd = atomic_load(&datadog_error_log_fd);
     atomic_store(&datadog_error_log_fd, -1);
     if (error_log_fd != -1) {

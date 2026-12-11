@@ -20,7 +20,8 @@
 ZEND_EXTERN_MODULE_GLOBALS(datadog)
 #define DDAPPSEC_G(v) (DATADOG_G(appsec).v)
 
-void dd_appsec_rinit_once(void);
+// Decides the enablement only while unset: the preload teardown unsets it.
+void dd_appsec_check_enabled(void);
 int dd_appsec_rshutdown(bool ignore_verdict);
 
 #endif // DDAPPSEC_H

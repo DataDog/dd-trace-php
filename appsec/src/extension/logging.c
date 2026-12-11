@@ -205,6 +205,10 @@ static dd_result _do_dd_log_init(void) // guarded by mutex
     if (_log_strategy != log_use_file || _mlog_fd != -1) {
         return dd_success;
     }
+    // Runs as root, in the process that forks the workers: they open it.
+    if (datadog_in_preload_request()) {
+        return dd_try_later;
+    }
 
     int at_request = PG(modules_activated) || PG(during_request_startup);
 

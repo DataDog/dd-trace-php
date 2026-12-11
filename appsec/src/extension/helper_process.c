@@ -200,6 +200,18 @@ error:
     return NULL;
 }
 
+// No goodbye: dropping the sidecar connection ends the helper's client. Zeroes
+// the backoff shared with the workers, which do not exist yet.
+void dd_helper_reset_after_preload(void)
+{
+    _mgr = (dd_helper_mgr){0};
+    dd_conn_destroy(&DDAPPSEC_G(conn));
+    if (_shared_state) {
+        atomic_store_explicit(
+            _shared_state, (dd_helper_shared_state){0}, memory_order_relaxed);
+    }
+}
+
 dd_conn *nullable dd_helper_mgr_cur_conn(void)
 {
     dd_conn *conn = &DDAPPSEC_G(conn);
@@ -218,7 +230,7 @@ bool dd_appsec_maybe_enable_helper(
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     bool *nonnull appsec_activation, bool *nonnull appsec_conf)
 {
-    dd_appsec_rinit_once();
+    dd_appsec_check_enabled();
 
     if (DDAPPSEC_G(enabled) == APPSEC_FULLY_DISABLED ||
         get_global_DD_APPSEC_TESTING()) {

@@ -69,8 +69,19 @@ static bool dd_check_for_composer_autoloader(zend_ulong invocation, zend_execute
     return true;
 }
 
+// The hook is persistent: install it once per process, also when the once-only init runs again after preloading.
+static bool dd_composer_hook_installed;
+
 void ddtrace_telemetry_first_init(void) {
+    if (dd_composer_hook_installed) {
+        return;
+    }
+    dd_composer_hook_installed = true;
     dd_composer_hook_id = zai_hook_install((zai_str)ZAI_STR_EMPTY, (zai_str)ZAI_STR_EMPTY, dd_check_for_composer_autoloader, NULL, ZAI_HOOK_AUX_UNUSED, 0);
+}
+
+void ddtrace_telemetry_mshutdown(void) {
+    dd_composer_hook_installed = false;
 }
 
 void ddtrace_telemetry_count_ffe_rejection(ddog_FfeSubmissionStatus status) {

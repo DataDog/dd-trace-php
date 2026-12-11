@@ -104,7 +104,7 @@ static zend_op_array *dd_compile_file(zend_file_handle *file_handle, int type) {
 
 // The first-request wrapper runs outside OPcache and sees executable op_arrays on cache hits and misses.
 // The MINIT wrapper sees only the compile step, before OPcache persists the result.
-// Installing after startup avoids extension-order dependencies; startup preloading runs before this wrapper is installed.
+// Installed at the first request, which is the preload request when preloading.
 static zend_op_array *dd_compile_file_late(zend_file_handle *file_handle, int type) {
     zend_op_array *res = _prev_compile_file_late(file_handle, type);
     if (res) {
@@ -119,12 +119,20 @@ static void _compile_minit(void) {
     zend_compile_file = dd_compile_file;
 }
 
+// The once-only init runs again after the preload request: wrapping twice would make the wrapper its own predecessor.
+static bool dd_compile_file_late_installed;
+
 static void _compile_first_rinit(void) {
+    if (dd_compile_file_late_installed) {
+        return;
+    }
+    dd_compile_file_late_installed = true;
     _prev_compile_file_late = zend_compile_file;
     zend_compile_file = dd_compile_file_late;
 }
 
 static void _compile_mshutdown(void) {
+    dd_compile_file_late_installed = false;
     if (zend_compile_file == dd_compile_file_late) {
         zend_compile_file = _prev_compile_file_late;
     }

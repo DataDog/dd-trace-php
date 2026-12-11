@@ -182,6 +182,18 @@ pub extern "C" fn ddog_ffe_config_version() -> u64 {
     FFE_STATE.with(|state| state.borrow().version)
 }
 
+/// Forgets the configuration and its version, as in a new process. Unlike a removal, it logs
+/// nothing, and the next configuration is applied as "ready", not "recovered".
+#[no_mangle]
+pub extern "C" fn ddog_ffe_reset_config() {
+    FFE_STATE.with(|state| {
+        *state.borrow_mut() = FfeState {
+            config: None,
+            version: 0,
+        }
+    });
+}
+
 /// The agentless (CDN) configuration source, fixed for the lifetime of the process.
 pub struct FfeCdnConfig(pub(crate) CdnConfig);
 

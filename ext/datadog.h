@@ -28,6 +28,8 @@ extern ddog_CharSlice php_version_rt;
 #endif
 
 void datadog_internal_handle_fork(void);
+// From the activation to the post-deactivation of the opcache preload request.
+bool datadog_in_preload_request(void);
 #ifdef APPSEC
 // The RSHUTDOWN of all products but AppSec. AppSec calls it early when it
 // aborts a request during RINIT, as PHP skips RSHUTDOWN then.
