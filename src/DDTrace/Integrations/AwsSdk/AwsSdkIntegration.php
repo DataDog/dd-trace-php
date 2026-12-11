@@ -12,6 +12,7 @@ class AwsSdkIntegration extends Integration
     const DSM_ATTRIBUTE = '_datadog';
     const DSM_CONTEXT_KEY = 'dd-pathway-ctx-base64';
     const SQS_MAX_MESSAGE_ATTRIBUTES = 10;
+    const SQS_MAX_PAYLOAD_BYTES = 262144;
 
     public static function init(): int
     {
@@ -46,7 +47,7 @@ class AwsSdkIntegration extends Integration
 
             switch ($command->getName()) {
                 case 'SendMessage':
-                    $attributes = self::produceAttributes($queue, $command->toArray());
+                    $attributes = self::produceAttributes($queue, $command->toArray(), self::SQS_MAX_PAYLOAD_BYTES);
                     if ($attributes !== null) {
                         $command['MessageAttributes'] = $attributes;
                     }
@@ -56,13 +57,23 @@ class AwsSdkIntegration extends Integration
                     if (!is_array($entries)) {
                         break;
                     }
+                    $batchSize = 0;
+                    foreach ($entries as $entry) {
+                        if (is_array($entry)) {
+                            $batchSize += self::sqsSize($entry);
+                        }
+                    }
                     foreach ($entries as $i => $entry) {
                         if (!is_array($entry)) {
                             continue;
                         }
-                        $attributes = self::produceAttributes($queue, $entry);
+                        $entrySize = self::sqsSize($entry);
+                        $budget = min(self::SQS_MAX_PAYLOAD_BYTES, self::SQS_MAX_PAYLOAD_BYTES - $batchSize + $entrySize);
+                        $attributes = self::produceAttributes($queue, $entry, $budget);
                         if ($attributes !== null) {
                             $entries[$i]['MessageAttributes'] = $attributes;
+                            $entry['MessageAttributes'] = $attributes;
+                            $batchSize += self::sqsSize($entry) - $entrySize;
                         }
                     }
                     $command['Entries'] = $entries;
@@ -123,7 +134,17 @@ class AwsSdkIntegration extends Integration
         return is_string($context) && $context !== '' ? $context : null;
     }
 
-    private static function produceAttributes(string $queue, array $message)
+    private static function sqsSize(array $message): int
+    {
+        $attributes = $message['MessageAttributes'] ?? [];
+        return self::messageSize(
+            is_scalar($message['MessageBody'] ?? null) ? (string)$message['MessageBody'] : '',
+            is_array($attributes) ? $attributes : [],
+            [$message['MessageGroupId'] ?? null, $message['MessageDeduplicationId'] ?? null]
+        );
+    }
+
+    private static function produceAttributes(string $queue, array $message, int $budget)
     {
         $attributes = $message['MessageAttributes'] ?? [];
         if (!is_array($attributes)) {
@@ -161,6 +182,10 @@ class AwsSdkIntegration extends Integration
 
         $carrier[self::DSM_CONTEXT_KEY] = $context;
         $attributes[self::DSM_ATTRIBUTE]['StringValue'] = json_encode($carrier);
+        $message['MessageAttributes'] = $attributes;
+        if (self::sqsSize($message) > $budget) {
+            return null;
+        }
         return $attributes;
     }
 }

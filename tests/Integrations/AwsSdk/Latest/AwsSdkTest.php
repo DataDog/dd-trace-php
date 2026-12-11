@@ -197,6 +197,37 @@ class AwsSdkTest extends IntegrationTestCase
         $this->assertNotNull(self::dsmContext($this->sent[0]['Entries'][1]['MessageAttributes']));
     }
 
+    public function testMessageThatWouldExceedThePayloadLimitIsSentUnchanged()
+    {
+        $body = str_repeat('x', AwsSdkIntegration::SQS_MAX_PAYLOAD_BYTES - 10);
+
+        $this->withFreshPathway(function () use ($body) {
+            $this->client()->sendMessage([
+                'QueueUrl' => self::QUEUE_URL,
+                'MessageBody' => $body,
+            ]);
+        });
+
+        $this->assertArrayNotHasKey('MessageAttributes', $this->sent[0]);
+    }
+
+    public function testBatchEntriesAreSentUnchangedWhenTheBatchWouldExceedThePayloadLimit()
+    {
+        $this->withFreshPathway(function () {
+            $this->client()->sendMessageBatch([
+                'QueueUrl' => self::QUEUE_URL,
+                'Entries' => [
+                    ['Id' => 'a', 'MessageBody' => 'first'],
+                    ['Id' => 'b', 'MessageBody' => str_repeat('x', AwsSdkIntegration::SQS_MAX_PAYLOAD_BYTES - 20)],
+                ],
+            ]);
+        });
+
+        foreach ($this->sent[0]['Entries'] as $entry) {
+            $this->assertArrayNotHasKey('MessageAttributes', $entry);
+        }
+    }
+
     public function testClientsFromTheSdkFactoryGetCheckpoints()
     {
         $mock = new MockHandler([new Result(['MessageId' => '1'])]);
