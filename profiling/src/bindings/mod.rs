@@ -138,7 +138,7 @@ impl<'a> ZendFunction<'a> {
     /// on PHP 7 also overloaded functions, which PHP allocates as
     /// `zend_internal_function` too.
     ///
-    /// # Safety
+    /// # SAFETY
     /// `ptr` must be null or point to a valid `zend_op_array` (when `type_` is
     /// even) or `zend_internal_function` (otherwise) for at least `'a`.
     #[inline]
@@ -193,9 +193,9 @@ impl<'a> ZendFunction<'a> {
             Self::Internal(func) => func.scope,
             Self::User(op_array) => op_array.scope,
         };
-        // Safety: assume scope is a valid reference if not null.
+        // SAFETY: assume scope is a valid reference if not null.
         unsafe { scope.as_ref() }.and_then(|scope| {
-            // Safety: assume scope name is a valid mutable reference if not null.
+            // SAFETY: assume scope name is a valid mutable reference if not null.
             let scope_name = unsafe { scope.name.as_mut() };
             Self::zend_string_to_optional_bytes(scope_name)
         })
