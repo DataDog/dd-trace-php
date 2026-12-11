@@ -931,6 +931,13 @@
         "default": "false"
       }
     ],
+    "DD_TRACE_AWSSDK_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
     "DD_TRACE_BAGGAGE_MAX_BYTES": [
       {
         "implementation": "A",
@@ -971,6 +978,13 @@
         "implementation": "A",
         "type": "int",
         "default": "5000"
+      }
+    ],
+    "DD_TRACE_BREF_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "true"
       }
     ],
     "DD_TRACE_BUFFER_SIZE": [
