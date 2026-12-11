@@ -162,6 +162,16 @@ elif [[ ${PHP_MAJOR_MINOR} =~ ^7\.[0-3]$ && $(nproc) -gt 1 ]]; then
   done
   # Both bug61964 variants create and remove the same test-folder.
   printf 'fileinfo\n' > ext/fileinfo/tests/CONFLICTS
+  # Each key names the relative path that its zlib tests create and remove (the
+  # zlibVariation.dir ones also share afile.txt.gz, via reading_include_path.inc).
+  for entry in readgzfile_temp:readgzfile_basic{,2} gzfile_temp:gzfile_basic{,2} \
+      zlibVariation.dir:{gzfile_variation15,gzopen_variation4,readgzfile_variation15} \
+      gzseek_variation5.gz:gzseek_variation{4,5} temp2.txt.gz:{gzrewind_variation1,gztell_basic2}; do
+    test=ext/zlib/tests/${entry#*:}.phpt
+    if [[ -f $test ]] && ! grep -q '^--CONFLICTS--' "$test"; then
+      sed -i "0,/^--FILE--\$/s//--CONFLICTS--\n${entry%%:*}\n&/" "$test"
+    fi
+  done
   # xmlwriter's 001, 004-006 and OO_ variants write and unlink the same 001.xml.
   if [[ -d ext/xmlwriter/tests ]]; then
     printf 'xmlwriter\n' > ext/xmlwriter/tests/CONFLICTS
