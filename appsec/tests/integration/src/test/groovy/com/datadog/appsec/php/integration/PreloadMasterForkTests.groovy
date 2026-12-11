@@ -57,6 +57,8 @@ class PreloadMasterForkTests {
     private static final String PRELOAD_MARKER = '/tmp/preload_fork_preload_ran'
     private static final String NO_PRELOAD_INI = '/tmp/preload_fork_no_preload.ini'
     private static final String PRELOAD_INI = '/tmp/preload_fork_preload.ini'
+    private static final String CRASH_PRELOAD_SCRIPT = '/tmp/preload_fork_crash_preload.php'
+    private static final String CRASH_PRELOAD_INI = '/tmp/preload_fork_crash_preload.ini'
     private static final String OTEL_CTX_READER = '/tmp/preload_fork_otel_ctx.php'
     private static final int WORKERS = 2
 
@@ -98,6 +100,9 @@ class PreloadMasterForkTests {
                 grep -v '^datadog.appsec.enabled' \$f > \${f%.ini}_no_appsec.ini
                 echo 'datadog.appsec.enabled=false' >> \${f%.ini}_no_appsec.ini
             done
+            printf '<?php\\nposix_setrlimit(POSIX_RLIMIT_CORE, 0, 0);\\nposix_kill(posix_getpid(), 11);\\n' \
+                > ${CRASH_PRELOAD_SCRIPT}
+            sed 's#^opcache.preload=.*#opcache.preload=${CRASH_PRELOAD_SCRIPT}#' ${PRELOAD_INI} > ${CRASH_PRELOAD_INI}
             """)
         CONTAINER.copyFileToContainer(
                 org.testcontainers.utility.MountableFile.forHostPath(writeOtelCtxReader()),
@@ -313,12 +318,14 @@ class PreloadMasterForkTests {
             assert !traces.any { it.first().metrics?.get('_dd.appsec.enabled') }:
                     "precondition: AppSec should be disabled"
             int spans = traces.sum { it.size() } as int
+            // Not the spans of the master's preload request, which its root sidecar may still report.
+            Set<String> runtimeIds = traces.collect { it.first().meta['runtime-id'] as String }.toSet()
 
             double counted = 0
             long deadline = System.currentTimeMillis() + 40_000
             while (System.currentTimeMillis() < deadline) {
-                counted += TelemetryHelpers.filterMessages(CONTAINER.drainTelemetry(1000),
-                        TelemetryHelpers.GenerateMetrics)
+                List<Map> fromWorkers = CONTAINER.drainTelemetry(1000).findAll { it.runtime_id in runtimeIds }
+                counted += TelemetryHelpers.filterMessages(fromWorkers, TelemetryHelpers.GenerateMetrics)
                         .collectMany { it.series }
                         .findAll { it.namespace == 'tracers' && it.name == 'spans_created' }
                         .sum { it.points.sum { p -> (p as List)[1] as double } } ?: 0
@@ -371,6 +378,70 @@ class PreloadMasterForkTests {
             assert launchRc == 0: "${phase(preload)}: php-fpm did not return after daemonizing (exit code ${launchRc})"
             assert results.every { it.status == 200 && (it.ms as long) < 4000 }:
                     "${phase(preload)}: slow, failed or hung requests: ${results}"
+        }
+    }
+
+    @Test
+    @Order(12)
+    void 'a crash inside the preload request is reported'() {
+        // Subprocess mode only: in thread mode, the process hosting the listener reports none of its crashes,
+        // preloading or not (its receiver execs /proc/self/exe, which is php there).
+        CONTAINER.drainTelemetry(500)
+        int launchRc = launchFpm(FPM_ENV, CRASH_PRELOAD_INI, 15)
+        assert launchRc == 139: "php-fpm should die of SIGSEGV while preloading (exit code ${launchRc})"
+        assert waitForCrashReport(30): 'no crash report for the crash inside the preload request'
+    }
+
+    @Test
+    @Order(13)
+    void 'telemetry of the preload request is delivered'() {
+        // Only the master runs a request: no request is sent to the workers.
+        String service = 'preload-fork-master'
+        exec('pkill -9 -f "[d]atadog-ipc-helper" || true')
+        CONTAINER.drainTelemetry(500)
+        fpm.restart(FPM_ENV + [DD_SERVICE: service], PRELOAD_INI)
+        List<Map> fromMaster = []
+        long deadline = System.currentTimeMillis() + 70_000
+        while (!fromMaster && System.currentTimeMillis() < deadline) {
+            fromMaster = CONTAINER.drainTelemetry(1000).findAll { it.application?.service_name == service }
+        }
+        log.info('Telemetry of the preload request: {}', fromMaster.collect { [it.runtime_id, it.request_type] })
+        assert fromMaster: "no telemetry for service ${service}, which only the master's preload request has"
+    }
+
+    @Test
+    @Order(14)
+    void 'the root sidecar started by the preload request exits after its idle linger'() {
+        startFpm(true, FPM_ENV + [_DD_DEBUG_SIDECAR_IDLE_LINGER_TIME_SECS: '2'], false)
+        Set<String> rootSidecars = rootSidecarPids()
+        long deadline = System.currentTimeMillis() + 10_000
+        while (rootSidecars && System.currentTimeMillis() < deadline) {
+            Thread.sleep(250)
+            rootSidecars = rootSidecarPids()
+        }
+        assert rootSidecars.isEmpty(): "root sidecars still running 10 s after preloading: ${rootSidecars}"
+    }
+
+    @Test
+    @Order(15)
+    void 'per-pool AppSec enablement applies to workers'() {
+        // php.ini enables AppSec and the pool disables it, then the reverse.
+        [true, false].each { boolean iniEnabled ->
+            exec("cp ${PhpFpm.POOL_CONF}.bak ${PhpFpm.POOL_CONF}")
+            fpm.setPoolValue('pm.max_children', WORKERS as String)
+            exec("echo 'php_admin_value[datadog.appsec.enabled] = ${iniEnabled ? 0 : 1}' >> ${PhpFpm.POOL_CONF}")
+            [false, true].each { boolean preload ->
+                startFpm(preload, FPM_ENV, true, iniEnabled)
+                Trace trace = CONTAINER.traceFromRequest('/hello.php') { HttpResponse<InputStream> resp ->
+                    assert resp.statusCode() == 200
+                }
+                def enabled = trace.first().metrics?.get('_dd.appsec.enabled')
+                log.info('{}: php.ini AppSec enabled {}, pool disagrees; _dd.appsec.enabled={}',
+                        phase(preload), iniEnabled, enabled)
+                assert ((enabled as Integer) == 1) == !iniEnabled:
+                        "${phase(preload)}: the pool's datadog.appsec.enabled=${iniEnabled ? 0 : 1} was not applied " +
+                        "(_dd.appsec.enabled=${enabled})"
+            }
         }
     }
 
