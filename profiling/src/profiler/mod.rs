@@ -896,6 +896,7 @@ pub enum UploadMessage {
 }
 
 const COW_EVAL: Cow<str> = Cow::Borrowed("[eval]");
+const COW_PHP: Cow<str> = Cow::Borrowed("[PHP]");
 
 const DDPROF_TIME: &str = "ddprof_time";
 const DDPROF_UPLOAD: &str = "ddprof_upload";
@@ -1251,6 +1252,8 @@ impl Profiler {
     /// If heap live profiling is enabled, the allocation is tracked for later
     /// cancellation when freed.
     ///
+    /// If `execute_data` is null, the sample gets a single `[PHP]` frame.
+    ///
     /// # Safety
     /// `execute_data` must be null or a valid pointer provided by the engine.
     /// The profiler walks the execution frames reachable through it.
@@ -1263,7 +1266,22 @@ impl Profiler {
         alloc_size: i64,
         interrupt_count: Option<u32>,
     ) {
-        let result = self.collect_stack_sample_timed(execute_data);
+        let result = if execute_data.is_null() {
+            // The allocation hooks do not filter on current_execute_data, as
+            // that would add a branch to the allocator hot path. It is null
+            // outside of userland, e.g. in RINIT, while compiling the main
+            // script, or in RSHUTDOWN, so attribute these to a fake frame.
+            Ok((
+                Backtrace::new(vec![ZendFrame {
+                    function: COW_PHP,
+                    file: None,
+                    line: 0,
+                }]),
+                None,
+            ))
+        } else {
+            self.collect_stack_sample_timed(execute_data)
+        };
         match result {
             Ok((frames, cpu_now)) => {
                 let depth = frames.len();

@@ -361,20 +361,17 @@ unsafe fn alloc_prof_malloc_impl<const CUSTOM: bool>(len: size_t) -> *mut c_void
         ptr
     };
 
-    // during startup, minit, rinit, ... current_execute_data is null
-    // we are only interested in allocations during userland operations
-    #[cfg(php_zts)]
-    let execute_data = current_execute_data_from_cache(ls_cache);
-    #[cfg(not(php_zts))]
-    let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
-    if execute_data.is_null() {
-        return ptr;
-    }
-
     let Some(len) = allocation_size_class(len) else {
         return ptr;
     };
     if ProfilerGlobals::should_collect(globals, len) {
+        // Only read current_execute_data once a sample is taken. It is null
+        // outside of userland (startup, rinit, compiling the main script,
+        // rshutdown, ...); the stack walk reports those samples as `[PHP]`.
+        #[cfg(php_zts)]
+        let execute_data = current_execute_data_from_cache(ls_cache);
+        #[cfg(not(php_zts))]
+        let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
         collect_allocation(
             unsafe { &(*globals).interrupt_count },
             execute_data,
@@ -560,14 +557,7 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
         untrack_allocation(prev_ptr);
     }
 
-    #[cfg(php_zts)]
-    let execute_data = current_execute_data_from_cache(ls_cache);
-    #[cfg(not(php_zts))]
-    let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
-
-    // during startup, minit, rinit, ... current_execute_data is null
-    // we are only interested in allocations during userland operations
-    if execute_data.is_null() || ptr.is_null() {
+    if ptr.is_null() {
         return ptr;
     }
 
@@ -575,6 +565,13 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
         return ptr;
     };
     if ProfilerGlobals::should_collect(globals, len) {
+        // Only read current_execute_data once a sample is taken. It is null
+        // outside of userland (startup, rinit, compiling the main script,
+        // rshutdown, ...); the stack walk reports those samples as `[PHP]`.
+        #[cfg(php_zts)]
+        let execute_data = current_execute_data_from_cache(ls_cache);
+        #[cfg(not(php_zts))]
+        let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
         collect_allocation(
             unsafe { &(*globals).interrupt_count },
             execute_data,
