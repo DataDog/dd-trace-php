@@ -2,9 +2,15 @@
 
 // Prints how many times the integration read each producer's cluster id from librdkafka, for how
 // many produces, and how many of their checkpoints were tagged with one.
+// spl_object_hash() is deprecated in PHP 8.6; spl_object_id() requires PHP 7.2+.
+function objectKey($obj)
+{
+    return function_exists('spl_object_id') ? spl_object_id($obj) : spl_object_hash($obj);
+}
+
 $reads = [];
 \DDTrace\install_hook('DDTrace\Internal\kafka_cluster_id', function (\DDTrace\HookData $hook) use (&$reads) {
-    $client = spl_object_hash($hook->args[0]);
+    $client = objectKey($hook->args[0]);
     $reads[$client] = ($reads[$client] ?? 0) + 1;
 });
 $tagged = 0;
@@ -36,7 +42,7 @@ function produce($name, $count, $label = null)
 {
     global $producers, $reads, $tagged;
     list($producer, $topic) = $producers[$name];
-    $client = spl_object_hash($producer);
+    $client = objectKey($producer);
     $readsBefore = $reads[$client] ?? 0;
     $taggedBefore = $tagged;
     for ($i = 0; $i < $count; $i++) {
