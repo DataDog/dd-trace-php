@@ -151,13 +151,14 @@ mod frameless {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     mod trampoline {
         use crate::profiling::bindings::{
-            zend_flf_functions, zend_flf_handlers, zend_frameless_function_info,
+            ddog_php_prof_has_disabled_functions, zend_flf_functions, zend_flf_handlers,
+            zend_frameless_function_info,
         };
         use crate::profiling::module_globals;
         use crate::profiling::wall_time::collect_time_if_enabled;
         use crate::profiling::zend;
         use dynasmrt::{dynasm, DynasmApi, ExecutableBuffer};
-        use log::error;
+        use log::{error, warn};
         use std::ffi::c_void;
         use std::sync::atomic::Ordering;
 
@@ -174,6 +175,12 @@ mod frameless {
         static mut BUFFER: Option<ExecutableBuffer> = None;
 
         pub unsafe fn install() {
+            if ddog_php_prof_has_disabled_functions() {
+                warn!(
+                    "`disable_functions` is set. Disabling a PHP frameless function will crash due to an upstream PHP bug. If you experience a crash, please open an issue at https://github.com/DataDog/dd-trace-php/issues"
+                );
+            }
+
             // Collect frameless functions ahead of time to batch-process them.
             // Otherwise we get a new memory page per function.
             let mut originals = Vec::new();

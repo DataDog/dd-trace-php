@@ -246,6 +246,13 @@ void ddog_php_prof_zend_mm_set_custom_handlers(zend_mm_heap *heap,
 #endif
 }
 
+#if CFG_FRAMELESS
+bool ddog_php_prof_has_disabled_functions(void) {
+    const char *disabled = zend_ini_string("disable_functions", sizeof("disable_functions") - 1, 0);
+    return disabled && *disabled != '\0';
+}
+#endif
+
 zend_execute_data* ddog_php_prof_get_current_execute_data() {
     return EG(current_execute_data);
 }

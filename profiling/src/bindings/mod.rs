@@ -398,6 +398,12 @@ extern "C" {
     pub fn ddog_php_prof_is_post_startup() -> bool;
 }
 
+#[cfg(php_frameless)]
+extern "C" {
+    /// Returns true if the `disable_functions` INI setting is non-empty.
+    pub fn ddog_php_prof_has_disabled_functions() -> bool;
+}
+
 use crate::profiling::config::ConfigId;
 pub use zend_module_dep as ModuleDep;
 
