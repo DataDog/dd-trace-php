@@ -35,7 +35,12 @@ static inline void dd_uhook_callback_ensure_scope(dd_uhook_callback *cb, zend_ex
         if (scope != cb->fcc.called_scope) {
 apply_scope:
             dd_uhook_callback_apply_scope(cb, scope);
-            has_this = !cb->is_static && getThis() != NULL;
+            if (cb->is_static) {
+                // A static or internal-function callback is never rebound to the hooked object:
+                // dd_uhook_callback_apply_scope() has already set fcc up completely.
+                return;
+            }
+            has_this = getThis() != NULL;
         } else {
             has_this = getThis() != NULL;
         }

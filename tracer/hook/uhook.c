@@ -95,7 +95,13 @@ typedef struct {
 void dd_uhook_callback_apply_scope(dd_uhook_callback *cb, zend_class_entry *scope) {
     if (!cb->fcc.function_handler) {
         zend_function *func = (zend_function *) zend_get_closure_method_def(cb->closure);
-        cb->is_static = !scope || (func->common.fn_flags & ZEND_ACC_STATIC);
+        // A closure over an internal function (e.g. strlen(...) or Closure::fromCallable([$obj, 'internalMethod']))
+        // must never be detached from its zend_closure: it has no op_array (op_array.cache_size aliases
+        // zend_internal_function.handler) and zend_closure_internal_handler() recovers the closure object through
+        // ZEND_CLOSURE_OBJECT(EX(func)), which is out of bounds for our copy. There is no scope-dependent compiled
+        // state to rebind either, so call the closure's own zend_function, with the object it is bound to.
+        bool is_internal = func->type != ZEND_USER_FUNCTION;
+        cb->is_static = !scope || (func->common.fn_flags & ZEND_ACC_STATIC) || is_internal;
         if (!cb->is_static) {
             memcpy(&cb->func, func, sizeof(zend_function));
             int cache_size = func->op_array.cache_size;
@@ -112,6 +118,17 @@ void dd_uhook_callback_apply_scope(dd_uhook_callback *cb, zend_class_entry *scop
 #endif
         if (cb->is_static) {
             cb->fcc.called_scope = func->common.scope;
+            // def is emalloc'd, so fcc.object must be defined here: a static callback has no $this, an
+            // internal one keeps the object its closure is bound to.
+            cb->fcc.object = NULL;
+            if (is_internal) {
+                zval closure_zv;
+                ZVAL_OBJ(&closure_zv, cb->closure);
+                zval *this_ptr = zend_get_closure_this_ptr(&closure_zv);
+                if (Z_TYPE_P(this_ptr) == IS_OBJECT) {
+                    cb->fcc.object = Z_OBJ_P(this_ptr);
+                }
+            }
             return;
         }
     }
