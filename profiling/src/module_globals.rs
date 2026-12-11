@@ -25,14 +25,14 @@ use crate::profiling::allocation::allocation_le83::ZendMMState;
 pub struct ProfilerGlobals {
     /// Wrapped in `Cell` to prevent torn reads/writes when allocation hooks
     /// are called re-entrantly during `rinit()`/`rshutdown()`.
-    /// Placed first (with `heap` last) so `zend_mm_state.heap` and
+    /// Placed first (with hot fields last) so `zend_mm_state`'s hot fields and
     /// `allocation_profiling_stats.next_sample` share one cache line.
     pub zend_mm_state: Cell<ZendMMState>,
 
     /// Per-thread allocation sampling state. Kept in PHP globals so allocator
     /// hooks can reuse an already-resolved TSRM cache instead of accessing Rust TLS,
     /// and placed immediately after `zend_mm_state` so `next_sample` sits right
-    /// after `zend_mm_state.heap`.
+    /// after `zend_mm_state`'s hot fields.
     pub allocation_profiling_stats: UnsafeCell<MaybeUninit<allocation::AllocationProfilingStats>>,
 
     /// Number of profiler time interrupts pending for this PHP thread.
@@ -65,15 +65,24 @@ pub struct ProfilerGlobals {
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     // Cell, UnsafeCell, and MaybeUninit are all #[repr(transparent)].
-    let heap_offset = core::mem::offset_of!(ProfilerGlobals, zend_mm_state)
-        + core::mem::offset_of!(ZendMMState, heap);
+    let mm_state = core::mem::offset_of!(ProfilerGlobals, zend_mm_state);
+    let realloc_offset = mm_state + core::mem::offset_of!(ZendMMState, orig_mm_realloc);
+    let free_offset = mm_state + core::mem::offset_of!(ZendMMState, orig_mm_free);
+    let heap_offset = mm_state + core::mem::offset_of!(ZendMMState, heap);
+    let alloc_offset = mm_state + core::mem::offset_of!(ZendMMState, orig_mm_alloc);
     let next_sample_offset = core::mem::offset_of!(ProfilerGlobals, allocation_profiling_stats)
         + core::mem::offset_of!(allocation::AllocationProfilingStats, next_sample);
 
-    // Ensure `heap` and `next_sample` occupy one 16-byte-aligned 16-byte block
-    // so any 16-byte-aligned `pemalloc` allocation keeps them in one cache line.
+    // Zero-padding hot tail: [orig_mm_realloc, orig_mm_free, heap, orig_mm_alloc | next_sample].
+    // Keeping `heap` 16-byte aligned guarantees `(heap, orig_mm_alloc)` stay in
+    // one cache line on 16-byte-aligned `pemalloc` allocations and pairs
+    // `(orig_mm_free, heap)` and `(heap, orig_mm_alloc)` for ARM64 `ldp`.
     assert!(heap_offset % 16 == 0);
-    assert!(next_sample_offset == heap_offset + 8);
+    assert!(realloc_offset + 8 == free_offset);
+    assert!(free_offset + 8 == heap_offset);
+    assert!(alloc_offset == heap_offset + 8);
+    assert!(next_sample_offset == alloc_offset + 8);
+    assert!(next_sample_offset + 8 - realloc_offset <= 64);
 };
 
 #[cfg(php_zts)]
