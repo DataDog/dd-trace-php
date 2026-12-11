@@ -1,7 +1,7 @@
 --TEST--
 AppSec is enabled in the first request after the preload request
 --DESCRIPTION--
-AppSec decides its enablement once, in the preload request: its teardown makes the first request decide again.
+Smoke test: it passes without the preload teardown too. preload_appsec_backoff.phpt is the one that needs the teardown.
 Needs OPcache, so it only runs where OPcache is built in (PHP 8.5+): the appsec test runner loads no opcache.so.
 --SKIPIF--
 <?php

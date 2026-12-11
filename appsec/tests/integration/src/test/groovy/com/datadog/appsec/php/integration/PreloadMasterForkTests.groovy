@@ -487,6 +487,10 @@ class PreloadMasterForkTests {
             } else {
                 // The preload request runs the full init in the root master, which starts a root sidecar;
                 // its teardown closes the master's connection, and the sidecar exits after its idle linger.
+                // A short linger may end before this check.
+                if (!env.containsKey('_DD_DEBUG_SIDECAR_IDLE_LINGER_TIME_SECS')) {
+                    assert rootSidecars: 'precondition: preload: no root sidecar, so the loop below checks nothing'
+                }
                 Set<String> connected = rootSidecars
                 long deadline = System.currentTimeMillis() + 5_000
                 while (connected && System.currentTimeMillis() < deadline) {

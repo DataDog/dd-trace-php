@@ -26,6 +26,7 @@ datadog.autoload_no_compile=1
 <?php
 // include, unlike file_get_contents, loads no integration
 echo json_encode(include __DIR__ . '/preload_first_request_init.state.php'), "\n";
+echo 'ffe config: ', json_encode(\DDTrace\ffe_has_config()), ' version ', \DDTrace\ffe_config_version(), "\n";
 
 \DDTrace\trace_function('preload_first_request_hooked', function (\DDTrace\SpanData $span) {
     $span->name = 'main.hooked';
@@ -50,7 +51,8 @@ echo $payload['attributes']['_dd.tags.process'] ?? 'no process tags', "\n";
 @unlink(__DIR__ . '/preload_first_request_init.state.php');
 ?>
 --EXPECTF--
-{"trace_enabled":true,"active_span":false,"traced":"preloaded.traced","last_error":"preloaded warning","api_class":true}
+{"trace_enabled":true,"active_span":false,"traced":"preloaded.traced","last_error":"preloaded warning","api_class":true,"ffe_loaded":true}
+ffe config: false version 0
 main.hooked
 main.manual
 entrypoint.basedir:opcache,entrypoint.name:preload_first_request_init,entrypoint.type:script,entrypoint.workdir:%s,runtime.sapi:cli%S

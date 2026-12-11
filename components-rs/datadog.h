@@ -274,6 +274,12 @@ bool ddog_ffe_has_config(void);
 uint64_t ddog_ffe_config_version(void);
 
 /**
+ * Forgets the configuration and its version, as in a new process. Unlike a removal, it logs
+ * nothing, and the next configuration is applied as "ready", not "recovered".
+ */
+void ddog_ffe_reset_config(void);
+
+/**
  * A non-empty `base_url` is fetched as given and never receives the API key.
  * Otherwise the managed endpoint of `site` is used, filtered to `env`.
  * The intervals must already be within the ranges accepted by the sidecar.
@@ -764,9 +770,8 @@ ddog_MaybeError datadog_crashtracker_init(const struct ddog_Endpoint *endpoint,
                                           int32_t master_pid);
 
 /**
- * Disables the crashtracker initialized by the opcache preload request and forgets its spans,
- * traces and counters, so that a worker's crash report carries none of them. The next
- * `datadog_crashtracker_init` re-enables it. Returns whether it was initialized.
+ * Disables the preload request's crashtracker and forgets its spans, traces and counters; the
+ * next `datadog_crashtracker_init` re-enables it. Returns whether it was initialized.
  */
 bool datadog_crashtracker_reset_after_preload(void);
 

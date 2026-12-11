@@ -935,9 +935,8 @@ static void dd_drop_readers_after_preload(void) {
 }
 #endif
 
-// The preload request runs in the process that later forks the workers or serves the requests
-// (FPM master, Apache parent, CLI). Everything in dd_activate_once, dd_rinit_once and
-// ddtrace_first_rinit runs again after it: each step must be idempotent or be undone here.
+// The preload request runs in the process that forks the workers or serves requests (FPM master, Apache parent, CLI).
+// The once-only init runs again after it: each of its steps must be idempotent or be undone here.
 static void dd_reset_once_state_after_preload(void) {
     if (datadog_disable == 1) {
         return;
@@ -951,7 +950,7 @@ static void dd_reset_once_state_after_preload(void) {
 #endif
 #ifdef TRACER
     bool tracer_reset = ddtrace_reset_after_preload();
-    LOG(DEBUG, "Preload teardown: reset tracer state%s", tracer_reset ? "" : "; the background sender could not be joined");
+    LOG(DEBUG, "Preload teardown: reset tracer state%s", tracer_reset ? "" : "; the background sender is busy and keeps running");
 #endif
 #if defined(SIDECAR) && !defined(_WIN32)
     bool crashtracker_disabled = datadog_crashtracker_reset_after_preload();

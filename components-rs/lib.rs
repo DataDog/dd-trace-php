@@ -495,14 +495,14 @@ fn crashtracker_init_or_reconfigure(
     if CRASHTRACKER_INITIALIZED.load(Ordering::Acquire) {
         return libdd_crashtracker::reconfigure(config, receiver_config, metadata);
     }
-    libdd_crashtracker::init(config, receiver_config, metadata)?;
+    let result = libdd_crashtracker::init(config, receiver_config, metadata);
+    // Even on failure: it can't register its signal handlers again once it tried.
     CRASHTRACKER_INITIALIZED.store(true, Ordering::Release);
-    Ok(())
+    result
 }
 
-/// Disables the crashtracker initialized by the opcache preload request and forgets its spans,
-/// traces and counters, so that a worker's crash report carries none of them. The next
-/// `datadog_crashtracker_init` re-enables it. Returns whether it was initialized.
+/// Disables the preload request's crashtracker and forgets its spans, traces and counters; the
+/// next `datadog_crashtracker_init` re-enables it. Returns whether it was initialized.
 #[cfg(unix)]
 #[no_mangle]
 pub extern "C" fn datadog_crashtracker_reset_after_preload() -> bool {

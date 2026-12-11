@@ -1007,9 +1007,8 @@ void datadog_sidecar_shutdown(void) {
     datadog_sidecar_active_mode = DD_SIDECAR_CONNECTION_NONE;
 }
 
-// Closes every fd connected by the preload request: the peer credentials of a connection stay those of the process
-// which connected (root, for a root master) after the workers' setuid. Sends nothing. The next datadog_sidecar_setup()
-// connects again. Keeps datadog_sidecar_master_pid and the thread-mode listener, which children connect to.
+// Closes the preload request's connections: they keep the credentials of the (root) master after the workers' setuid.
+// Keeps datadog_sidecar_master_pid and the thread-mode listener, which children connect to.
 void datadog_sidecar_reset_after_preload(void) {
 #ifdef __linux__
     dd_sidecar_cancel_retry();

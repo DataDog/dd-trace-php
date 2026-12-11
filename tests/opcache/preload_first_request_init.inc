@@ -38,6 +38,8 @@ try {
 }
 @trigger_error('preloaded warning', E_USER_WARNING);
 \DDTrace\flush();
+// Feature flag configurations are per process: the workers get their own
+$ffeLoaded = \DDTrace\Testing\ffe_load_config('{"createdAt":"2024-01-01T00:00:00Z","environment":{"name":"test"},"flags":{}}');
 
 file_put_contents(__DIR__ . '/preload_first_request_init.state.php', '<?php return ' . var_export([
     'trace_enabled' => \dd_trace_env_config('DD_TRACE_ENABLED'),
@@ -45,4 +47,5 @@ file_put_contents(__DIR__ . '/preload_first_request_init.state.php', '<?php retu
     'traced' => $traced,
     'last_error' => error_get_last()['message'] ?? null,
     'api_class' => $apiClass,
+    'ffe_loaded' => $ffeLoaded,
 ], true) . ';');

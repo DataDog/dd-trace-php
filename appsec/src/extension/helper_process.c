@@ -230,7 +230,7 @@ bool dd_appsec_maybe_enable_helper(
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     bool *nonnull appsec_activation, bool *nonnull appsec_conf)
 {
-    dd_appsec_rinit_once();
+    dd_appsec_check_enabled();
 
     if (DDAPPSEC_G(enabled) == APPSEC_FULLY_DISABLED ||
         get_global_DD_APPSEC_TESTING()) {
