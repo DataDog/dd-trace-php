@@ -43,11 +43,13 @@ class Slim48Tests extends AbstractSlimAppsecTests {
     @Override
     boolean isAllowUnenumeratedRoutes() { false }
 
-    // Mirrors tests/Frameworks/Slim/Version_4_8/app/routes.php.
+    // Mirrors tests/Frameworks/Slim/Version_4_8/app/routes.php, after
+    // RFC-1125 normalization applied by registerSlimEndpoints.
     @Override
     List<List<String>> getExpectedEndpoints() {
         [
-                ['/{routes:.*}', 'OPTIONS', 'OPTIONS /{routes:.*}'],
+                ['/{routes}', 'OPTIONS', 'OPTIONS /{routes}'],
+                ['/', 'OPTIONS', 'OPTIONS /'],
                 ['/', 'GET', 'GET /'],
                 ['/users', 'GET', 'GET /users'],
                 ['/users/{id}', 'GET', 'GET /users/{id}'],
@@ -56,8 +58,9 @@ class Slim48Tests extends AbstractSlimAppsecTests {
                 ['/error', 'GET', 'GET /error'],
                 ['/parameterized/{value}', 'GET', 'GET /parameterized/{value}'],
                 ['/dynamic-path/{param01}', 'GET', 'GET /dynamic-path/{param01}'],
-                ['/dynamic_route/{param01}[/static/{param02}]', 'GET',
-                 'GET /dynamic_route/{param01}[/static/{param02}]'],
+                ['/dynamic_route/{param01}', 'GET', 'GET /dynamic_route/{param01}'],
+                ['/dynamic_route/{param01}/static/{param02}', 'GET',
+                 'GET /dynamic_route/{param01}/static/{param02}'],
                 ['/rasp', 'GET', 'GET /rasp'],
                 ['/multi-method', 'GET', 'GET /multi-method'],
                 ['/multi-method', 'POST', 'POST /multi-method'],

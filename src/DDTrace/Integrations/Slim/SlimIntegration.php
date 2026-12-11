@@ -15,6 +15,14 @@ class SlimIntegration extends Integration
     const NAME = 'slim';
 
     /**
+     * Slim 4's configured base path (RouteCollector::getBasePath), captured at
+     * dispatch so Route::prepare can strip it from REQUEST_URI before replay.
+     * Slim matches the base-path-stripped path; without this the replay regex
+     * fails and the normalizer silently falls back on mounted applications.
+     */
+    public static $slim4BasePath = null;
+
+    /**
      * Add instrumentation to Slim requests
      */
     public static function init(): int
@@ -82,7 +90,7 @@ class SlimIntegration extends Integration
                                     $_SERVER['REQUEST_METHOD'] . ' ' . ($return->getName() ?: $return->getPattern());
                             }
 
-                            SlimIntegration::registerSlimEndpoints($router);
+                            SlimIntegration::registerSlimEndpoints($router, 3);
                         }
                     );
 
@@ -91,8 +99,26 @@ class SlimIntegration extends Integration
                     \DDTrace\hook_method(
                         'Slim\\Route',
                         'prepare',
-                        static function ($route, $scope, $args) {
-                            SlimIntegration::pushPathParams($args[1] ?? null);
+                        static function ($route, $scope, $args) use ($rootSpan) {
+                            $arguments = isset($args[1]) && \is_array($args[1]) ? $args[1] : [];
+
+                            // Set the normalized route before pushing path params: a WAF
+                            // match inside push_addresses bails out via E_ERROR, so code
+                            // after the push does not run on blocked requests.
+                            if (SlimIntegration::apiSecurityEnabled() && \is_object($route)
+                                && \method_exists($route, 'getPattern')
+                                && isset($args[0]) && \is_object($args[0])
+                                && \method_exists($args[0], 'getUri')) {
+                                SlimIntegration::setNormalizedRoute(
+                                    $rootSpan,
+                                    $route->getPattern(),
+                                    $arguments,
+                                    (string) $args[0]->getUri()->getPath(),
+                                    3
+                                );
+                            }
+
+                            SlimIntegration::pushPathParams($arguments);
                         }
                     );
                 }
@@ -106,7 +132,11 @@ class SlimIntegration extends Integration
                             $route = $return;
                             $rootSpan->attributes[Tag::HTTP_ROUTE] = $route->getPattern();
 
-                            SlimIntegration::registerSlimEndpoints($router);
+                            if (\method_exists($router, 'getBasePath')) {
+                                SlimIntegration::$slim4BasePath = (string) $router->getBasePath();
+                            }
+
+                            SlimIntegration::registerSlimEndpoints($router, 4);
                         }
                     );
 
@@ -115,8 +145,33 @@ class SlimIntegration extends Integration
                     \DDTrace\hook_method(
                         'Slim\\Routing\\Route',
                         'prepare',
-                        static function ($route, $scope, $args) {
-                            SlimIntegration::pushPathParams($args[0] ?? null);
+                        static function ($route, $scope, $args) use ($rootSpan) {
+                            $arguments = isset($args[0]) && \is_array($args[0]) ? $args[0] : [];
+
+                            // Set the normalized route before pushing path params: a WAF
+                            // match inside push_addresses bails out via E_ERROR, so code
+                            // after the push does not run on blocked requests.
+                            if (SlimIntegration::apiSecurityEnabled() && \is_object($route)
+                                && \method_exists($route, 'getPattern')) {
+                                $requestPath = SlimIntegration::requestPathFromServer();
+                                if ($requestPath !== null) {
+                                    // Slim 4's RouteResolver::computeRoutingResults rawurldecodes
+                                    // the URI before dispatching to FastRoute, so the normalizer
+                                    // must replay on the decoded path to see the same subject.
+                                    $requestPath = \rawurldecode(
+                                        SlimIntegration::stripSlim4BasePath($requestPath)
+                                    );
+                                    SlimIntegration::setNormalizedRoute(
+                                        $rootSpan,
+                                        $route->getPattern(),
+                                        $arguments,
+                                        $requestPath,
+                                        4
+                                    );
+                                }
+                            }
+
+                            SlimIntegration::pushPathParams($arguments);
                         }
                     );
                 }
@@ -209,8 +264,10 @@ class SlimIntegration extends Integration
      * already folded into getPattern() by Slim at registration time.
      *
      * @param \Slim\Router|\Slim\Routing\RouteCollector $router
+     * @param int $majorVersion Slim major version (3 or 4), forwarded to the
+     *                          normalizer so per-version percent-escape rules apply.
      */
-    public static function registerSlimEndpoints($router)
+    public static function registerSlimEndpoints($router, int $majorVersion = 4)
     {
         if (\DDTrace\are_endpoints_collected()) {
             return;
@@ -218,11 +275,81 @@ class SlimIntegration extends Integration
 
         foreach ($router->getRoutes() as $route) {
             $pattern = $route->getPattern();
+            $expansions = \DDTrace\Util\RouteNormalizer::expandSlimPattern($pattern, $majorVersion);
+            if (!$expansions) {
+                // Pattern we cannot parse; fall back to the raw pattern so the
+                // route still shows up in telemetry.
+                $expansions = [$pattern];
+            }
             foreach ($route->getMethods() as $method) {
-                \DDTrace\add_endpoint($pattern, 'http.request', $method . ' ' . $pattern, $method);
+                foreach ($expansions as $expanded) {
+                    \DDTrace\add_endpoint(
+                        $expanded,
+                        'http.request',
+                        $method . ' ' . $expanded,
+                        $method
+                    );
+                }
             }
         }
 
         \DDTrace\flush_endpoints();
+    }
+
+    /**
+     * Resolve the normalized route per RFC-1125 from the Slim pattern, the
+     * arguments the router bound and the request path, and set it on the root
+     * span when non-null. API-Security-gated by the caller.
+     *
+     * @param \DDTrace\RootSpanData $rootSpan
+     * @param int                   $majorVersion Slim major version (3 or 4),
+     *                                            forwarded to the normalizer.
+     */
+    public static function setNormalizedRoute($rootSpan, string $pattern, array $arguments, string $requestPath, int $majorVersion = 4)
+    {
+        $normalized = \DDTrace\Util\RouteNormalizer::normalizeFromSlim($pattern, $arguments, $requestPath, $majorVersion);
+        if ($normalized !== null) {
+            $rootSpan->attributes[Tag::APPSEC_NORMALIZED_ROUTE] = $normalized;
+        }
+    }
+
+    /**
+     * Current request path, without the query string. Slim 4's Route::prepare
+     * does not receive the request, so we read $_SERVER['REQUEST_URI'] which
+     * every SAPI the project exercises (FPM, apache2handler, cli-server,
+     * cgi-fcgi) populates with the dispatched path.
+     */
+    public static function requestPathFromServer()
+    {
+        $uri = $_SERVER['REQUEST_URI'] ?? null;
+        if (!\is_string($uri) || $uri === '') {
+            return null;
+        }
+        $q = strpos($uri, '?');
+        return $q === false ? $uri : substr($uri, 0, $q);
+    }
+
+    /**
+     * Strip the Slim 4 application's configured base path from a request
+     * path. Slim matches the base-path-stripped path; REQUEST_URI keeps the
+     * prefix.
+     */
+    public static function stripSlim4BasePath(string $path): string
+    {
+        $basePath = self::$slim4BasePath;
+        if (!\is_string($basePath) || $basePath === '' || $basePath === '/') {
+            return $path;
+        }
+        if (\strpos($path, $basePath) !== 0) {
+            return $path;
+        }
+        $stripped = \substr($path, \strlen($basePath));
+        return $stripped === '' ? '/' : $stripped;
+    }
+
+    public static function apiSecurityEnabled(): bool
+    {
+        return \function_exists('\datadog\appsec\is_enabled') && \datadog\appsec\is_enabled()
+            && \dd_trace_env_config("DD_API_SECURITY_ENABLED");
     }
 }
