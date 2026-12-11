@@ -763,6 +763,13 @@ ddog_MaybeError datadog_crashtracker_init(const struct ddog_Endpoint *endpoint,
                                           ddog_crasht_Metadata metadata,
                                           int32_t master_pid);
 
+/**
+ * Disables the crashtracker initialized by the opcache preload request and forgets its spans,
+ * traces and counters, so that a worker's crash report carries none of them. The next
+ * `datadog_crashtracker_init` re-enables it. Returns whether it was initialized.
+ */
+bool datadog_crashtracker_reset_after_preload(void);
+
 uint64_t dd_fnv1a_64(const uint8_t *data, uintptr_t len);
 
 /**

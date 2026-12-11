@@ -498,6 +498,14 @@ static ddog_SidecarTransport *dd_sidecar_connect_transport(bool as_worker) {
 
     ddog_SidecarTransport *sidecar_transport;
     if (as_worker) {
+        if (datadog_in_preload_request()) {
+            // The first peer of the in-process listener pins the identity it serves for the life of the process, and
+            // workers inherit that: a root master would lock out every worker. So preloading does not connect.
+            if (ddog_sidecar_is_master_listener_active()) {
+                datadog_sidecar_active_mode = DD_SIDECAR_CONNECTION_THREAD;
+            }
+            return NULL;
+        }
         // The parent might have exited when this is reached. No need for an error-level message here, that's expected. Handle it gracefully.
         ddog_MaybeError connect_worker_err = ddog_sidecar_connect_worker((int32_t)datadog_sidecar_master_pid, &sidecar_transport);
         if (connect_worker_err.tag == DDOG_OPTION_ERROR_SOME_ERROR) {
@@ -586,6 +594,10 @@ static void datadog_sidecar_setup_thread_mode() {
             return;
         }
 
+        if (datadog_in_preload_request()) {
+            return; // not connecting on purpose
+        }
+
         if (!is_child_process) {
             LOG(WARN, "Failed to connect to own master listener (PID=%d)", (int32_t)current_pid);
             return;
@@ -608,7 +620,7 @@ static void datadog_sidecar_setup_thread_mode() {
     LOG(INFO, "Started sidecar master listener thread (PID=%d)", datadog_sidecar_master_pid);
 
     DATADOG_G(sidecar) = dd_sidecar_connect(true);
-    if (!DATADOG_G(sidecar)) {
+    if (!DATADOG_G(sidecar) && !datadog_in_preload_request()) {
         LOG(WARN, "Failed to connect master process to sidecar");
     }
 }
@@ -992,6 +1004,47 @@ void datadog_sidecar_shutdown(void) {
         dd_free_endpoints();
     }
 
+    datadog_sidecar_active_mode = DD_SIDECAR_CONNECTION_NONE;
+}
+
+// Closes every fd connected by the preload request: the peer credentials of a connection stay those of the process
+// which connected (root, for a root master) after the workers' setuid. Sends nothing. The next datadog_sidecar_setup()
+// connects again. Keeps datadog_sidecar_master_pid and the thread-mode listener, which children connect to.
+void datadog_sidecar_reset_after_preload(void) {
+#ifdef __linux__
+    dd_sidecar_cancel_retry();
+    atomic_store(&dd_sidecar_retry_after_ns, 0);
+    dd_sidecar_liveness_t watch = atomic_exchange(&dd_sidecar_liveness, ((dd_sidecar_liveness_t){.fd = -1}));
+    if (watch.fd >= 0) {
+        close(watch.fd);
+    }
+    dd_sidecar_transport_generation = 0;
+#endif
+    if (DATADOG_G(sidecar)) {
+        // Drops the signal flush, which holds a dup of the connection.
+        dd_sidecar_disarm_signal_transport(DATADOG_G(sidecar));
+        datadog_sidecar_clear_reconnect_fn(&DATADOG_G(sidecar));
+        ddog_sidecar_transport_drop(DATADOG_G(sidecar));
+        DATADOG_G(sidecar) = NULL;
+    }
+#ifdef __linux__
+    // Single-threaded here: clear the slot even if another transport owned it.
+    datadog_signals_set_sidecar_flush(NULL, true);
+#endif
+#ifndef _WIN32
+    atomic_store(&dd_sidecar_signal_owner, 0);
+#endif
+#ifdef __APPLE__
+    atomic_store(&datadog_sidecar_crash_fd, -1);
+#endif
+
+    if (datadog_sidecar_instance_id) {
+        ddog_sidecar_instanceId_drop(datadog_sidecar_instance_id);
+        datadog_sidecar_instance_id = NULL;
+    }
+    if (datadog_endpoint) {
+        dd_free_endpoints();
+    }
     datadog_sidecar_active_mode = DD_SIDECAR_CONNECTION_NONE;
 }
 

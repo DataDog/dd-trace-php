@@ -200,9 +200,12 @@ void ddtrace_activate_once(void) {
                 // Set the default to 5000 so that BGS does not flush too often. The sidecar can flush more often, but the BGS is per process. Keep it higher to avoid too much load on the agent.
                 zai_config_change_default_ini(DATADOG_CONFIG_DD_TRACE_AGENT_FLUSH_INTERVAL, (zai_str) ZAI_STR_FROM_CSTR("5000"));
             }
-            ddtrace_coms_minit(get_global_DD_TRACE_AGENT_STACK_INITIAL_SIZE(),
-                               get_global_DD_TRACE_AGENT_MAX_PAYLOAD_SIZE(),
-                               get_global_DD_TRACE_AGENT_STACK_BACKLOG());
+            // Still initialized after preloading only if its writer could not be joined, and still uses the stacks.
+            if (!ddtrace_coms_is_initialized()) {
+                ddtrace_coms_minit(get_global_DD_TRACE_AGENT_STACK_INITIAL_SIZE(),
+                                   get_global_DD_TRACE_AGENT_MAX_PAYLOAD_SIZE(),
+                                   get_global_DD_TRACE_AGENT_STACK_BACKLOG());
+            }
             zend_string *testing_token = get_global_DD_TRACE_AGENT_TEST_SESSION_TOKEN();
             if (ZSTR_LEN(testing_token)) {
                 ddtrace_coms_set_test_session_token(ZSTR_VAL(testing_token), ZSTR_LEN(testing_token));
@@ -393,6 +396,7 @@ void ddtrace_mshutdown() {
     ddtrace_ffe_shutdown();
     zai_uhook_mshutdown();
     zai_hook_mshutdown();
+    ddtrace_telemetry_mshutdown();
     zai_line_hook_mshutdown();
 
     ddtrace_unregister_functions_and_classes();
@@ -481,6 +485,33 @@ void ddtrace_recreate_agent_config_reader(void) {
     if (datadog_endpoint) {
         DDTRACE_G(agent_config_reader) = ddog_agent_remote_config_reader_for_endpoint(datadog_endpoint);
     }
+}
+
+// Undoes ddtrace_first_rinit() and the per-process state of the preload request; see datadog_post_deactivate().
+// False if the background sender could not be stopped: ddtrace_first_rinit() must then not run again.
+bool ddtrace_reset_after_preload(void) {
+    bool sender_reset = true;
+#ifndef _WIN32
+    if (!get_global_DD_TRACE_SIDECAR_TRACE_SENDER()) {
+        sender_reset = ddtrace_coms_reset_after_preload();
+    }
+#endif
+    if (DDTRACE_G(agent_config_reader)) {
+        ddog_agent_remote_config_reader_drop(DDTRACE_G(agent_config_reader));
+        DDTRACE_G(agent_config_reader) = NULL;
+    }
+    if (DDTRACE_G(agent_rate_by_service)) {
+        zai_json_release_persistent_array(DDTRACE_G(agent_rate_by_service));
+        DDTRACE_G(agent_rate_by_service) = NULL;
+    }
+    if (sender_reset) {
+        dd_rinit_once_done = false;
+    }
+    ddtrace_ffe_reset_after_preload();
+#ifdef __linux__
+    ddtrace_otel_tid_fork_handler();
+#endif
+    return sender_reset;
 }
 
 static void dd_initialize_request(void) {

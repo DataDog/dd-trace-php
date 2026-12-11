@@ -431,7 +431,7 @@ pub unsafe extern "C" fn datadog_crashtracker_init(
                         datadog_sidecar::crashtracker::connect_to_sidecar_receiver,
                     )
                     .build()?;
-                return libdd_crashtracker::init(
+                return crashtracker_init_or_reconfigure(
                     config,
                     libdd_crashtracker::CrashtrackerReceiverConfig::default(),
                     metadata,
@@ -443,7 +443,7 @@ pub unsafe extern "C" fn datadog_crashtracker_init(
                 .resolve_frames(StacktraceCollection::EnabledWithSymbolsInReceiver)
                 .build()?;
             let receiver_config = datadog_sidecar::build_crashtracker_receiver_config(None, None)?;
-            libdd_crashtracker::init(config, receiver_config, metadata)
+            crashtracker_init_or_reconfigure(config, receiver_config, metadata)
         }
 
         // macOS can't open a fresh SOCK_SEQPACKET connection signal-safely, so reuse the
@@ -460,7 +460,7 @@ pub unsafe extern "C" fn datadog_crashtracker_init(
                 .unix_socket_path("datadog-sidecar-crashtracker".to_string())
                 .unix_socket_connector(reuse_sidecar_fd_connector)
                 .build()?;
-            libdd_crashtracker::init(
+            crashtracker_init_or_reconfigure(
                 config,
                 libdd_crashtracker::CrashtrackerReceiverConfig::default(),
                 metadata,
@@ -477,6 +477,43 @@ pub unsafe extern "C" fn datadog_crashtracker_init(
         Ok(()) => MaybeError::None,
         Err(e) => MaybeError::Some(Error::from(format!("{e:?}"))),
     }
+}
+
+#[cfg(unix)]
+static CRASHTRACKER_INITIALIZED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// `libdd_crashtracker::init` must not run twice in a process, nor in a fork child of an
+/// initialized one: its signal handlers stay registered. Later calls reconfigure and re-enable.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn crashtracker_init_or_reconfigure(
+    config: libdd_crashtracker::CrashtrackerConfiguration,
+    receiver_config: libdd_crashtracker::CrashtrackerReceiverConfig,
+    metadata: libdd_crashtracker::Metadata,
+) -> anyhow::Result<()> {
+    use std::sync::atomic::Ordering;
+    if CRASHTRACKER_INITIALIZED.load(Ordering::Acquire) {
+        return libdd_crashtracker::reconfigure(config, receiver_config, metadata);
+    }
+    libdd_crashtracker::init(config, receiver_config, metadata)?;
+    CRASHTRACKER_INITIALIZED.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Disables the crashtracker initialized by the opcache preload request and forgets its spans,
+/// traces and counters, so that a worker's crash report carries none of them. The next
+/// `datadog_crashtracker_init` re-enables it. Returns whether it was initialized.
+#[cfg(unix)]
+#[no_mangle]
+pub extern "C" fn datadog_crashtracker_reset_after_preload() -> bool {
+    if !CRASHTRACKER_INITIALIZED.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    libdd_crashtracker::disable();
+    let _ = libdd_crashtracker::clear_spans();
+    let _ = libdd_crashtracker::clear_traces();
+    let _ = libdd_crashtracker::reset_counters();
+    true
 }
 
 /// On macos we cannot easily create a new signal safe connection to the sidecar, so we reuse the

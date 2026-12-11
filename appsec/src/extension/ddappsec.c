@@ -134,12 +134,21 @@ void dd_appsec_mshutdown(void)
 
 void dd_appsec_zend_startup(void) { dd_request_abort_zend_ext_startup(); }
 
-static void _rinit_once(void) { _check_enabled(); }
+// Idempotent: decides only while unset. Not a pthread_once, so that the
+// preload teardown can unset it again.
+void dd_appsec_rinit_once(void) { _check_enabled(); }
 
-void dd_appsec_rinit_once(void)
+// The preload request ran in the process that forks the workers: each worker
+// connects again and decides the enablement from its own configuration.
+void dd_appsec_reset_after_preload(void)
 {
-    static pthread_once_t _rinit_once_control = PTHREAD_ONCE_INIT;
-    pthread_once(&_rinit_once_control, _rinit_once);
+    dd_helper_reset_after_preload();
+    dd_req_lifecycle_reset_after_preload();
+    dd_parse_user_collection_mode_rc(ZEND_STRL("undefined"));
+    DDAPPSEC_G(enabled) = APPSEC_UNSET_STATE;
+    DDAPPSEC_G(active) = false;
+    DDAPPSEC_G(to_be_configured) = true;
+    DDAPPSEC_G(skip_rshutdown) = false;
 }
 
 void dd_appsec_rinit(void)

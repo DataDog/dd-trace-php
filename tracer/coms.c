@@ -256,6 +256,10 @@ void ddtrace_coms_mshutdown(void) {
     dd_coms_initialized = false;
 }
 
+bool ddtrace_coms_is_initialized(void) {
+    return dd_coms_initialized;
+}
+
 static void dd_coms_stack_shutdown(void) {
     ddtrace_coms_stack_t *current_stack = atomic_load(&ddtrace_coms_globals.current_stack);
     if (current_stack) {
@@ -1494,6 +1498,22 @@ bool ddtrace_coms_flush_shutdown_writer_synchronous(void) {
         return true;
     }
     return false;
+}
+
+// As MSHUTDOWN: stops the writer and frees what ddtrace_coms_minit() and the writer allocated, so that both run again.
+// False if the writer could not be joined: it still uses all of it.
+bool ddtrace_coms_reset_after_preload(void) {
+    if (!dd_coms_initialized) {
+        return true;
+    }
+    if (!ddtrace_coms_flush_shutdown_writer_synchronous()) {
+        return false;
+    }
+    ddtrace_coms_mshutdown();
+    ddtrace_coms_curl_shutdown();
+    // The writer frees the stacks when it exits; not if it never started.
+    dd_coms_stack_shutdown();
+    return true;
 }
 
 bool ddtrace_coms_synchronous_flush(uint32_t timeout) {

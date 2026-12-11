@@ -23,6 +23,7 @@ void ddtrace_post_deactivate(void);
 void ddtrace_set_profiling_notify_enabled(bool enabled);
 #endif
 void ddtrace_recreate_agent_config_reader(void);
+bool ddtrace_reset_after_preload(void);
 
 // fork handling
 void ddtrace_internal_handle_fork(void);
