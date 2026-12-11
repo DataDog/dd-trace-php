@@ -243,10 +243,10 @@ mod frameless {
             for (i, offset) in offsets.iter().enumerate() {
                 let wrapper = buffer.as_ptr().add(offset.0) as *mut c_void;
                 *zend_flf_handlers.add(i) = wrapper;
-                let func = &mut **zend_flf_functions.add(i);
+                let func = &mut (**zend_flf_functions.add(i)).internal_function;
 
                 // We need to do copies of frameless_function_infos as they may be readonly memory
-                let original_info = func.internal_function.frameless_function_infos;
+                let original_info = func.frameless_function_infos;
                 if original_info != last_infos {
                     let info_size = infos.len();
                     let mut ptr = original_info;
@@ -259,7 +259,7 @@ mod frameless {
                         ptr = ptr.add(1);
                     }
                     last_infos = infos.as_ptr().add(info_size) as *mut _;
-                    func.internal_function.frameless_function_infos = last_infos;
+                    func.frameless_function_infos = last_infos;
                 }
                 let mut ptr = last_infos;
                 loop {

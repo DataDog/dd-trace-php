@@ -61,7 +61,7 @@ fn is_in_frankenphp_handle_request(execute_data: *mut zend_execute_data) -> bool
     let Some(execute_data) = (unsafe { execute_data.as_ref() }) else {
         return false;
     };
-    let Some(func) = (unsafe { execute_data.func.as_ref() }) else {
+    let Some(func) = (unsafe { execute_data.func() }) else {
         return false;
     };
     let Some(func) = extract_function_name(func) else {
@@ -703,7 +703,7 @@ unsafe extern "C" fn ddog_php_prof_compile_file(
 /// to run it.
 unsafe fn gc_reason() -> &'static str {
     let execute_data = zend::ddog_php_prof_get_current_execute_data();
-    let fname = || execute_data.as_ref()?.func.as_ref()?.name();
+    let fname = || execute_data.as_ref()?.func()?.name();
     match fname() {
         Some(name) if name == b"gc_collect_cycles" => "induced",
         _ => "engine",
