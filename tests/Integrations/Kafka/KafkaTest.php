@@ -107,6 +107,188 @@ class KafkaTest extends IntegrationTestCase
     }
 
     /**
+     * The integration reads a client's cluster id from librdkafka once a second, per client, and
+     * every time while the client has none.
+     */
+    public function testClusterIdCachedPerClient()
+    {
+        $output = $this->executeCli(
+            __DIR__ . '/scripts/cluster-id-cache.php',
+            self::DSM_ENV,
+            [],
+            'test-cluster-id',
+            true
+        );
+        $this->assertRegularExpression('/^connected: 1 reads for 5 produces, 5 tagged$/m', $output);
+        $this->assertRegularExpression('/^other bootstrap servers: 1 reads for 5 produces, 5 tagged$/m', $output);
+        $this->assertRegularExpression('/^unreachable: 5 reads for 5 produces, 0 tagged$/m', $output);
+        $this->assertRegularExpression('/^connected after expiry: 1 reads for 1 produces, 1 tagged$/m', $output);
+        $this->assertRegularExpression(
+            '/^connected after clock stepped back: 1 reads for 1 produces, 1 tagged$/m',
+            $output
+        );
+    }
+
+    /**
+     * A consumer exceeding its topic tag cap resets and still tags checkpoints accurately.
+     */
+    public function testDataStreamsConsumeTagsCap()
+    {
+        $run = uniqid();
+        $script = __DIR__ . '/scripts/dsm-consume-tags-cap.php';
+        $topics = 2 * \DDTrace\Integrations\Kafka\KafkaIntegration::DSM_CONSUME_TAGS_TOPICS + 1;
+        foreach (['consume', 'queue'] as $mode) {
+            $output = $this->executeCli($script, self::DSM_ENV, [], [$mode, $run], true);
+            $this->assertRegularExpression("/^cluster id: '[A-Za-z0-9_-]+'$/m", $output);
+            $this->assertStringContains('checkpoints: ' . (2 * $topics) . "\n", $output);
+            $this->assertStringContains("wrong: 0\n", $output);
+            $this->assertStringContains(
+                'kept at most: ' . \DDTrace\Integrations\Kafka\KafkaIntegration::DSM_CONSUME_TAGS_TOPICS . "\n",
+                $output
+            );
+        }
+    }
+
+    /**
+     * DSM enabled at runtime checkpoints clients and topics created while it was off.
+     */
+    public function testDataStreamsEnabledAtRuntime()
+    {
+        $run = uniqid();
+        $env = ['DD_DATA_STREAMS_ENABLED' => 'false'] + self::DSM_ENV;
+        list(, $output) = $this->inCli(__DIR__ . '/scripts/dsm-enabled-at-runtime.php', $env, [], $run, true);
+        list($off, $on) = explode("dsm on\n", $output, 2) + [1 => ''];
+
+        $this->assertStringNotContains('checkpoint:', $off);
+        $this->assertStringContains("consumer consumed dsm off: no context\n", $off);
+        $this->assertStringContains("queue consumed dsm off: no context\n", $off);
+
+        $this->assertStringContains("consumer consumed dsm on: context\n", $on);
+        $this->assertStringContains("queue consumed dsm on: context\n", $on);
+        $topic = ',topic:test-dsm-runtime-' . $run . ',type:kafka -> \d+$/m';
+        $cluster = 'kafka_cluster_id:[A-Za-z0-9_-]+';
+        preg_match_all('/^checkpoint: /m', $on, $checkpoints);
+        $this->assertCount(3, $checkpoints[0], $output);
+        $this->assertRegularExpression("/^checkpoint: direction:out,$cluster$topic", $on);
+        $this->assertRegularExpression("/^checkpoint: direction:in,group:dsm-runtime-$run,$cluster$topic", $on);
+        $this->assertRegularExpression(
+            "/^checkpoint: direction:in,group:dsm-runtime-queue-$run,$cluster$topic",
+            $on
+        );
+    }
+
+    /**
+     * Producer, consumer, and queue checkpoints each carry their message's topic tags.
+     */
+    public function testDataStreamsCheckpointTagsPerTopic()
+    {
+        $run = uniqid();
+        $script = __DIR__ . '/scripts/dsm-topics.php';
+        $checkpoints = '/^checkpoint: (.*) -> (\d+)$/m';
+        $hashes = [];
+        foreach (['produce', 'consume', 'queue'] as $mode) {
+            list(, $output) = $this->inCli($script, self::DSM_ENV, [], [$mode, $run], true);
+            if ($mode !== 'produce') {
+                $this->assertStringContains('missing: none', $output);
+            }
+            preg_match_all($checkpoints, $output, $matches, PREG_SET_ORDER);
+            if ($mode === 'produce') {
+                $this->assertCount(4, $matches, $output);
+            }
+            $byTopic = [];
+            foreach ($matches as list(, $tags, $hash)) {
+                $this->assertRegularExpression(
+                    '/^direction:' . ($mode === 'produce' ? 'out' : 'in,group:dsm-topics-' . $run)
+                        . ',kafka_cluster_id:[A-Za-z0-9_-]+,topic:test-dsm-[ab]-' . $run . ',type:kafka$/',
+                    $tags
+                );
+                preg_match('/topic:([^,]+)/', $tags, $topic);
+                $byTopic[$topic[1]][$hash] = true;
+            }
+            // Each topic's messages have one pathway, and the two topics different ones.
+            $this->assertCount(2, $byTopic, $output);
+            foreach ($byTopic as $topic => $topicHashes) {
+                $this->assertCount(1, $topicHashes, $output);
+                $hashes[$mode][$topic] = array_keys($topicHashes)[0];
+            }
+            $this->assertCount(2, array_unique($hashes[$mode]), $output);
+        }
+        // Both consumers read the same messages with the same tags.
+        ksort($hashes['consume']);
+        ksort($hashes['queue']);
+        $this->assertSame($hashes['consume'], $hashes['queue']);
+    }
+
+    /**
+     * Application headers precede integration headers; payload size counts payload, key, and headers.
+     */
+    public function testDataStreamsHeadersAndPayloadSize()
+    {
+        list(, $output) = $this->inCli(__DIR__ . '/scripts/dsm-headers.php', self::DSM_ENV, [], uniqid(), true);
+        $this->assertSame(2, preg_match_all('/^produce size: (\d+)$/m', $output, $produced), $output);
+        $this->assertSame(2, preg_match_all('/^consume size: (\d+)$/m', $output, $consumed), $output);
+        $this->assertRegularExpression('/^with headers: (\{.*\})$/m', $output);
+        $this->assertRegularExpression('/^without headers: (\{.*\})$/m', $output);
+        preg_match('/^with headers: (\{.*\})$/m', $output, $with);
+        preg_match('/^without headers: (\{.*\})$/m', $output, $without);
+        $with = json_decode($with[1], true);
+        $without = json_decode($without[1], true);
+        $size = function (array $headers) {
+            $size = 0;
+            foreach ($headers as $name => $value) {
+                $size += strlen((string) $name) + strlen((string) $value);
+            }
+            return $size;
+        };
+        $context = 'dd-pathway-ctx-base64';
+
+        $keys = array_keys($with);
+        $this->assertSame(
+            ['x-datadog-trace-id', $context, 'user', 'x-datadog-parent-id'],
+            array_values(array_intersect($keys, ['x-datadog-trace-id', $context, 'user', 'x-datadog-parent-id']))
+        );
+        $this->assertNotSame('42', $with['x-datadog-trace-id']);
+        $this->assertNotSame('application context', $with[$context]);
+        $this->assertSame('value', $with['user']);
+        $keys = array_keys($without);
+        $this->assertSame($context, end($keys));
+        $this->assertArrayHasKey('x-datadog-parent-id', $without);
+
+        $sent = $with;
+        $sent[$context] = 'application context';
+        $sent['empty'] = '';
+        $this->assertEquals(strlen('with headers') + strlen('key') + $size($sent), $produced[1][0]);
+        $sent = $without;
+        unset($sent[$context]);
+        $this->assertEquals(strlen('without headers') + $size($sent), $produced[1][1]);
+        $this->assertEquals(strlen('with headers') + strlen('key') + $size($with), $consumed[1][0]);
+        $this->assertEquals(strlen('without headers') + $size($without), $consumed[1][1]);
+    }
+
+    /**
+     * A header's size is that of its name and value as strings, whatever their types.
+     */
+    public function testHeadersSize()
+    {
+        $method = new \ReflectionMethod(\DDTrace\Integrations\Kafka\KafkaIntegration::class, 'headersSize');
+        $method->setAccessible(true);
+        $cases = [
+            [],
+            ['name' => 'value'],
+            [5 => 'integer name', 'null' => null, 'integer' => 42, 'float' => 1.5, 'true' => true, 'false' => false],
+            ['dd-pathway-ctx-base64' => 'application context', '' => ''],
+        ];
+        foreach ($cases as $headers) {
+            $expected = 0;
+            foreach ($headers as $name => $value) {
+                $expected += strlen((string) $name) + strlen((string) $value);
+            }
+            $this->assertSame($expected, $method->invoke(null, $headers), json_encode($headers));
+        }
+        $this->assertSame(0, $method->invoke(null, null));
+    }
+
+    /**
      * A producer that has not had its brokers' answer yet gets the cluster id another process read
      * from a client with the same bootstrap servers, through the sidecar.
      */

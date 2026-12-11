@@ -22,6 +22,21 @@ class KafkaIntegration extends Integration
     // produce waits.
     const DSM_CLUSTER_ID_WAIT_MS = 100;
 
+    // How long a client's cluster id is reused before reading librdkafka again.
+    const DSM_CLUSTER_ID_CACHE_NS = 1000000000;
+
+    // Per client: [cluster id, expiry ns, DSM waited]. WeakMap or null (ObjectKVStore).
+    private static $clusterIds;
+
+    // Per ProducerTopic: fixed checkpoint tags. WeakMap or null (ObjectKVStore).
+    private static $produceTags;
+
+    // Per KafkaConsumer or Queue: [topic => fixed checkpoint tags]. WeakMap or null.
+    private static $consumeTags;
+
+    // Topics whose consume tags a consumer keeps before starting over.
+    const DSM_CONSUME_TAGS_TOPICS = 128;
+
     // Set while the integration installs its own callback on a Conf, so that the hooks on the
     // setters do not wrap it a second time.
     private static $installingDataStreamsCallback = false;
@@ -37,6 +52,11 @@ class KafkaIntegration extends Integration
         if (strtok(phpversion('rdkafka'), '.') < 6) {
             return Integration::NOT_LOADED;
         }
+
+        $weakMaps = \class_exists('WeakMap', false);
+        self::$clusterIds = $weakMaps ? new \WeakMap() : null;
+        self::$produceTags = $weakMaps ? new \WeakMap() : null;
+        self::$consumeTags = $weakMaps ? new \WeakMap() : null;
 
         self::installProducerTopicHooks();
         self::installConsumerHooks();
@@ -74,15 +94,26 @@ class KafkaIntegration extends Integration
             $headers = \DDTrace\generate_distributed_tracing_headers();
         }
         $producer = ObjectKVStore::get($producerTopic, 'kafka');
-        $clusterId = self::produceClusterId($producer);
-        $context = self::setDataStreamsProduceCheckpoint($producerTopic, $hook->args, $headers, $clusterId);
-        if ($context !== null) {
-            $headers[self::DSM_CONTEXT_HEADER] = $context;
-            $inject = true;
-        }
+        $dsm = (bool) \dd_trace_env_config('DD_DATA_STREAMS_ENABLED');
+        $clusterId = self::produceClusterId($producer, $dsm);
         self::addClientMetadataToSpan($span, $producer, $clusterId);
+        if (!$inject && !$dsm) {
+            return;
+        }
+        // Application headers first, then integration headers.
+        $args = $hook->args;
+        if (isset($args[4])) {
+            $headers = array_merge($args[4], $headers);
+        }
+        if ($dsm) {
+            $context = self::setDataStreamsProduceCheckpoint($producerTopic, $args, $headers, $clusterId);
+            if ($context !== null) {
+                $headers[self::DSM_CONTEXT_HEADER] = $context;
+                $inject = true;
+            }
+        }
         if ($inject) {
-            $hook->args = self::injectHeadersIntoArgs($hook->args, $headers);
+            $hook->args = self::injectHeadersIntoArgs($args, $headers);
             $hook->overrideArguments($hook->args);
         }
     }
@@ -92,35 +123,36 @@ class KafkaIntegration extends Integration
      * producer's first produce waits for it; waiting on every produce would hold up all of them
      * for as long as the brokers do not answer. A span alone never waits.
      */
-    private static function produceClusterId($producer)
+    private static function produceClusterId($producer, bool $dsm)
     {
-        $waitMs = 0;
-        if ($producer && \dd_trace_env_config('DD_DATA_STREAMS_ENABLED')
-            && !ObjectKVStore::get($producer, 'dsm_cluster_id_waited', false)) {
-            ObjectKVStore::put($producer, 'dsm_cluster_id_waited', true);
-            $waitMs = self::DSM_CLUSTER_ID_WAIT_MS;
-        }
-        return self::clusterId($producer, $waitMs);
+        return self::readClusterId($producer, $dsm, 0);
     }
 
     /**
+     * Call when DSM is on. `$headers` includes all headers except the pathway context header.
+     *
      * @param string|null $clusterId the id of the cluster the producer is connected to, if known
-     * @return string|null the pathway context to send with the message, or null when DSM is off
+     * @return string|null the pathway context to send, or null when no checkpoint was set
      */
     public static function setDataStreamsProduceCheckpoint(\RdKafka\ProducerTopic $producerTopic, array $args, array $headers, $clusterId = null)
     {
-        if (!\dd_trace_env_config('DD_DATA_STREAMS_ENABLED')) {
-            return null;
+        $payloadSize = strlen($args[2] ?? '') + strlen($args[3] ?? '') + self::headersSize($headers);
+        $produceTags = self::$produceTags;
+        $edgeTags = $produceTags
+            ? ($produceTags[$producerTopic] ?? null)
+            : ObjectKVStore::get($producerTopic, 'dsm_produce_tags');
+        if ($edgeTags === null) {
+            $edgeTags = ['direction:out', 'topic:' . $producerTopic->getName(), 'type:kafka'];
+            if ($produceTags) {
+                $produceTags[$producerTopic] = $edgeTags;
+            } else {
+                ObjectKVStore::put($producerTopic, 'dsm_produce_tags', $edgeTags);
+            }
         }
-
-        // The message as it is sent, but for the context header the checkpoint computes.
-        $payloadSize = strlen($args[2] ?? '') + strlen($args[3] ?? '')
-            + self::headersSize(array_merge($args[4] ?? [], $headers));
-        return \DDTrace\Internal\dsm_set_checkpoint(array_merge([
-            'direction:out',
-            'topic:' . $producerTopic->getName(),
-            'type:kafka',
-        ], self::clusterIdEdgeTags($clusterId)), null, $payloadSize);
+        if ($clusterId !== null) {
+            $edgeTags[] = 'kafka_cluster_id:' . $clusterId;
+        }
+        return \DDTrace\Internal\dsm_set_checkpoint($edgeTags, null, $payloadSize);
     }
 
     public static function addProducerSpanMetadata($span, $conf, $args)
@@ -133,6 +165,7 @@ class KafkaIntegration extends Integration
         }
     }
 
+    // `$headers` are all headers sent, including the application's.
     private static function injectHeadersIntoArgs(array $args, array $headers): array
     {
         // public RdKafka\ProducerTopic::producev (
@@ -146,7 +179,7 @@ class KafkaIntegration extends Integration
         // ]]]] ) : void
         $argsCount = count($args);
         if ($argsCount >= 5) {
-            $args[4] = array_merge($args[4] ?? [], $headers);
+            $args[4] = $headers;
         } elseif ($argsCount === 4) {
             $args[] = $headers;
         } elseif ($argsCount === 3) {
@@ -237,14 +270,33 @@ class KafkaIntegration extends Integration
             return;
         }
 
-        $edgeTags = ['direction:in'];
-        $conf = ObjectKVStore::get($consumer, 'conf');
-        if (isset($conf['group.id'])) {
-            $edgeTags[] = 'group:' . $conf['group.id'];
+        $consumeTags = self::$consumeTags;
+        $byTopic = $consumeTags
+            ? ($consumeTags[$consumer] ?? null)
+            : ObjectKVStore::get($consumer, 'dsm_consume_tags');
+        $topic = $message->topic_name;
+        if (!isset($byTopic[$topic])) {
+            if ($byTopic === null || count($byTopic) >= self::DSM_CONSUME_TAGS_TOPICS) {
+                $byTopic = [];
+            }
+            $tags = ['direction:in'];
+            $conf = ObjectKVStore::get($consumer, 'conf');
+            if (isset($conf['group.id'])) {
+                $tags[] = 'group:' . $conf['group.id'];
+            }
+            $tags[] = 'topic:' . $topic;
+            $tags[] = 'type:kafka';
+            $byTopic[$topic] = $tags;
+            if ($consumeTags) {
+                $consumeTags[$consumer] = $byTopic;
+            } else {
+                ObjectKVStore::put($consumer, 'dsm_consume_tags', $byTopic);
+            }
         }
-        $edgeTags[] = 'topic:' . $message->topic_name;
-        $edgeTags[] = 'type:kafka';
-        $edgeTags = array_merge($edgeTags, self::clusterIdEdgeTags($clusterId));
+        $edgeTags = $byTopic[$topic];
+        if ($clusterId !== null) {
+            $edgeTags[] = 'kafka_cluster_id:' . $clusterId;
+        }
 
         \DDTrace\Internal\dsm_set_checkpoint(
             $edgeTags,
@@ -256,11 +308,8 @@ class KafkaIntegration extends Integration
     // Bytes of the headers' names and values, as the Java tracer counts them.
     private static function headersSize($headers): int
     {
-        $size = 0;
-        foreach ((array) $headers as $name => $value) {
-            $size += strlen((string) $name) + strlen((string) $value);
-        }
-        return $size;
+        $headers = (array) $headers;
+        return strlen(implode('', array_keys($headers))) + strlen(implode('', $headers));
     }
 
     /**
@@ -317,11 +366,16 @@ class KafkaIntegration extends Integration
         return static function ($kafka = null, $message = null) use ($callback) {
             if ($message instanceof \RdKafka\Message && $message->err === RD_KAFKA_RESP_ERR_NO_ERROR) {
                 try {
-                    \DDTrace\Internal\dsm_track_backlog(array_merge([
+                    $tags = [
                         'topic:' . $message->topic_name,
                         'type:kafka_produce',
                         'partition:' . $message->partition,
-                    ], self::clusterIdTags($kafka)), $message->offset);
+                    ];
+                    $clusterId = self::clusterId($kafka);
+                    if ($clusterId !== null) {
+                        $tags[] = 'kafka_cluster_id:' . $clusterId;
+                    }
+                    \DDTrace\Internal\dsm_track_backlog($tags, $message->offset);
                 } catch (\Throwable $e) {
                 }
             }
@@ -339,18 +393,23 @@ class KafkaIntegration extends Integration
                 try {
                     $conf = $kafka ? ObjectKVStore::get($kafka, 'conf') : null;
                     $group = 'consumer_group:' . ($conf['group.id'] ?? '');
-                    $cluster = self::clusterIdTags($kafka);
+                    $clusterId = self::clusterId($kafka);
+                    $clusterTag = $clusterId !== null ? 'kafka_cluster_id:' . $clusterId : null;
                     foreach ($partitions as $partition) {
                         if (!$partition instanceof \RdKafka\TopicPartition
                                 || (method_exists($partition, 'getErr') && $partition->getErr())) {
                             continue;
                         }
-                        \DDTrace\Internal\dsm_track_backlog(array_merge([
+                        $tags = [
                             'topic:' . $partition->getTopic(),
                             'type:kafka_commit',
                             $group,
                             'partition:' . $partition->getPartition(),
-                        ], $cluster), $partition->getOffset());
+                        ];
+                        if ($clusterTag !== null) {
+                            $tags[] = $clusterTag;
+                        }
+                        \DDTrace\Internal\dsm_track_backlog($tags, $partition->getOffset());
                     }
                 } catch (\Throwable $e) {
                 }
@@ -361,31 +420,40 @@ class KafkaIntegration extends Integration
         };
     }
 
-    /**
-     * The tag naming the cluster `$kafka` is connected to. librdkafka has its id from the client's
-     * last metadata response, and delivery reports, commits and consumed messages only come after
-     * one. A producer too new to have had one gets the id another client with the same bootstrap
-     * servers read, in this process or another one of the sidecar's, or waits up to `$waitMs` for
-     * its own. Anything but a client has none: kafka_cluster_id() would throw, losing the
-     * checkpoint or backlog with it.
-     */
-    private static function clusterIdTags($kafka, int $waitMs = 0): array
-    {
-        return self::clusterIdEdgeTags(self::clusterId($kafka, $waitMs));
-    }
-
-    private static function clusterIdEdgeTags($clusterId): array
-    {
-        return $clusterId === null ? [] : ['kafka_cluster_id:' . $clusterId];
-    }
-
-    /** The id of the cluster `$kafka` is connected to, as clusterIdTags() reads it, or null. */
+    /** The id of the cluster `$kafka` is connected to, cached per client, or null. */
     public static function clusterId($kafka, int $waitMs = 0)
+    {
+        return self::readClusterId($kafka, false, $waitMs);
+    }
+
+    private static function readClusterId($kafka, bool $dsmProduce, int $waitMs)
     {
         if (!$kafka instanceof \RdKafka && !$kafka instanceof \RdKafka\KafkaConsumer) {
             return null;
         }
-        return \DDTrace\Internal\kafka_cluster_id($kafka, self::bootstrapServers($kafka), $waitMs);
+        $clusterIds = self::$clusterIds;
+        $entry = $clusterIds ? ($clusterIds[$kafka] ?? null) : ObjectKVStore::get($kafka, 'dsm_cluster_id');
+        $now = \PHP_VERSION_ID >= 70300 ? \hrtime(true) : \microtime(true) * 1e9;
+        // Before PHP 7.3 microtime may step back; expire entries too far ahead.
+        if ($entry !== null && $now < $entry[1] && $entry[1] - $now <= self::DSM_CLUSTER_ID_CACHE_NS) {
+            return $entry[0];
+        }
+
+        $waited = $entry !== null && $entry[2];
+        if ($dsmProduce && !$waited) {
+            $waitMs = self::DSM_CLUSTER_ID_WAIT_MS;
+        }
+        $clusterId = \DDTrace\Internal\kafka_cluster_id($kafka, self::bootstrapServers($kafka), $waitMs);
+        $waited = $waited || $dsmProduce;
+        $entry = $clusterId === null
+            ? [null, 0, $waited]
+            : [$clusterId, $now + self::DSM_CLUSTER_ID_CACHE_NS, $waited];
+        if ($clusterIds) {
+            $clusterIds[$kafka] = $entry;
+        } else {
+            ObjectKVStore::put($kafka, 'dsm_cluster_id', $entry);
+        }
+        return $clusterId;
     }
 
     /**
