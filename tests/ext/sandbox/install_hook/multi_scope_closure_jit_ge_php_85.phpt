@@ -1,5 +1,5 @@
 --TEST--
-A non-static closure hooking functions with and without $this works under the tracing JIT
+A non-static closure hooking methods, a static method and a function keeps a real $this
 --SKIPIF--
 <?php if (PHP_VERSION_ID < 80500) die('skip: PHP 8.5+ variant (built-in OPcache) of multi_scope_closure_jit.phpt'); ?>
 <?php if (ini_get('opcache.jit') === false) die('skip: OPcache built without JIT'); ?>
@@ -14,14 +14,16 @@ opcache.jit=tracing
 function target($x) { return $x * 2; }
 class A { public $p = 1; public function m($x) { return $x + $this->p; } }
 class B extends A { public $p = 2; public function m($x) { return $x + $this->p * 3; } }
+class S { public static function sm($x) { return $x * 3; } }
 
 class Instrumentation {
     public $tag = 7;
     public function callback() {
-        // A non-static closure: install_hook() runs it with $this bound to the hooked object.
+        // A non-static closure: install_hook() binds it to the hooked object, and where the hooked
+        // frame has none (a function or a static method) it stays bound to the object it closed over.
         return function (\DDTrace\HookData $hook) {
-            $GLOBALS['entered']++;
-            $tag = $this->tag; // the hook on target() runs without $this, so this must throw there
+            $tag = $this->tag; // ET-28121: $this must be an object here, never a class entry
+            $GLOBALS['seen'][get_class($this)] = ($GLOBALS['seen'][get_class($this)] ?? 0) + 1;
             $GLOBALS['with_this']++;
         };
     }
@@ -30,23 +32,31 @@ class Instrumentation {
 $callback = (new Instrumentation)->callback();
 \DDTrace\install_hook('A::m', $callback);
 \DDTrace\install_hook('B::m', $callback);
+\DDTrace\install_hook('S::sm', $callback);
 \DDTrace\install_hook('target', $callback);
 
 $a = new A();
 $b = new B();
-$GLOBALS['entered'] = 0;
+$GLOBALS['seen'] = [];
 $GLOBALS['with_this'] = 0;
 for ($i = 0; $i < 2000; $i++) {
     $a->m($i);
     $b->m($i);
+    S::sm($i);
     target($i);
 }
 
-// One callback invocation per hooked call, with $this for the two method hooks only. The JIT'd
-// callback must keep its "$this is an object" check: the target() hook runs the same opcodes
-// without $this, and without that check $this->tag reads a class entry as an object (ET-28121).
-echo "entered=", $GLOBALS['entered'] / 2000, " with_this=", $GLOBALS['with_this'] / 2000, "\n";
+// $this is the hooked object for the two instance-method hooks, and the closure's own object for
+// the static-method and function hooks. A $this-using closure that PHP compiled inside a method is
+// never callable without an object: PHP 8.4+ compiles $this->tag as FETCH_OBJ_R THIS with no
+// runtime check, so handing the engine such a frame makes the VM, and the JIT'd code, read the
+// called scope's class entry as the object (ET-28121).
+ksort($GLOBALS['seen']);
+foreach ($GLOBALS['seen'] as $class => $count) {
+    echo $class, "=", $count / 2000, " ";
+}
+echo "with_this=", $GLOBALS['with_this'] / 2000, "\n";
 
 ?>
 --EXPECT--
-entered=3 with_this=2
+A=1 B=1 Instrumentation=2 with_this=4

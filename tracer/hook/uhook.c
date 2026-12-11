@@ -120,6 +120,8 @@ void dd_uhook_callback_apply_scope(dd_uhook_callback *cb, zend_class_entry *scop
         // ZEND_CLOSURE_OBJECT(EX(func)), which is out of bounds for our copy. There is no scope-dependent compiled
         // state to rebind either, so call the closure's own zend_function, with the object it is bound to.
         bool is_internal = func->type != ZEND_USER_FUNCTION;
+        // A closure cannot be rebound to another object after creation, so look its own up once.
+        cb->bound_object = dd_uhook_closure_bound_object(cb->closure);
         cb->is_static = !scope || (func->common.fn_flags & ZEND_ACC_STATIC) || is_internal;
         if (cb->is_static) {
             cb->fcc.function_handler = func;
@@ -127,9 +129,13 @@ void dd_uhook_callback_apply_scope(dd_uhook_callback *cb, zend_class_entry *scop
             cb->fcc.initialized = 1;
 #endif
             cb->fcc.called_scope = func->common.scope;
-            // def is emalloc'd, so fcc.object must be defined here: a static callback has no $this, an
-            // internal one keeps the object its closure is bound to.
-            cb->fcc.object = is_internal ? dd_uhook_closure_bound_object(cb->closure) : NULL;
+            // def is emalloc'd, so fcc.object must be defined here. The callback runs the way its own
+            // closure would be called: a static closure has no bound object and the lookup yields NULL,
+            // while a closure bound to an object keeps it. Dropping that object instead would run a
+            // scoped non-static op_array without $this, which PHP 8.4+ compiles as FETCH_OBJ_R THIS
+            // with no runtime check (this_guaranteed_exists() now walks out to the enclosing method),
+            // so the VM reads the called scope's class entry as the object (ET-28121).
+            cb->fcc.object = cb->bound_object;
             return;
         }
         // def is emalloc'd: the scope -> rebound closure map starts out empty.
@@ -173,6 +179,28 @@ void dd_uhook_callback_apply_scope(dd_uhook_callback *cb, zend_class_entry *scop
     cb->fcc.initialized = 1;
 #endif
     cb->fcc.called_scope = scope;
+    cb->applied_scope = scope;
+}
+
+// The hooked frame has no $this (a hook on a static method). A callback closure bound to an object
+// cannot be called without it: PHP only lets a closure that uses $this exist bound, so it compiles
+// its $this accesses as unchecked fetches of EX(This) (PHP 8.4+, see the comment above), and the
+// rebound closure the scope cache holds has no object. Run the callback's own closure instead, with
+// its own scope - rebinding the object to the hooked scope would make the engine, and the JIT,
+// resolve its properties against a class the object is not an instance of - while keeping the
+// hooked late static binding, so get_called_class() and static:: in the callback are unchanged.
+// Returns false for an unbound callback: that one has no $this to lose and stays rebound.
+bool dd_uhook_callback_use_closure(dd_uhook_callback *cb, zend_class_entry *called_scope) {
+    if (cb->applied_scope) {
+        if (!cb->bound_object) {
+            return false;
+        }
+        cb->fcc.function_handler = (zend_function *) zend_get_closure_method_def(cb->closure);
+        cb->fcc.object = cb->bound_object;
+        cb->applied_scope = NULL;
+    }
+    cb->fcc.called_scope = called_scope;
+    return true;
 }
 
 static zend_object *dd_hook_data_create(zend_class_entry *class_type) {
