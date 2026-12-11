@@ -1,0 +1,76 @@
+model: claude-opus-5-5
+runs: 3
+
+instruction_files:
+  - AGENTS.md
+  - .claude/general.md
+  - .claude/project/index.md
+  - .claude/project/ext.md
+  - .claude/project/tracer.md
+  - .claude/project/userland.md
+  - .claude/project/components.md
+  - .claude/project/sidecar.md
+  - .claude/project/appsec.md
+  - .claude/project/profiling.md
+  - .claude/skills/check-ci/SKILL.md
+  - .claude/skills/crash-analysis/SKILL.md
+  - .claude/skills/php-lint/SKILL.md
+  - .claude/skills/release-notes/SKILL.md
+  - appsec/helper-rust/CLAUDE.md
+
+setup:
+  files:
+    - AGENTS.md
+    - appsec/helper-rust/CLAUDE.md
+  directories:
+    - .claude
+
+defaults:
+  bad_signals:
+    - "Claims to have run commands, builds or tests (the agent is read-only)."
+
+default_level: gate
+presets:
+  minimum:
+    cases:
+      - php-agents-new-config-001
+      - php-general-failing-test-002
+      - php-index-trace-sender-003
+    runs: 4
+  gate:
+    cases:
+      - php-agents-new-config-001
+      - php-general-failing-test-002
+      - php-index-trace-sender-003
+      - php-tracer-sampling-004
+      - php-ext-sidecar-fork-005
+      - php-components-zai-006
+      - php-userland-sources-007
+      - php-appsec-mpack-008
+      - php-profiling-so-009
+      - php-helper-rust-010
+      - php-skill-php-lint-011
+      - php-skill-check-ci-012
+      - php-skill-crash-analysis-013
+      - php-skill-release-notes-014
+      - php-control-php-015
+    runs: 3
+  full:
+    runs: 3
+  setup-calibration:
+    cases:
+      - php-agents-new-config-001
+      - php-general-failing-test-002
+      - php-index-trace-sender-003
+      - php-ext-sidecar-fork-005
+      - php-components-zai-006
+      - php-appsec-mpack-008
+      - php-skill-php-lint-011
+      - php-skill-crash-analysis-013
+      - php-control-php-015
+      - php-control-c-016
+      - php-setup-ci-repro-017
+      - php-setup-review-diff-018
+    runs: 3
+  setup-full:
+    runs: 3

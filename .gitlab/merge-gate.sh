@@ -2,7 +2,8 @@
 # Merge gate: passes iff every required job in this pipeline (and its triggered
 # child pipelines) succeeded. Required means: not allow_failure, and not matching
 # a glob in .gitlab/flaky-jobs.txt. A failure that is neither is a real
-# regression and fails the gate. See the `merge-gate` job in .gitlab-ci.yml.
+# regression and fails the gate. allow_failure jobs (not bridges) are not waited
+# for: they can never block. See the `merge-gate` job in .gitlab-ci.yml.
 set -uo pipefail
 
 # Short-lived GitLab API token, same path as `analyze and create pr`
@@ -27,7 +28,8 @@ GITLAB_API="https://gitlab.ddbuild.io/api/v4"
 AUTH="PRIVATE-TOKEN: ${GITLAB_TOKEN}"
 
 # A retried job hides its failed attempt from `scope[]=failed` until it finishes, so first wait
-# (bounded) until nothing but this job is in flight. API errors exit 75; a timeout exits 1.
+# (bounded) until nothing but this job and allow_failure jobs is in flight. API errors exit 75;
+# a timeout exits 1.
 INFLIGHT_SCOPES="scope[]=created&scope[]=waiting_for_resource&scope[]=preparing&scope[]=pending&scope[]=running&scope[]=scheduled"
 INFLIGHT_POLL_SECONDS=30
 INFLIGHT_MAX_WAIT_SECONDS=3000  # the job runs under the 1 h project default timeout
@@ -35,8 +37,9 @@ _gitlab_get() {
   curl -g -sf --retry 5 --retry-delay 2 --retry-connrefused -H "${AUTH}" \
     "${GITLAB_API}/projects/${CI_PROJECT_ID}/$1"
 }
-# Prints one line per in-flight job (parent + children) or parent bridge; fails on any API error.
-# One page per pipeline is enough: any hit means wait.
+# Prints one line per in-flight job (parent + children, minus allow_failure jobs) or parent bridge;
+# fails on any API error. One page per pipeline is enough while it has < 100 allow_failure jobs:
+# any hit means wait.
 _list_inflight() {
   local data child pid pids=("${CI_PIPELINE_ID}")
   data=$(_gitlab_get "pipelines/${CI_PIPELINE_ID}/bridges?per_page=100") || return 1
@@ -49,7 +52,7 @@ _list_inflight() {
   for pid in "${pids[@]}"; do
     data=$(_gitlab_get "pipelines/${pid}/jobs?${INFLIGHT_SCOPES}&per_page=100") || return 1
     echo "${data}" | jq -r --arg self "${CI_JOB_ID}" --arg p "${pid}" \
-      '.[] | select((.id | tostring) != $self) | "  … \(.status): \(.name) (pipeline \($p))"' || return 1
+      '.[] | select((.id | tostring) != $self and .allow_failure != true) | "  … \(.status): \(.name) (pipeline \($p))"' || return 1
   done
 }
 wait_start=${SECONDS}
