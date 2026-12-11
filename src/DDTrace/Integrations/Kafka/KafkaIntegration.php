@@ -366,11 +366,16 @@ class KafkaIntegration extends Integration
         return static function ($kafka = null, $message = null) use ($callback) {
             if ($message instanceof \RdKafka\Message && $message->err === RD_KAFKA_RESP_ERR_NO_ERROR) {
                 try {
-                    \DDTrace\Internal\dsm_track_backlog(array_merge([
+                    $tags = [
                         'topic:' . $message->topic_name,
                         'type:kafka_produce',
                         'partition:' . $message->partition,
-                    ], self::clusterIdTags($kafka)), $message->offset);
+                    ];
+                    $clusterId = self::clusterId($kafka);
+                    if ($clusterId !== null) {
+                        $tags[] = 'kafka_cluster_id:' . $clusterId;
+                    }
+                    \DDTrace\Internal\dsm_track_backlog($tags, $message->offset);
                 } catch (\Throwable $e) {
                 }
             }
@@ -388,18 +393,23 @@ class KafkaIntegration extends Integration
                 try {
                     $conf = $kafka ? ObjectKVStore::get($kafka, 'conf') : null;
                     $group = 'consumer_group:' . ($conf['group.id'] ?? '');
-                    $cluster = self::clusterIdTags($kafka);
+                    $clusterId = self::clusterId($kafka);
+                    $clusterTag = $clusterId !== null ? 'kafka_cluster_id:' . $clusterId : null;
                     foreach ($partitions as $partition) {
                         if (!$partition instanceof \RdKafka\TopicPartition
                                 || (method_exists($partition, 'getErr') && $partition->getErr())) {
                             continue;
                         }
-                        \DDTrace\Internal\dsm_track_backlog(array_merge([
+                        $tags = [
                             'topic:' . $partition->getTopic(),
                             'type:kafka_commit',
                             $group,
                             'partition:' . $partition->getPartition(),
-                        ], $cluster), $partition->getOffset());
+                        ];
+                        if ($clusterTag !== null) {
+                            $tags[] = $clusterTag;
+                        }
+                        \DDTrace\Internal\dsm_track_backlog($tags, $partition->getOffset());
                     }
                 } catch (\Throwable $e) {
                 }
@@ -408,24 +418,6 @@ class KafkaIntegration extends Integration
                 return $callback($kafka, $err, $partitions);
             }
         };
-    }
-
-    /**
-     * The tag naming the cluster `$kafka` is connected to. librdkafka has its id from the client's
-     * last metadata response, and delivery reports, commits and consumed messages only come after
-     * one. A producer too new to have had one gets the id another client with the same bootstrap
-     * servers read, in this process or another one of the sidecar's, or waits up to `$waitMs` for
-     * its own. Anything but a client has none: kafka_cluster_id() would throw, losing the
-     * checkpoint or backlog with it.
-     */
-    private static function clusterIdTags($kafka, int $waitMs = 0): array
-    {
-        return self::clusterIdEdgeTags(self::clusterId($kafka, $waitMs));
-    }
-
-    private static function clusterIdEdgeTags($clusterId): array
-    {
-        return $clusterId === null ? [] : ['kafka_cluster_id:' . $clusterId];
     }
 
     /** The id of the cluster `$kafka` is connected to, cached per client, or null. */
