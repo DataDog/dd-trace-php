@@ -19,7 +19,7 @@ use crate::profiling::config::SystemSettings;
 use crate::profiling::exception::EXCEPTION_PROFILING_INTERVAL;
 use crate::profiling::module_globals::ProfilerGlobals;
 use crate::profiling::profile_tags::{ProfileTagSegment, ProfileTags};
-use crate::profiling::{Clocks, RequestLocals, CLOCKS, GLOBAL_TAGS};
+use crate::profiling::{RequestLocals, CLOCKS, GLOBAL_TAGS};
 use crate::profiling_export::Profile;
 use chrono::Utc;
 use core::mem::forget;
