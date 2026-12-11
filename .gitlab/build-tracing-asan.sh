@@ -3,6 +3,12 @@ set -e -o pipefail
 
 MAKE_JOBS=${MAKE_JOBS:-$(nproc)}
 
+# shellcheck source=.gitlab/sccache.sh
+source "$(dirname "${BASH_SOURCE[0]}")/sccache.sh"
+if [[ -n ${DD_SCCACHE_CC:-} ]]; then
+    export CC="${CC:-$DD_SCCACHE_CC}" CXX="${CXX:-$DD_SCCACHE_CXX}"
+fi
+
 mkdir -p extensions_$(uname -m)
 
 # Build extension basic .so

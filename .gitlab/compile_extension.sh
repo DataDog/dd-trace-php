@@ -7,6 +7,9 @@ CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target}
 EXTENSION_DIR=${EXTENSION_DIR:-tmp/build_extension}
 MODULES_DIR=${MODULES_DIR:-${EXTENSION_DIR}/modules}
 
+# shellcheck source=.gitlab/sccache.sh
+source .gitlab/sccache.sh
+
 # Generate VERSION with build id
 ./.gitlab/append-build-id.sh
 
@@ -22,9 +25,17 @@ fi
 # Compile Rust and PHP in parallel
 rust_build_log=$(mktemp)
 trap 'rm -f "$rust_build_log"' EXIT
-DDTRACE_PHP_INCLUDES="$(php-config --includes)" SHARED=1 ./compile_rust.sh 2>&1 | tee "$rust_build_log" &
+if [[ -n "${DD_SCCACHE_CC:-}" ]]; then
+  CC="$DD_SCCACHE_CC" CXX="$DD_SCCACHE_CXX" DDTRACE_PHP_INCLUDES="$(php-config --includes)" SHARED=1 ./compile_rust.sh 2>&1 | tee "$rust_build_log" &
+else
+  DDTRACE_PHP_INCLUDES="$(php-config --includes)" SHARED=1 ./compile_rust.sh 2>&1 | tee "$rust_build_log" &
+fi
 rust_build_pid=$!
-make -j static &
+if [[ -n "${DD_SCCACHE_CC:-}" ]]; then
+  CC="$DD_SCCACHE_CC" CXX="$DD_SCCACHE_CXX" make -j static &
+else
+  make -j static &
+fi
 c_build_pid=$!
 
 # A bare wait discards the exit statuses of both background builds.

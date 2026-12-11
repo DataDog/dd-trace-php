@@ -78,6 +78,7 @@ stages:
   variables:
     host_os: linux-gnu
     WITH_ASAN: "0"
+    DD_USE_SCCACHE: "1"
     CARGO_HOME: "/rust/cargo/"
     SWITCH_PHP_VERSION: "debug"
     KUBERNETES_CPU_REQUEST: 12
@@ -85,6 +86,9 @@ stages:
     KUBERNETES_MEMORY_LIMIT: 8Gi
   script: .gitlab/compile_extension.sh || exit $?
   after_script: |
+    if [ -f /tmp/dd-trace-php-sccache/enabled ]; then
+      /tmp/dd-trace-php-sccache/sccache --show-stats || true
+    fi
     export out_dir="modules/${PHP_MAJOR_MINOR}-${SWITCH_PHP_VERSION}-${host_os}-${ARCH}/"
     mkdir -p "${out_dir}"
     mv "tmp/build_extension/modules/ddtrace.so" "${out_dir}"

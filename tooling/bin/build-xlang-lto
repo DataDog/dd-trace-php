@@ -76,6 +76,7 @@ php_abi="$(php -n -r 'echo (int) PHP_ZTS, ":", (int) PHP_DEBUG;')"
     fail 'php-config --php-binary does not match the active PHP ABI'
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$root/.gitlab/sccache.sh"
 artifact_mode="${1:-combined}"
 case "$artifact_mode" in
     combined|standalone|ssi-common|ssi-combined) ;;
