@@ -359,3 +359,67 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    fn symbolic_settings() -> SystemSettings {
+        use crate::profiling::config::{AgentEndpoint, SystemSettingsState};
+        use log::LevelFilter;
+        use std::borrow::Cow;
+        use std::num::NonZeroU32;
+        use std::path::PathBuf;
+
+        // Avoid SystemSettings::initial() here because its const `&Path`
+        // (`DEFAULT_UNIX_SOCKET_PATH`) is not yet supported by Kani.
+        SystemSettings {
+            state: SystemSettingsState::ConfigUnaware,
+            profiling_enabled: kani::any(),
+            profiling_experimental_features_enabled: kani::any(),
+            profiling_endpoint_collection_enabled: kani::any(),
+            profiling_experimental_cpu_time_enabled: kani::any(),
+            profiling_allocation_enabled: kani::any(),
+            profiling_allocation_sampling_distance: NonZeroU32::MAX,
+            profiling_experimental_heap_live_enabled: kani::any(),
+            profiling_timeline_enabled: kani::any(),
+            profiling_exception_enabled: kani::any(),
+            profiling_exception_message_enabled: kani::any(),
+            profiling_wall_time_enabled: kani::any(),
+            profiling_io_enabled: kani::any(),
+            output_pprof: None,
+            profiling_exception_sampling_distance: u32::MAX,
+            profiling_log_level: LevelFilter::Off,
+            uri: AgentEndpoint::Socket(Cow::Owned(PathBuf::new())),
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(27)]
+    fn verify_new_sample_types_match_mask() {
+        let settings = symbolic_settings();
+        let filter = SampleTypeFilter::new(&settings);
+
+        let mut enabled_count = 0usize;
+        for &enabled in &filter.sample_types_mask {
+            enabled_count += enabled as usize;
+        }
+        assert_eq!(filter.sample_types.len(), enabled_count);
+        assert!(filter.sample_types.len() <= MAX_SAMPLE_TYPES);
+
+        if !settings.profiling_enabled {
+            assert!(filter.sample_types.is_empty());
+        } else {
+            assert!(filter.sample_types.len() >= 2);
+            assert!(filter.sample_types_mask[0]);
+            assert!(filter.sample_types_mask[1]);
+        }
+
+        // Heap-live metrics require both profiling and allocation profiling.
+        let expect_heap_live = settings.profiling_enabled
+            && settings.profiling_allocation_enabled
+            && settings.profiling_experimental_heap_live_enabled;
+        assert_eq!(filter.sample_types_mask[5], expect_heap_live);
+        assert_eq!(filter.sample_types_mask[6], expect_heap_live);
+    }
+}

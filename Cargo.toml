@@ -475,4 +475,4 @@ tracing-core = { version = "0.1.32" }
 [workspace.lints]
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(php_shared_build)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(php_shared_build)', 'cfg(kani)'] }
