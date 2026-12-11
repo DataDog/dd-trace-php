@@ -1,0 +1,14 @@
+_v: 1
+name: laravel
+display_name: Laravel
+description: Instruments Laravel HTTP requests, Artisan commands, routing and actions, event dispatch, template rendering,
+  application startup, and AppSec request and authentication security behavior.
+packages:
+- name: laravel/framework
+- name: laravel/octane
+category:
+- cli.internal
+- http.server
+- template.render
+systems: []
+creation_date: '2018-09-13'
