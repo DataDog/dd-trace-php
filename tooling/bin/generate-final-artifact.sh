@@ -78,6 +78,7 @@ for architecture in "${architectures[@]}"; do
                     mkdir -p ${trace_base_dir}
                     cp_with_dir ${ddtrace_ext_path} ${trace_base_dir}/ext/${php_api}/$(if [[ $target == "windows" ]]; then echo php_; fi)ddtrace${config}.${ext}
                     cp -r ./src ${trace_base_dir}
+                    find ${trace_base_dir} -name '*.manifest.yaml' -delete
 
                     if [[ -z ${DDTRACE_MAKE_PACKAGES_ASAN:-} && $target != windows && ${php_api} -ge 20160303 ]]; then
                         touch ${trace_base_dir}/ext/${php_api}/.ddtrace${config}.profiling
@@ -183,6 +184,7 @@ for architecture in "${architectures[@]}"; do
         if [[ $target == "linux-gnu" ]]; then
             mkdir -p ${tmp_folder_final_gnu_trace}
             cp -r ./src ${tmp_folder_final_gnu_trace};
+            find ${tmp_folder_final_gnu_trace} -name '*.manifest.yaml' -delete;
             mkdir -p ${tmp_folder_final_gnu_trace}/profiling-licenses
             cp ./profiling/LICENSE* ./profiling/NOTICE ${tmp_folder_final_gnu_trace}/profiling-licenses/
         fi
@@ -190,6 +192,7 @@ for architecture in "${architectures[@]}"; do
         if [[ $target == "linux-musl" ]]; then
             mkdir -p ${tmp_folder_final_musl_trace}
             cp -r ./src ${tmp_folder_final_musl_trace};
+            find ${tmp_folder_final_musl_trace} -name '*.manifest.yaml' -delete;
             mkdir -p ${tmp_folder_final_musl_trace}/profiling-licenses
             cp ./profiling/LICENSE* ./profiling/NOTICE ${tmp_folder_final_musl_trace}/profiling-licenses/
         fi
@@ -197,6 +200,7 @@ for architecture in "${architectures[@]}"; do
         if [[ $target == "windows" && $architecture == "x86_64" ]]; then
             mkdir -p ${tmp_folder_final_windows_trace}
             cp -r ./src ${tmp_folder_final_windows_trace};
+            find ${tmp_folder_final_windows_trace} -name '*.manifest.yaml' -delete;
         fi
     done
 

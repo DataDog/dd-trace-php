@@ -1,0 +1,10 @@
+_v: 1
+name: pdo
+display_name: PDO
+description: Instruments PDO database connections, SQL queries, prepared-statement execution, transaction commits, and optional
+  Database Monitoring propagation and SQL-injection RASP signals.
+packages: []
+category:
+- db.client
+systems: []
+creation_date: '2018-09-13'
