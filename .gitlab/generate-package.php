@@ -443,7 +443,8 @@ foreach ($build_platforms as $platform) {
     reports:
       junit: artifacts/pecl-offline/*-junit.xml
   after_script:
-    - .gitlab/silent-upload-junit-to-datadog.sh "test.source.file:tests/"
+    # No trailing slash: Datadog resolves no CODEOWNERS owner for "tests/".
+    - .gitlab/silent-upload-junit-to-datadog.sh "test.source.file:tests/ext"
 
 <?php
 foreach ($build_platforms as $platform) {
