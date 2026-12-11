@@ -7,6 +7,11 @@ shopt -s expand_aliases
 echo 'export PHP_API=$(php -i | grep "PHP Extension => " | sed "s/PHP Extension => //g")' >> "$BASH_ENV"
 source "${BASH_ENV}"
 
+# shellcheck source=.gitlab/sccache.sh
+source "$(dirname "${BASH_SOURCE[0]}")/sccache.sh"
+if [[ -n ${DD_SCCACHE_CC:-} ]]; then
+  export CC="${CC:-$DD_SCCACHE_CC}" CXX="${CXX:-$DD_SCCACHE_CXX}"
+fi
 
 if [[ "${HOST_OS}" == "linux-musl" ]]; then
   apk add --no-cache \

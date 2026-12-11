@@ -1,8 +1,23 @@
 #!/usr/bin/env bash
 # Install and configure sccache for Linux compile jobs, failing open on cache outages.
 dd_sccache_setup() {
-  local version=0.21.0 install_dir=/tmp/dd-trace-php-sccache arch sha asset url archive
+  local version=0.21.0 install_dir=/tmp/dd-trace-php-sccache arch sha asset url archive repo_root
   local bin=$install_dir/sccache marker=$install_dir/enabled output status attempt started=0
+  if [[ -z "${SCCACHE_DIR:-}" ]]; then
+    export SCCACHE_BUCKET=${SCCACHE_BUCKET:-dd-sccache-storage-us1-ddbuild-io}
+    export SCCACHE_REGION=${SCCACHE_REGION:-us-east-1}
+    export SCCACHE_S3_KEY_PREFIX=${SCCACHE_S3_KEY_PREFIX:-dd-trace-php/sccache}
+  fi
+  export SCCACHE_IGNORE_SERVER_IO_ERROR=1 CARGO_INCREMENTAL=0
+  repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+  export SCCACHE_BASEDIRS=$repo_root
+  if [[ -f "$marker" && -x "$bin" && -x "$install_dir/cc" && -x "$install_dir/c++" ]] &&
+    "$bin" --show-stats >/dev/null 2>&1; then
+    printf 'sccache server already running; reusing it\n'
+    export RUSTC_WRAPPER=$bin DD_SCCACHE_CC=$install_dir/cc DD_SCCACHE_CXX=$install_dir/c++
+    export DD_SCCACHE_BIN=$bin
+    return 0
+  fi
   arch=$(uname -m)
   case "$arch" in
     x86_64) sha=178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80 ;;
@@ -24,12 +39,6 @@ dd_sccache_setup() {
     printf 'sccache installation failed for %s\n' "$asset" >&2; return 1
   fi
   rm -f "$archive"
-  if [[ -z "${SCCACHE_DIR:-}" ]]; then
-    export SCCACHE_BUCKET=${SCCACHE_BUCKET:-dd-sccache-storage-us1-ddbuild-io}
-    export SCCACHE_REGION=${SCCACHE_REGION:-us-east-1}
-    export SCCACHE_S3_KEY_PREFIX=${SCCACHE_S3_KEY_PREFIX:-dd-trace-php/tracer/sccache}
-  fi
-  export SCCACHE_IGNORE_SERVER_IO_ERROR=1 CARGO_INCREMENTAL=0 SCCACHE_BASEDIRS=$PWD
   # The startup storage check ignores SCCACHE_IGNORE_SERVER_IO_ERROR, so retry it.
   for attempt in 1 2 3; do
     printf 'sccache startup attempt %d/3\n' "$attempt"
@@ -51,8 +60,10 @@ dd_sccache_setup() {
     "$bin" --stop-server >/dev/null 2>&1 || true; printf 'sccache compiler wrapper installation failed\n' >&2; return 1
   fi
   export RUSTC_WRAPPER=$bin DD_SCCACHE_CC=$install_dir/cc DD_SCCACHE_CXX=$install_dir/c++
+  export DD_SCCACHE_BIN=$bin
 }
 if [[ "${DD_USE_SCCACHE:-}" == "1" ]] && ! dd_sccache_setup; then
   echo "sccache unavailable, building without it" >&2
+  unset RUSTC_WRAPPER DD_SCCACHE_CC DD_SCCACHE_CXX DD_SCCACHE_BIN
   export DD_USE_SCCACHE=0
 fi
