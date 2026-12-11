@@ -21,7 +21,7 @@ variables:
 # Agent guidance evaluation; see .llm-validation/README.md.
 include:
   - project: "ddoghq/llm-validation-platform"
-    ref: &llmval_platform_sha "67d266eebd5d89bf53c06879ffe12d759253d9bd" # v0.1.7
+    ref: &llmval_platform_sha "fefb77b8fd046dc73e64a0696860c08d63b272b0" # v0.1.8
     file: "/ci/llm-validation.gitlab-ci.yml"
 
 # Advisory: allow_failure, so merge-gate neither waits for nor blocks on it.
