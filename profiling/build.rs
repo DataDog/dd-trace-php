@@ -261,6 +261,7 @@ fn generate_bindings(php_includes: &str, fibers: bool, zend_error_observer: bool
         .blocklist_item("IPPORT_RESERVED")
         .rustified_enum("datadog_php_profiling_log_level")
         .rustified_enum("zai_config_type")
+        .rustified_enum("ddog_php_prof_no_frame_phase")
         .parse_callbacks(Box::new(ignored_macros))
         .clang_args(php_includes.split(' '))
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))

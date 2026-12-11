@@ -257,6 +257,28 @@ zend_execute_data* ddog_php_prof_get_current_execute_data() {
     return EG(current_execute_data);
 }
 
+ddog_php_prof_no_frame_phase ddog_php_prof_get_no_frame_phase(void) {
+#ifdef EG_FLAGS_IN_SHUTDOWN
+    // Set by php_request_shutdown(). Older PHP versions, e.g. 7.1, lack it.
+    if (EG(flags) & EG_FLAGS_IN_SHUTDOWN) {
+        return DDOG_PHP_PROF_NO_FRAME_REQUEST_SHUTDOWN;
+    }
+#endif
+    // Without a PHP frame, this is the main script (or auto_prepend_file,
+    // `php -r` code, ...) being compiled. Checked before request startup
+    // because `php -r` compiles while PG(during_request_startup) is still set.
+    if (CG(in_compilation)) {
+        return DDOG_PHP_PROF_NO_FRAME_COMPILE;
+    }
+    // PG(modules_activated) is set after all RINITs ran, and
+    // PG(during_request_startup) is cleared right before the main script is
+    // executed.
+    if (PG(during_request_startup) || !PG(modules_activated)) {
+        return DDOG_PHP_PROF_NO_FRAME_REQUEST_STARTUP;
+    }
+    return DDOG_PHP_PROF_NO_FRAME_ENGINE;
+}
+
 #if CFG_FIBERS // defined by build.rs
 zend_fiber* ddog_php_prof_get_active_fiber()
 {

@@ -162,6 +162,23 @@ void ddog_php_prof_zend_mm_set_custom_handlers(zend_mm_heap *heap,
 
 zend_execute_data* ddog_php_prof_get_current_execute_data();
 
+/**
+ * The phase the engine is in when there is no PHP frame, i.e. when
+ * `EG(current_execute_data)` is NULL.
+ */
+typedef enum {
+    DDOG_PHP_PROF_NO_FRAME_ENGINE = 0,
+    DDOG_PHP_PROF_NO_FRAME_REQUEST_STARTUP,
+    DDOG_PHP_PROF_NO_FRAME_COMPILE,
+    DDOG_PHP_PROF_NO_FRAME_REQUEST_SHUTDOWN,
+} ddog_php_prof_no_frame_phase;
+
+/**
+ * Returns the engine phase for code running without a PHP frame. Must be
+ * called on a PHP thread while a request is active.
+ */
+ddog_php_prof_no_frame_phase ddog_php_prof_get_no_frame_phase(void);
+
 #if CFG_FRAMELESS
 void ddog_php_prof_post_startup();
 #endif
