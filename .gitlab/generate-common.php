@@ -315,6 +315,10 @@ foreach ($arch_targets as $arch_target) {
   zookeeper:
     name: registry.ddbuild.io/images/mirror/confluentinc/cp-zookeeper:7.8.0
     alias: zookeeper
+    # Kubelet starts zookeeper last, after pulling the images ahead of it; start it as late as a cold node does
+    # (112 s after kafka-integration in job 2361722636), so every kafka job covers that ordering.
+    entrypoint: ["/bin/bash"]
+    command: ["-c", "sleep 130; exec /etc/confluent/docker/run"]
     variables:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
@@ -329,16 +333,12 @@ foreach ($arch_targets as $arch_target) {
     command:
       - -c
       - |
-        # Wait for Zookeeper to be ready before starting Kafka
+        # Kubelet can start zookeeper minutes after kafka and the pod never restarts kafka: wait for it without a cap.
         echo "Waiting for Zookeeper to be ready..."
-        for i in $(seq 1 30); do
-          if echo "ruok" | nc zookeeper 2181 2>/dev/null | grep -q "imok"; then
-            echo "Zookeeper is ready, starting Kafka..."
-            break
-          fi
-          echo "Waiting for Zookeeper... attempt $i/30"
+        until echo "ruok" | nc zookeeper 2181 2>/dev/null | grep -q "imok"; do
           sleep 2
         done
+        echo "Zookeeper is ready, starting Kafka..."
         # Start Kafka with original entrypoint
         exec /etc/confluent/docker/run
     variables:
