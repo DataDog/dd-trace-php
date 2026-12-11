@@ -8,7 +8,10 @@ typedef struct {
     zend_object *closure;
     zend_fcall_info_cache fcc;
     bool is_static;
-    zend_function func;
+    // Closures rebound to the scopes this callback has been called on, keyed by class entry and
+    // owned by this callback. Only set for a non-static callback, i.e. once fcc.function_handler is
+    // set and is_static is false, and allocated lazily on the first rebind.
+    HashTable *rebound;
 } dd_uhook_callback;
 
 HashTable *dd_uhook_collect_args(zend_execute_data *execute_data);
@@ -49,20 +52,19 @@ apply_scope:
     }
 }
 
-#if PHP_VERSION_ID < 70400
-#define ZEND_MAP_PTR(x) x
-#endif
 static inline void dd_uhook_callback_destroy(dd_uhook_callback *cb) {
     if (cb->closure) {
-        if (cb->fcc.function_handler && !cb->is_static && cb->func.op_array.cache_size) {
-            efree(ZEND_MAP_PTR(cb->func.op_array.run_time_cache));
+        if (cb->fcc.function_handler && !cb->is_static && cb->rebound) {
+            zend_object *rebound;
+            ZEND_HASH_FOREACH_PTR(cb->rebound, rebound) {
+                OBJ_RELEASE(rebound);
+            } ZEND_HASH_FOREACH_END();
+            zend_hash_destroy(cb->rebound);
+            FREE_HASHTABLE(cb->rebound);
         }
         OBJ_RELEASE(cb->closure);
     }
 }
-#if PHP_VERSION_ID < 70400
-#undef ZEND_MAP_PTR
-#endif
 
 PHP_FUNCTION(DDTrace_trace_function);
 PHP_FUNCTION(DDTrace_trace_method);
