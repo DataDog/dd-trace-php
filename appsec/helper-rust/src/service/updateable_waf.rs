@@ -99,6 +99,8 @@ impl UpdateableWafInstance {
         diagnostics: Option<&mut WafOwnedDefaultAllocator<WafMap>>,
     ) -> anyhow::Result<()> {
         let mut guard = self.inner.prot_state.lock().unwrap();
+        let mut fallback_diagnostics = Default::default();
+        let diagnostics = diagnostics.unwrap_or(&mut fallback_diagnostics);
 
         if guard.initial_ruleset_added && path.contains("/ASM_DD/") {
             guard.initial_ruleset_added = false;
@@ -110,7 +112,7 @@ impl UpdateableWafInstance {
 
         let res = guard
             .builder
-            .add_or_update_config(path, ruleset, diagnostics);
+            .add_or_update_config(path, ruleset, Some(&mut *diagnostics));
         if !res {
             if !guard.initial_ruleset_added && !Self::has_asm_dd_configs(&mut guard.builder) {
                 guard.initial_ruleset_added = true;
@@ -122,7 +124,7 @@ impl UpdateableWafInstance {
                     error_once!("Failed to restore initial ruleset after failed config addition");
                 }
             }
-            anyhow::bail!("Failed to add/update config {path}");
+            anyhow::bail!("Failed to add/update config {path}: {diagnostics:?}");
         }
         Ok(())
     }
@@ -291,6 +293,52 @@ mod tests {
     ]
 }
 "#;
+
+    #[test]
+    fn config_error_includes_action_diagnostics() {
+        for collect_diagnostics in [false, true] {
+            let ruleset: WafObject = serde_json::from_str(ARACHNI_RULE).unwrap();
+            let waf = UpdateableWafInstance::new(ruleset, None, None).unwrap();
+            let actions: WafObject = serde_json::from_str(
+                r#"{"actions":[{"id":"custom-action","type":"block_request",
+                    "parameters":{"status_code":403,"type":"auto"}}]}"#,
+            )
+            .unwrap();
+            waf.add_or_update_config("scoped-actions", &actions, None)
+                .unwrap();
+
+            let mut diagnostics = Default::default();
+            let error = waf
+                .add_or_update_config(
+                    "global-actions",
+                    &actions,
+                    collect_diagnostics.then_some(&mut diagnostics),
+                )
+                .unwrap_err();
+            let message = error.to_string();
+            let reason = message
+                .strip_prefix("Failed to add/update config global-actions: ")
+                .expect("error identifies the failing config");
+            assert!(reason.contains("duplicate action"));
+            assert!(reason.contains("custom-action"));
+            if collect_diagnostics {
+                assert!(format!("{diagnostics:?}").contains("duplicate action"));
+            }
+        }
+    }
+
+    #[test]
+    fn config_error_includes_top_level_diagnostics() {
+        let ruleset: WafObject = serde_json::from_str(ARACHNI_RULE).unwrap();
+        let waf = UpdateableWafInstance::new(ruleset, None, None).unwrap();
+        let invalid: WafObject = serde_json::from_str("[]").unwrap();
+        let error = waf
+            .add_or_update_config("invalid-config", &invalid, None)
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("invalid-config"));
+        assert!(message.contains("invalid configuration type"));
+    }
 
     #[test]
     fn threaded_updateable_waf_instance() {
