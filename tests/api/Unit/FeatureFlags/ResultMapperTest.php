@@ -10,6 +10,127 @@ use PHPUnit\Framework\TestCase;
 
 final class ResultMapperTest extends TestCase
 {
+    /**
+     * @dataProvider serialIdMetadataProvider
+     */
+    public function testSerialIdFlagMetadata($serialFields, $enabled, $expectedMetadata)
+    {
+        $rawResult = array_merge(array(
+            'value_json' => '"blue"',
+            'variant' => 'variant-a',
+            'reason' => ResultMapper::BRIDGE_REASON_SPLIT,
+            'error_code' => ResultMapper::BRIDGE_ERROR_NONE,
+            'flag_metadata' => array('owner' => 'ffe'),
+        ), $serialFields);
+
+        foreach (array($rawResult, (object) $rawResult) as $result) {
+            $details = (new ResultMapper())->map($result, EvaluationType::STRING, 'red', $enabled);
+            $this->assertSame($expectedMetadata, $details->getFlagMetadata());
+        }
+    }
+
+    public function serialIdMetadataProvider()
+    {
+        return array(
+            'positive' => array(array('serial_id' => 4242), true, array('owner' => 'ffe', '__dd_split_serial_id' => 4242)),
+            'zero' => array(array('serial_id' => 0), true, array('owner' => 'ffe', '__dd_split_serial_id' => 0)),
+            'camel case' => array(array('serialId' => 7), true, array('owner' => 'ffe', '__dd_split_serial_id' => 7)),
+            'missing' => array(array(), true, array('owner' => 'ffe')),
+            'null' => array(array('serial_id' => null), true, array('owner' => 'ffe')),
+            'gate disabled' => array(array('serial_id' => 4242), false, array('owner' => 'ffe')),
+        );
+    }
+
+    public function testClearsStaleSerialMetadataOnlyWhenEnrichmentIsEnabled()
+    {
+        foreach (array(array(), array('serial_id' => null)) as $serialFields) {
+            foreach (array(false, true) as $doLog) {
+                foreach (array(false, true) as $enabled) {
+                    $raw = array_merge(array(
+                        'value_json' => '"blue"',
+                        'reason' => ResultMapper::BRIDGE_REASON_SPLIT,
+                        'error_code' => ResultMapper::BRIDGE_ERROR_NONE,
+                        'do_log' => $doLog,
+                        'flag_metadata' => array('owner' => 'ffe', '__dd_split_serial_id' => 99),
+                    ), $serialFields);
+                    foreach (array($raw, (object) $raw) as $result) {
+                        $details = (new ResultMapper())->map($result, EvaluationType::STRING, 'red', $enabled);
+                        $metadata = $details->getFlagMetadata();
+                        $this->assertSame('ffe', $metadata['owner']);
+                        if ($enabled) {
+                            $this->assertArrayNotHasKey('__dd_split_serial_id', $metadata);
+                        } else {
+                            $this->assertSame(99, $metadata['__dd_split_serial_id']);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    public function testDecodeErrorsPreserveAssignmentMetadata()
+    {
+        foreach (array(4242, 0) as $serialId) {
+            foreach (array(false, true) as $enabled) {
+                foreach (array(
+                    array('{bad-json', EvaluationErrorCode::PARSE_ERROR),
+                    array('42', EvaluationErrorCode::TYPE_MISMATCH),
+                ) as $case) {
+                    $raw = array(
+                        'value_json' => $case[0],
+                        'reason' => ResultMapper::BRIDGE_REASON_SPLIT,
+                        'error_code' => ResultMapper::BRIDGE_ERROR_NONE,
+                        'variant' => 'blue',
+                        'serial_id' => $serialId,
+                        'flag_metadata' => array('owner' => 'ffe'),
+                    );
+                    foreach (array($raw, (object) $raw) as $result) {
+                        $details = (new ResultMapper())->map($result, EvaluationType::STRING, 'fallback', $enabled);
+                        $expected = array('owner' => 'ffe');
+                        if ($enabled) {
+                            $expected['__dd_split_serial_id'] = $serialId;
+                        }
+                        $this->assertSame($expected, $details->getFlagMetadata());
+                        $this->assertSame($case[1], $details->getErrorCode());
+                        $this->assertSame('fallback', $details->getValue());
+                        $this->assertNull($details->getVariant());
+                        $this->assertSame(array(), $details->getExposureData());
+                    }
+                }
+            }
+        }
+    }
+
+    public function testRuntimeDefaultDoesNotGainSplitSerialMetadata()
+    {
+        $details = (new ResultMapper())->map(array(
+            'value_json' => 'null',
+            'reason' => ResultMapper::BRIDGE_REASON_DEFAULT,
+            'error_code' => ResultMapper::BRIDGE_ERROR_NONE,
+            'variant' => 'null-variation',
+            'serial_id' => 9,
+        ), EvaluationType::OBJECT, array('fallback' => true), true);
+
+        $this->assertSame(array('fallback' => true), $details->getValue());
+        $this->assertNull($details->getVariant());
+        $this->assertSame(array(), $details->getFlagMetadata());
+        $this->assertSame(array(), $details->getExposureData());
+    }
+
+    public function testNativeErrorsDoNotGainAssignmentMetadata()
+    {
+        $details = (new ResultMapper())->map(array(
+            'value_json' => '"blue"',
+            'reason' => ResultMapper::BRIDGE_REASON_ERROR,
+            'error_code' => ResultMapper::BRIDGE_ERROR_FLAG_UNRECOGNIZED,
+            'serial_id' => 42,
+            'flag_metadata' => array('owner' => 'ffe'),
+        ), EvaluationType::STRING, 'fallback', true);
+
+        $this->assertSame(EvaluationErrorCode::FLAG_NOT_FOUND, $details->getErrorCode());
+        $this->assertSame(array(), $details->getFlagMetadata());
+    }
+
     public function testMapsSuccessfulBridgeResultToEvaluationDetails()
     {
         $details = (new ResultMapper())->map(array(
