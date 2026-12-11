@@ -7,8 +7,8 @@ use std::borrow::Cow;
 
 #[cfg(php_frameless)]
 use crate::profiling::bindings::{
-    ddog_php_prof_is_function_registered, zend_flf_functions, zend_flf_handlers,
-    ZEND_FRAMELESS_ICALL_0, ZEND_FRAMELESS_ICALL_1, ZEND_FRAMELESS_ICALL_2, ZEND_FRAMELESS_ICALL_3,
+    zend_flf_functions, ZEND_FRAMELESS_ICALL_0, ZEND_FRAMELESS_ICALL_1, ZEND_FRAMELESS_ICALL_2,
+    ZEND_FRAMELESS_ICALL_3,
 };
 
 const COW_PHP_OPEN_TAG: Cow<str> = Cow::Borrowed("<?php");
@@ -111,49 +111,6 @@ pub fn extract_function_name(func: &zend_function) -> Option<Cow<'static, str>> 
         String::from_utf8_lossy(&buffer).into_owned()
     };
     Some(Cow::Owned(string))
-}
-
-#[cfg(php_frameless)]
-unsafe fn validate_flf_pointers(
-    handlers: *const *mut core::ffi::c_void,
-    functions: *const *mut zend_function,
-) -> usize {
-    assert!(!handlers.is_null(), "zend_flf_handlers must not be NULL");
-    assert!(!functions.is_null(), "zend_flf_functions must not be NULL");
-
-    let mut i = 0;
-    while !(*handlers.add(i)).is_null() {
-        assert!(
-            !(*functions.add(i)).is_null(),
-            "zend_flf_functions[{i}] must not be NULL"
-        );
-        i += 1;
-    }
-    assert!(
-        (*functions.add(i)).is_null(),
-        "zend_flf_functions must be NULL-terminated at the same index as zend_flf_handlers ({i})"
-    );
-    i
-}
-
-/// Validates active frameless function entries once on first RINIT.
-///
-/// # Safety
-/// Must be called after module startup and `zend_post_startup_cb`.
-#[cfg(php_frameless)]
-pub unsafe fn validate_flf_table() {
-    let count = validate_flf_pointers(zend_flf_handlers, zend_flf_functions);
-    for i in 0..count {
-        let func_ptr = *zend_flf_functions.add(i);
-        if !ddog_php_prof_is_function_registered(func_ptr) {
-            continue;
-        }
-        let func = &*func_ptr;
-        assert!(
-            extract_function_name(func).is_some(),
-            "zend_flf_functions[{i}] must have a non-empty function name"
-        );
-    }
 }
 
 /// Gets an opline reference after doing bounds checking to prevent segfaults
@@ -391,8 +348,8 @@ mod detail {
                             | ZEND_FRAMELESS_ICALL_1
                             | ZEND_FRAMELESS_ICALL_2
                             | ZEND_FRAMELESS_ICALL_3 => {
-                                // SAFETY: `validate_flf_table()` verified on first RINIT (before
-                                // `Profiler::init()`) that `zend_flf_functions` is safe to access
+                                // SAFETY: This cannot crash here, because it would have crashed in
+                                // `trampoline::install()` already.
                                 let function = unsafe {
                                     extract_function_name(
                                         &**zend_flf_functions
@@ -625,71 +582,3 @@ mod detail {
 }
 
 pub use detail::*;
-
-#[cfg(all(test, php_frameless))]
-mod tests {
-    use super::*;
-    use core::ffi::c_void;
-    use core::ptr;
-
-    #[test]
-    fn validate_flf_pointers_accepts_matching_non_null_tables() {
-        let mut h1 = 0u8;
-        let mut h2 = 0u8;
-        let mut f1: zend_function = unsafe { core::mem::zeroed() };
-        let mut f2: zend_function = unsafe { core::mem::zeroed() };
-        let handlers: [*mut c_void; 3] = [
-            ptr::addr_of_mut!(h1).cast(),
-            ptr::addr_of_mut!(h2).cast(),
-            ptr::null_mut(),
-        ];
-        let functions: [*mut zend_function; 3] = [&mut f1, &mut f2, ptr::null_mut()];
-
-        assert_eq!(
-            unsafe { validate_flf_pointers(handlers.as_ptr(), functions.as_ptr()) },
-            2
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "zend_flf_handlers must not be NULL")]
-    fn validate_flf_pointers_rejects_null_handlers() {
-        let functions: [*mut zend_function; 1] = [ptr::null_mut()];
-        unsafe { validate_flf_pointers(ptr::null(), functions.as_ptr()) };
-    }
-
-    #[test]
-    #[should_panic(expected = "zend_flf_functions must not be NULL")]
-    fn validate_flf_pointers_rejects_null_functions() {
-        let handlers: [*mut c_void; 1] = [ptr::null_mut()];
-        unsafe { validate_flf_pointers(handlers.as_ptr(), ptr::null()) };
-    }
-
-    #[test]
-    #[should_panic(expected = "zend_flf_functions[1] must not be NULL")]
-    fn validate_flf_pointers_rejects_null_entry() {
-        let mut h1 = 0u8;
-        let mut h2 = 0u8;
-        let mut f1: zend_function = unsafe { core::mem::zeroed() };
-        let handlers: [*mut c_void; 3] = [
-            ptr::addr_of_mut!(h1).cast(),
-            ptr::addr_of_mut!(h2).cast(),
-            ptr::null_mut(),
-        ];
-        let functions: [*mut zend_function; 3] = [&mut f1, ptr::null_mut(), ptr::null_mut()];
-
-        unsafe { validate_flf_pointers(handlers.as_ptr(), functions.as_ptr()) };
-    }
-
-    #[test]
-    #[should_panic(expected = "NULL-terminated at the same index")]
-    fn validate_flf_pointers_rejects_length_mismatch() {
-        let mut h1 = 0u8;
-        let mut f1: zend_function = unsafe { core::mem::zeroed() };
-        let mut f2: zend_function = unsafe { core::mem::zeroed() };
-        let handlers: [*mut c_void; 2] = [ptr::addr_of_mut!(h1).cast(), ptr::null_mut()];
-        let functions: [*mut zend_function; 3] = [&mut f1, &mut f2, ptr::null_mut()];
-
-        unsafe { validate_flf_pointers(handlers.as_ptr(), functions.as_ptr()) };
-    }
-}

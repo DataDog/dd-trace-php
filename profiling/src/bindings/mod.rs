@@ -398,12 +398,6 @@ extern "C" {
     pub fn ddog_php_prof_is_post_startup() -> bool;
 }
 
-#[cfg(php_frameless)]
-extern "C" {
-    /// Returns true if `func` is registered in `CG(function_table)` (matched by pointer).
-    pub fn ddog_php_prof_is_function_registered(func: *const zend_function) -> bool;
-}
-
 use crate::profiling::config::ConfigId;
 pub use zend_module_dep as ModuleDep;
 

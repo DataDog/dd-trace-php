@@ -151,8 +151,7 @@ mod frameless {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     mod trampoline {
         use crate::profiling::bindings::{
-            ddog_php_prof_is_function_registered, zend_flf_functions, zend_flf_handlers,
-            zend_frameless_function_info,
+            zend_flf_functions, zend_flf_handlers, zend_frameless_function_info,
         };
         use crate::profiling::module_globals;
         use crate::profiling::wall_time::collect_time_if_enabled;
@@ -244,11 +243,7 @@ mod frameless {
             for (i, offset) in offsets.iter().enumerate() {
                 let wrapper = buffer.as_ptr().add(offset.0) as *mut c_void;
                 *zend_flf_handlers.add(i) = wrapper;
-                let func_ptr = *zend_flf_functions.add(i);
-                if !ddog_php_prof_is_function_registered(func_ptr) {
-                    continue;
-                }
-                let func = &mut *func_ptr;
+                let func = &mut **zend_flf_functions.add(i);
 
                 // We need to do copies of frameless_function_infos as they may be readonly memory
                 let original_info = func.internal_function.frameless_function_infos;
