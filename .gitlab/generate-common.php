@@ -34,6 +34,22 @@ if (getenv('GITLAB_CI') === 'true') {
    $service_bind_address = "127.0.0.1";
 }
 
+// Files a PR branch changed since its merge-base with master, listed by generate-templates.
+// No list (master, releases, tags, schedules, web/api runs, or a git failure) means every job runs.
+$branch_changed_files = array_filter(explode("\n", (string)@file_get_contents(__DIR__ . "/changed-files.txt")));
+
+// `*` also matches `/`.
+function branch_changed(array $globs): bool
+{
+    global $branch_changed_files;
+    foreach ($globs as $glob) {
+        if (preg_grep('(^' . str_replace('\*', '.*', preg_quote($glob)) . '$)', $branch_changed_files)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function unset_dd_runner_env_vars() {
 ?>
     # DD env vars auto-added to GitLab runners for infra purposes

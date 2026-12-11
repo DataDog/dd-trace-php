@@ -425,6 +425,11 @@ Runner: `windows-v2:2019`
 → **[windows-tests.md](windows-tests.md)**
 Covers: `windows test_c`, `compile extension windows [*]`, `verify windows`
 
+PR branch pushes run `windows test_c` on the oldest and newest PHP only. A
+"Run pipeline" on the branch, or the CI/CD variable `WINDOWS_FULL_MATRIX=1`,
+runs every version (see
+[windows-tests.md](windows-tests.md#windows-test_c-matrix-on-pr-branches)).
+
 ---
 
 ### Group L — Docker image push (manual)
