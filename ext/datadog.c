@@ -16,6 +16,7 @@
 
 #include "configuration.h"
 #ifdef TRACER
+#include <tracer/autoload_php_files.h>
 #include <tracer/configuration.h>
 #endif
 #include "excluded_modules.h"
@@ -150,6 +151,17 @@ void datadog_set_coredumpfilter(void) {
 #endif
 void datadog_pcntl_handlers_startup(void);
 
+#if PHP_VERSION_ID >= 70400 && PHP_VERSION_ID < 80000
+// PHP 7.4 does not export php_during_module_startup(); OPcache preloads in its post_startup.
+static bool dd_post_startup_done;
+static int (*dd_prev_post_startup)(void);
+static int dd_post_startup(void) {
+    int result = dd_prev_post_startup ? dd_prev_post_startup() : SUCCESS;
+    dd_post_startup_done = true;
+    return result;
+}
+#endif
+
 // put this into startup so that other extensions running code as part of rinit do not crash
 static int datadog_startup(zend_extension *extension) {
     UNUSED(extension);
@@ -160,6 +172,12 @@ static int datadog_startup(zend_extension *extension) {
     // In PHP 7.3 SHM is freed in MSHUTDOWN, which may be executed before our extension, if we do not force an order.
     // We have to sort this manually here, as opcache only registers itself as extension during zend_extension.startup.
     zend_hash_sort_ex(&module_registry, datadog_sort_modules, NULL, 0);
+#endif
+
+#if PHP_VERSION_ID >= 70400 && PHP_VERSION_ID < 80000
+    dd_post_startup_done = false;
+    dd_prev_post_startup = zend_post_startup_cb;
+    zend_post_startup_cb = dd_post_startup;
 #endif
 
 #if PHP_VERSION_ID >= 80000 && PHP_VERSION_ID < 80200
@@ -264,6 +282,21 @@ static void dd_clear_stale_date_tzcache(void);
 static pthread_once_t dd_tracer_first_rinit_control = PTHREAD_ONCE_INIT;
 #endif
 
+// opcache.preload runs a request in the process that later forks the workers
+// (e.g. the FPM master). It runs disabled, leaving all once-only init to them.
+static bool dd_preload_request;
+static int dd_disable_before_preload;
+
+static bool dd_is_preload_request(void) {
+#if PHP_VERSION_ID >= 80000
+    return php_during_module_startup();
+#elif PHP_VERSION_ID >= 70400
+    return !dd_post_startup_done;
+#else
+    return false;
+#endif
+}
+
 static bool dd_is_cli_autodisabled(const char *arg) {
     const char *slashend = strrchr(arg, '/');
     const char *backslashend = strrchr(arg, '\\');
@@ -288,12 +321,22 @@ static void datadog_activate(void) {
         datadog_disable = 2;
     }
 
+    dd_preload_request = dd_is_preload_request();
+    if (dd_preload_request) {
+        dd_disable_before_preload = datadog_disable;
+        if (!datadog_disable) {
+            datadog_disable = 2;
+        }
+    }
+
 #ifdef SIDECAR
     datadog_telemetry_rinit();
 #endif
 
     // ZAI config is always set up
-    pthread_once(&dd_activate_once_control, dd_activate_once);
+    if (!dd_preload_request) {
+        pthread_once(&dd_activate_once_control, dd_activate_once);
+    }
     zai_config_rinit();
 
 #ifdef SIDECAR
@@ -905,12 +948,15 @@ static PHP_RINIT_FUNCTION(datadog) {
 #endif
     // OTel process context and profiler tags also need first-RINIT setup
     // when no sidecar is present.
-    pthread_once(&dd_rinit_once_control, dd_rinit_once);
+    if (!dd_preload_request) {
+        pthread_once(&dd_rinit_once_control, dd_rinit_once);
+        // The log fd would be inherited by the workers, ignoring their error_log.
 #if PHP_VERSION_ID >= 80600
-    datadog_log_rinit(PG(error_log) ? ZSTR_VAL(PG(error_log)) : NULL);
+        datadog_log_rinit(PG(error_log) ? ZSTR_VAL(PG(error_log)) : NULL);
 #else
-    datadog_log_rinit(PG(error_log));
+        datadog_log_rinit(PG(error_log));
 #endif
+    }
 
 #ifdef SIDECAR
     datadog_agent_info_rinit();
@@ -920,7 +966,9 @@ static PHP_RINIT_FUNCTION(datadog) {
 #endif
 
 #ifdef TRACER
-    pthread_once(&dd_tracer_first_rinit_control, ddtrace_first_rinit);
+    if (!dd_preload_request) {
+        pthread_once(&dd_tracer_first_rinit_control, ddtrace_first_rinit);
+    }
     // Before datadog_sidecar_rinit(): its Remote Config processing installs
     // live debugger probes into the request tables initialised here.
     ddtrace_rinit_early();
@@ -930,7 +978,9 @@ static PHP_RINIT_FUNCTION(datadog) {
     // Do after env check, so that RC data is not updated before RC init
     DATADOG_G(request_initialized) = true;
 
-    datadog_sidecar_rinit();
+    if (!dd_preload_request) {
+        datadog_sidecar_rinit();
+    }
 #endif
 
 #ifdef TRACER
@@ -948,8 +998,9 @@ static PHP_RINIT_FUNCTION(datadog) {
 #endif
 #ifdef APPSEC
     // Last: it needs the root span, and aborting the request here assumes
-    // everything else ran its RINIT.
-    if (datadog_appsec_initialized) {
+    // everything else ran its RINIT. Not in the preload request: AppSec would
+    // latch itself disabled there for every worker, as tracing is off.
+    if (datadog_appsec_initialized && !dd_preload_request) {
         dd_appsec_rinit();
     }
 #endif
@@ -1052,7 +1103,7 @@ static int datadog_rshutdown_products(int type, int module_number) {
 static PHP_RSHUTDOWN_FUNCTION(datadog) {
 #ifdef APPSEC
     // First: AppSec still adds to the root span, which the tracer closes.
-    if (datadog_appsec_initialized) {
+    if (datadog_appsec_initialized && !dd_preload_request) {
         dd_appsec_rshutdown_hook();
     }
     if (DATADOG_G(rshutdown_products_done)) {
@@ -1092,6 +1143,16 @@ zend_result datadog_post_deactivate(void) {
     // A bailout within a signal blocking function skips the unblocking
     datadog_signal_block_post_deactivate();
 #endif
+
+    // Last: until here, the request's code paths expect the disabled state they started with.
+    if (dd_preload_request) {
+#ifdef TRACER
+        // The disabled RSHUTDOWN skipped this; the workers would inherit the preload's flags.
+        ddtrace_autoload_rshutdown();
+#endif
+        datadog_disable = dd_disable_before_preload;
+        dd_preload_request = false;
+    }
 
 #ifdef PROFILING
     return profiler_result;

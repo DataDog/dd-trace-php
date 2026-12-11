@@ -1,0 +1,52 @@
+--TEST--
+Preloading runs disabled and leaves the once-only init to the first request
+--DESCRIPTION--
+The preload request runs in the process that later serves requests or forks the workers (e.g. the FPM master).
+Process tags are collected by the once-only init: from the preload request, they would describe a script-less executable.
+--SKIPIF--
+<?php
+if (!extension_loaded('Zend OPcache')) die('skip: Zend OPcache is required');
+if (PHP_VERSION_ID < 70400) die('skip: opcache.preload needs PHP 7.4+');
+if (PHP_OS_FAMILY === 'Windows') die('skip: opcache.preload is not supported on Windows');
+?>
+--ENV--
+DD_EXPERIMENTAL_PROPAGATE_PROCESS_TAGS_ENABLED=1
+DD_TRACE_GENERATE_ROOT_SPAN=0
+DD_TRACE_AUTO_FLUSH_ENABLED=0
+DD_TRACE_LOG_LEVEL=warn,startup=off
+--INI--
+opcache.enable=1
+opcache.enable_cli=1
+opcache.preload={PWD}/preload_first_request_init.inc
+--FILE--
+<?php
+// include, unlike file_get_contents, loads no integration
+echo json_encode(include __DIR__ . '/preload_first_request_init.state.php'), "\n";
+
+\DDTrace\trace_function('preload_first_request_hooked', function (\DDTrace\SpanData $span) {
+    $span->name = 'main.hooked';
+});
+preload_first_request_hooked();
+\DDTrace\start_span()->name = 'main.manual';
+\DDTrace\close_span();
+
+$payload = dd_trace_serialize_closed_spans();
+$names = [];
+foreach ($payload['chunks'] as $chunk) {
+    foreach ($chunk['spans'] as $span) {
+        $names[] = $span['name'];
+    }
+}
+sort($names);
+echo implode("\n", $names), "\n";
+echo $payload['attributes']['_dd.tags.process'] ?? 'no process tags', "\n";
+?>
+--CLEAN--
+<?php
+@unlink(__DIR__ . '/preload_first_request_init.state.php');
+?>
+--EXPECTF--
+{"trace_enabled":"0","active_span":false,"traced":"none","last_error":"preloaded warning"}
+main.hooked
+main.manual
+entrypoint.basedir:opcache,entrypoint.name:preload_first_request_init,entrypoint.type:script,entrypoint.workdir:%s,runtime.sapi:cli%S
