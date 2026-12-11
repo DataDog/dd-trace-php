@@ -827,6 +827,13 @@ static ddog_SidecarTransport *dd_sidecar_connect_after_fork(void) {
     return transport;
 }
 
+// A child which takes over as master needs the connector the listener threads may be building.
+void datadog_sidecar_handle_prefork(void) {
+    if (datadog_sidecar_active_mode == DD_SIDECAR_CONNECTION_THREAD && ddog_sidecar_is_master_listener_active()) {
+        ddog_sidecar_before_fork_php();
+    }
+}
+
 void datadog_sidecar_handle_fork(void) {
 #ifndef _WIN32
 #ifdef __linux__
