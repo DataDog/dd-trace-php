@@ -28,6 +28,15 @@ class KafkaIntegration extends Integration
     // Per client: [cluster id, expiry ns, DSM waited]. WeakMap or null (ObjectKVStore).
     private static $clusterIds;
 
+    // Per ProducerTopic: fixed checkpoint tags. WeakMap or null (ObjectKVStore).
+    private static $produceTags;
+
+    // Per KafkaConsumer or Queue: [topic => fixed checkpoint tags]. WeakMap or null.
+    private static $consumeTags;
+
+    // Topics whose consume tags a consumer keeps before starting over.
+    const DSM_CONSUME_TAGS_TOPICS = 128;
+
     // Set while the integration installs its own callback on a Conf, so that the hooks on the
     // setters do not wrap it a second time.
     private static $installingDataStreamsCallback = false;
@@ -44,7 +53,10 @@ class KafkaIntegration extends Integration
             return Integration::NOT_LOADED;
         }
 
-        self::$clusterIds = \class_exists('WeakMap', false) ? new \WeakMap() : null;
+        $weakMaps = \class_exists('WeakMap', false);
+        self::$clusterIds = $weakMaps ? new \WeakMap() : null;
+        self::$produceTags = $weakMaps ? new \WeakMap() : null;
+        self::$consumeTags = $weakMaps ? new \WeakMap() : null;
 
         self::installProducerTopicHooks();
         self::installConsumerHooks();
@@ -118,11 +130,22 @@ class KafkaIntegration extends Integration
         // The message as it is sent, but for the context header the checkpoint computes.
         $payloadSize = strlen($args[2] ?? '') + strlen($args[3] ?? '')
             + self::headersSize(array_merge($args[4] ?? [], $headers));
-        return \DDTrace\Internal\dsm_set_checkpoint(array_merge([
-            'direction:out',
-            'topic:' . $producerTopic->getName(),
-            'type:kafka',
-        ], self::clusterIdEdgeTags($clusterId)), null, $payloadSize);
+        $produceTags = self::$produceTags;
+        $edgeTags = $produceTags
+            ? ($produceTags[$producerTopic] ?? null)
+            : ObjectKVStore::get($producerTopic, 'dsm_produce_tags');
+        if ($edgeTags === null) {
+            $edgeTags = ['direction:out', 'topic:' . $producerTopic->getName(), 'type:kafka'];
+            if ($produceTags) {
+                $produceTags[$producerTopic] = $edgeTags;
+            } else {
+                ObjectKVStore::put($producerTopic, 'dsm_produce_tags', $edgeTags);
+            }
+        }
+        if ($clusterId !== null) {
+            $edgeTags[] = 'kafka_cluster_id:' . $clusterId;
+        }
+        return \DDTrace\Internal\dsm_set_checkpoint($edgeTags, null, $payloadSize);
     }
 
     public static function addProducerSpanMetadata($span, $conf, $args)
@@ -239,14 +262,33 @@ class KafkaIntegration extends Integration
             return;
         }
 
-        $edgeTags = ['direction:in'];
-        $conf = ObjectKVStore::get($consumer, 'conf');
-        if (isset($conf['group.id'])) {
-            $edgeTags[] = 'group:' . $conf['group.id'];
+        $consumeTags = self::$consumeTags;
+        $byTopic = $consumeTags
+            ? ($consumeTags[$consumer] ?? null)
+            : ObjectKVStore::get($consumer, 'dsm_consume_tags');
+        $topic = $message->topic_name;
+        if (!isset($byTopic[$topic])) {
+            if ($byTopic === null || count($byTopic) >= self::DSM_CONSUME_TAGS_TOPICS) {
+                $byTopic = [];
+            }
+            $tags = ['direction:in'];
+            $conf = ObjectKVStore::get($consumer, 'conf');
+            if (isset($conf['group.id'])) {
+                $tags[] = 'group:' . $conf['group.id'];
+            }
+            $tags[] = 'topic:' . $topic;
+            $tags[] = 'type:kafka';
+            $byTopic[$topic] = $tags;
+            if ($consumeTags) {
+                $consumeTags[$consumer] = $byTopic;
+            } else {
+                ObjectKVStore::put($consumer, 'dsm_consume_tags', $byTopic);
+            }
         }
-        $edgeTags[] = 'topic:' . $message->topic_name;
-        $edgeTags[] = 'type:kafka';
-        $edgeTags = array_merge($edgeTags, self::clusterIdEdgeTags($clusterId));
+        $edgeTags = $byTopic[$topic];
+        if ($clusterId !== null) {
+            $edgeTags[] = 'kafka_cluster_id:' . $clusterId;
+        }
 
         \DDTrace\Internal\dsm_set_checkpoint(
             $edgeTags,
