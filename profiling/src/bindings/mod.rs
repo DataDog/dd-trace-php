@@ -214,6 +214,8 @@ impl<'a> ZendFunction<'a> {
     /// Returns the module name, if there is one. May return Some(b"\0").
     pub fn module_name(self) -> Option<&'a [u8]> {
         match self {
+            #[cfg(php7)]
+            Self::Internal(func) if func.type_ != ZEND_INTERNAL_FUNCTION => None,
             Self::Internal(func) => {
                 // Safety: assume module is valid if not null.
                 unsafe { func.module.as_ref() }
@@ -855,6 +857,27 @@ mod tests {
             mem::align_of::<&[usize; 2]>(),
             mem::align_of::<*mut usize>()
         );
+    }
+
+    #[cfg(php7)]
+    #[test]
+    fn test_overloaded_function_module_name() {
+        let mut module = ModuleEntry {
+            name: c"test_module".as_ptr(),
+            ..ModuleEntry::new()
+        };
+        let mut internal: zend_internal_function = unsafe { mem::zeroed() };
+        internal.module = &mut module;
+        internal.type_ = ZEND_INTERNAL_FUNCTION;
+        assert_eq!(
+            ZendFunction::Internal(&internal).module_name(),
+            Some(b"test_module".as_slice())
+        );
+
+        for type_ in [ZEND_OVERLOADED_FUNCTION, ZEND_OVERLOADED_FUNCTION_TEMPORARY] {
+            internal.type_ = type_;
+            assert_eq!(ZendFunction::Internal(&internal).module_name(), None);
+        }
     }
 
     #[test]
