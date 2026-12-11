@@ -2,6 +2,7 @@
 AppSec is enabled in the first request after the preload request
 --DESCRIPTION--
 The preload request runs with tracing disabled. AppSec must not decide its state there: it latches it once per process.
+Needs OPcache, so it only runs where OPcache is built in (PHP 8.5+): the appsec test runner loads no opcache.so.
 --SKIPIF--
 <?php
 if (!extension_loaded('Zend OPcache')) die('skip: Zend OPcache is required');

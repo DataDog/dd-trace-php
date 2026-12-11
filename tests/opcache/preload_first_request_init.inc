@@ -21,6 +21,8 @@ function preload_first_request_hooked()
 });
 preload_first_request_hooked();
 $traced = preload_first_request_traced();
+// A bundled API class: PHP 7 installs ddtrace's autoloader per request
+$apiClass = class_exists('DDTrace\Tag');
 
 \DDTrace\root_span();
 \DDTrace\add_global_tag('preloaded', 'yes');
@@ -39,4 +41,5 @@ file_put_contents(__DIR__ . '/preload_first_request_init.state.php', '<?php retu
     'active_span' => \DDTrace\active_span() !== null,
     'traced' => $traced,
     'last_error' => error_get_last()['message'] ?? null,
+    'api_class' => $apiClass,
 ], true) . ';');

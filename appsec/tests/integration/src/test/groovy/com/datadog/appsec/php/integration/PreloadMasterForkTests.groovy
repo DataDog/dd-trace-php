@@ -166,7 +166,7 @@ class PreloadMasterForkTests {
 
     @Test
     @Order(3)
-    void 'crashes of workers are reported when the master spawned a root sidecar'() {
+    void 'crashes of workers are reported with preload in the master'() {
         startFpm(false)
         String controlPid = crashWorker()
         assert waitForCrashReport(30): "control: no crash report for worker ${controlPid}"

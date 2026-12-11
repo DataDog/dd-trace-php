@@ -151,17 +151,6 @@ void datadog_set_coredumpfilter(void) {
 #endif
 void datadog_pcntl_handlers_startup(void);
 
-#if PHP_VERSION_ID >= 70400 && PHP_VERSION_ID < 80000
-// PHP 7.4 does not export php_during_module_startup(); OPcache preloads in its post_startup.
-static bool dd_post_startup_done;
-static int (*dd_prev_post_startup)(void);
-static int dd_post_startup(void) {
-    int result = dd_prev_post_startup ? dd_prev_post_startup() : SUCCESS;
-    dd_post_startup_done = true;
-    return result;
-}
-#endif
-
 // put this into startup so that other extensions running code as part of rinit do not crash
 static int datadog_startup(zend_extension *extension) {
     UNUSED(extension);
@@ -172,12 +161,6 @@ static int datadog_startup(zend_extension *extension) {
     // In PHP 7.3 SHM is freed in MSHUTDOWN, which may be executed before our extension, if we do not force an order.
     // We have to sort this manually here, as opcache only registers itself as extension during zend_extension.startup.
     zend_hash_sort_ex(&module_registry, datadog_sort_modules, NULL, 0);
-#endif
-
-#if PHP_VERSION_ID >= 70400 && PHP_VERSION_ID < 80000
-    dd_post_startup_done = false;
-    dd_prev_post_startup = zend_post_startup_cb;
-    zend_post_startup_cb = dd_post_startup;
 #endif
 
 #if PHP_VERSION_ID >= 80000 && PHP_VERSION_ID < 80200
@@ -283,7 +266,7 @@ static pthread_once_t dd_tracer_first_rinit_control = PTHREAD_ONCE_INIT;
 #endif
 
 // opcache.preload runs a request in the process that later forks the workers
-// (e.g. the FPM master). It runs disabled, leaving all once-only init to them.
+// (e.g. the FPM master). It runs disabled, leaving ddtrace's once-only init to them.
 static bool dd_preload_request;
 static int dd_disable_before_preload;
 
@@ -291,7 +274,8 @@ static bool dd_is_preload_request(void) {
 #if PHP_VERSION_ID >= 80000
     return php_during_module_startup();
 #elif PHP_VERSION_ID >= 70400
-    return !dd_post_startup_done;
+    // php_during_module_startup() is not exported; OPcache sets this flag around the preload request.
+    return (CG(compiler_options) & ZEND_COMPILE_PRELOAD) != 0;
 #else
     return false;
 #endif
@@ -321,8 +305,8 @@ static void datadog_activate(void) {
         datadog_disable = 2;
     }
 
-    dd_preload_request = dd_is_preload_request();
-    if (dd_preload_request) {
+    if (UNEXPECTED(dd_is_preload_request())) {
+        dd_preload_request = true;
         dd_disable_before_preload = datadog_disable;
         if (!datadog_disable) {
             datadog_disable = 2;
@@ -972,6 +956,12 @@ static PHP_RINIT_FUNCTION(datadog) {
     // Before datadog_sidecar_rinit(): its Remote Config processing installs
     // live debugger probes into the request tables initialised here.
     ddtrace_rinit_early();
+#if PHP_VERSION_ID < 80000
+    // Disabled RINIT skips the bundled API autoloader, which preload scripts may use (8.0+ hooks zend_autoload).
+    if (dd_preload_request && !dd_disable_before_preload) {
+        ddtrace_autoload_rinit();
+    }
+#endif
 #endif
 
 #ifdef SIDECAR
@@ -997,9 +987,8 @@ static PHP_RINIT_FUNCTION(datadog) {
     }
 #endif
 #ifdef APPSEC
-    // Last: it needs the root span, and aborting the request here assumes
-    // everything else ran its RINIT. Not in the preload request: AppSec would
-    // latch itself disabled there for every worker, as tracing is off.
+    // Last: it needs the root span, and aborting the request here assumes everything else ran its RINIT.
+    // Not in preload: with tracing off there, AppSec would latch itself disabled for every worker.
     if (datadog_appsec_initialized && !dd_preload_request) {
         dd_appsec_rinit();
     }
@@ -1147,7 +1136,7 @@ zend_result datadog_post_deactivate(void) {
     // Last: until here, the request's code paths expect the disabled state they started with.
     if (dd_preload_request) {
 #ifdef TRACER
-        // The disabled RSHUTDOWN skipped this; the workers would inherit the preload's flags.
+        // Record/reset the bundled API autoload state; the disabled RSHUTDOWN skipped this.
         ddtrace_autoload_rshutdown();
 #endif
         datadog_disable = dd_disable_before_preload;
