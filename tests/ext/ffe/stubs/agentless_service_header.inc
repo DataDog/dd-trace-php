@@ -27,7 +27,6 @@ function ffeTestAgentlessServiceHeader($name, $service, $otelService, $mapping =
     if (PHP_OS !== 'WINNT') {
         $environment['DD_TRACE_SIDECAR_CONNECTION_MODE'] = 'subprocess';
         $environment['_DD_DEBUG_SIDECAR_IPC_MODE'] = 'instance_per_process';
-        $environment['_DD_DEBUG_SIDECAR_IDLE_LINGER_TIME_SECS'] = '1';
     }
     // Sidecars of other tests can still poll a port that this server reuses. The path tells
     // the requests of this child apart.

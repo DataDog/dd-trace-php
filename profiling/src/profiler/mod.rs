@@ -1880,11 +1880,14 @@ impl Profiler {
         #[cfg(php_has_fibers)]
         let function_name =
             // SAFETY: Called on the owning PHP thread with live VM state.
-            (unsafe { ddog_php_prof_get_active_fiber().as_ref() }).and_then(|fiber| {
-                // SAFETY: Fiber construction initializes function_handler, which
-                // remains valid for the fiber's lifetime.
-                extract_function_name(unsafe { &*fiber.fci_cache.function_handler })
-            });
+            (unsafe { ddog_php_prof_get_active_fiber().as_ref() })
+                .and_then(|fiber| {
+                    // SAFETY: `function_handler` may be NULL; PHP 8.1-8.6 clears
+                    // it for trampoline callables (__call / __callStatic) and in
+                    // zend_fiber_release_callable() before destroying the object.
+                    unsafe { fiber.fci_cache.function_handler.as_ref() }
+                })
+                .and_then(extract_function_name);
 
         #[cfg(php_has_fibers)]
         let n_extra_labels = n_extra_labels + (function_name.is_some() as usize);

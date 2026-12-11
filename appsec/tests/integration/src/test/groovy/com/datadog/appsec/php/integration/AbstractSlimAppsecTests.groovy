@@ -12,16 +12,11 @@ import static java.net.http.HttpResponse.BodyHandlers.ofString
 /**
  * Shared AppSec tests for the Slim fixtures under {@code tests/Frameworks/Slim}.
  * Concrete subclasses supply the {@code @Container} static field and the
- * {@code expectedVersion} flag. Endpoint-collection tests come from
- * {@link AbstractFrameworkAppsecTests}.
- *
- * Endpoint collection is not implemented for Slim yet, so those tests are
- * skipped until it is.
+ * {@code expectedVersion} flag, and override {@link #getExpectedEndpoints} to
+ * enumerate every route their fixture ships. Endpoint-collection tests come
+ * from {@link AbstractFrameworkAppsecTests}.
  */
 abstract class AbstractSlimAppsecTests extends AbstractFrameworkAppsecTests {
-
-    @Override
-    boolean isEndpointsCollectionSupported() { false }
 
     /**
      * The WAF rule {@code path-params-tests} (src/test/waf/recommended.json)
@@ -34,7 +29,8 @@ abstract class AbstractSlimAppsecTests extends AbstractFrameworkAppsecTests {
         HttpRequest req = container.buildReq('/dynamic-path/someValue').GET().build()
         def trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
             assert re.statusCode() == 403
-            assert re.body().toLowerCase().contains('blocked')
+            assert re.body().contains('Sorry, you cannot access this page. Please contact the customer service team.')
+            assert re.body().contains('Security provided by Datadog')
         }
 
         Span span = trace.first()
@@ -57,7 +53,8 @@ abstract class AbstractSlimAppsecTests extends AbstractFrameworkAppsecTests {
         HttpRequest req = container.buildReq('/dynamic_route/someValue').GET().build()
         def trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
             assert re.statusCode() == 403
-            assert re.body().toLowerCase().contains('blocked')
+            assert re.body().contains('Sorry, you cannot access this page. Please contact the customer service team.')
+            assert re.body().contains('Security provided by Datadog')
         }
 
         Span span = trace.first()

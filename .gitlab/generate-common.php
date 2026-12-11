@@ -24,8 +24,8 @@ $windows_minor_major_targets = array_values(array_filter($all_minor_major_target
 $profiler_minor_major_targets = array_values(array_filter($all_minor_major_targets, function($v) { return version_compare($v, "7.1", ">="); }));
 
 // Newest GA PHP release. Jobs that need a released PHP (lint, Configuration Consistency,
-// sidecar uid verify) run on it. Bump to "8.6" at PHP 8.6 GA.
-$latest_ga_minor_major = "8.5";
+// sidecar uid verify, verify debian) run on it.
+$latest_ga_minor_major = "8.6";
 
 // In GitLab CI we use k8s and have to bind to `127.0.0.1`
 $service_bind_address = "0.0.0.0";
@@ -125,7 +125,10 @@ register_shutdown_function(function () use ($_libdatadog_sha) {
     }
 
     // `|| exit $?` keeps git's 128 (retried) on the centos-7 images, where bash 4.2 turns an errexit status into 1.
+    // The job tag goes first, so it is sent even when the libdatadog fetch or the build fails:
+    // Green CI's job metrics only see job-level tags (tag-job-green-ci-excluded.sh never fails).
     $step  = <<<STEP
+    - .gitlab/tag-job-green-ci-excluded.sh
     - git config --global --add safe.directory "\${CI_PROJECT_DIR}/libdatadog"
     - (cd libdatadog && { git fetch --depth=1 origin "$_libdatadog_sha" 2>/dev/null || git fetch origin "$_libdatadog_sha" 2>&1; }) || exit \$?
     - (cd libdatadog && git checkout FETCH_HEAD) || exit \$?
@@ -174,6 +177,22 @@ STEP;
 
     echo $result;
 });
+
+// The runner only exempts the aliases of a job's own services from the Fabric egress proxy;
+// tests in jobs without them would otherwise get "no healthy upstream" or 403 from it.
+preg_match('(^\.services(.*?)\n(\S|\Z))ms', file_get_contents(__FILE__), $services_block);
+if (!isset($services_block[1])) {
+    fwrite(STDERR, "generate-common.php: could not locate the .services block\n");
+    exit(1);
+}
+preg_match_all('(^ +alias: (\S+)$)m', $services_block[1], $service_aliases);
+define('SERVICE_ALIASES', implode(',', array_unique($service_aliases[1])));
+
+function service_no_proxy() {
+?>
+    - np="${no_proxy:-}${no_proxy:+${NO_PROXY:+,}}${NO_PROXY:-}"; export no_proxy="${np:+$np,}<?= SERVICE_ALIASES ?>" NO_PROXY="${np:+$np,}<?= SERVICE_ALIASES ?>"
+<?php
+}
 
 ?>
 variables:

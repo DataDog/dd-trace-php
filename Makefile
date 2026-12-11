@@ -5,7 +5,6 @@ export CARGO_TERM_QUIET := true
 endif
 
 Q := @
-, := ,
 PROJECT_ROOT := ${PWD}
 TRACER_SOURCE_DIR := $(PROJECT_ROOT)/src/
 ASAN ?= $(shell ldd $(shell which php) 2>/dev/null | grep -q asan && echo 1)
@@ -145,8 +144,6 @@ $(BUILD_DIR)/configure: $(M4_FILES) \
 $(BUILD_DIR)/run-tests.php: $(if $(ASSUME_COMPILED),, $(BUILD_DIR)/configure)
 	$(if $(ASSUME_COMPILED), cp $(shell dirname $(shell realpath $(shell which phpize)))/../lib/php/build/run-tests.php $(BUILD_DIR)/run-tests.php)
 	sed -i 's/\bdl(/(bool)(/' $(BUILD_DIR)/run-tests.php # this dl() stuff in run-tests.php is for --EXTENSIONS-- sections, which we don't use; just strip it away (see https://github.com/php/php-src/issues/15367)
-	test $(PHP_MAJOR_MINOR) -lt 86 || sed -i "s/\$$stat\['stopsig'\]/\$$stat['termsig']/" $(BUILD_DIR)/run-tests.php # 8.6+ only (tests are spawned without a shell there): run-tests prints stopsig (always 0) for signaled tests
-	test $(PHP_MAJOR_MINOR) -lt 86 || sed -i 's/^\( *\)\$$stat = proc_get_status(\$$proc);/\1do { $$stat = proc_get_status($$proc); } while ($$stat["running"] \&\& usleep(1000) === null);/' $(BUILD_DIR)/run-tests.php # 8.6+ only: stdout EOF can precede the exit; wait for it so the exit status/signal is not lost (proc_close waits anyway)
 
 # ensure list of rust files is up to date
 $(BUILD_DIR)/.rust_files_list: $(RUST_FILES)
@@ -201,7 +198,7 @@ run_tests: $(TEST_FILES) $(TEST_STUB_FILES) $(BUILD_DIR)/run-tests.php
 	$(ALL_TEST_ENV_OVERRIDE) $(RUN_TESTS_CMD) $(TESTS)
 
 test_c: $(SO_FILE) $(TEST_FILES) $(TEST_STUB_FILES) $(BUILD_DIR)/run-tests.php
-	$(if $(ASAN), USE_ZEND_ALLOC=0 USE_TRACKED_ALLOC=1 LSAN_OPTIONS=fast_unwind_on_malloc=0$${LSAN_OPTIONS:+$(,)$${LSAN_OPTIONS}}) $(ALL_TEST_ENV_OVERRIDE) $(RUN_TESTS_CMD) -d extension=$(SO_FILE) $(BUILD_DIR)/$(subst $(BUILD_DIR_NAME)/,,$(TESTS))
+	$(if $(ASAN), USE_ZEND_ALLOC=0 USE_TRACKED_ALLOC=1) $(ALL_TEST_ENV_OVERRIDE) $(RUN_TESTS_CMD) -d extension=$(SO_FILE) $(BUILD_DIR)/$(subst $(BUILD_DIR_NAME)/,,$(TESTS))
 
 test_c_coverage: dist_clean
 	DD_TRACE_DOCKER_DEBUG=1 EXTRA_CFLAGS="-fprofile-arcs -ftest-coverage" $(MAKE) test_c || exit 0
@@ -1320,7 +1317,6 @@ TEST_WEB_85 := \
 	test_web_custom \
 	test_web_zend_1_21
 
-# No frankenphp on 8.6 yet: FrankenPHP does not build against 8.6's zend_arg_info change; re-add at GA
 TEST_INTEGRATIONS_86 := \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
@@ -1347,13 +1343,14 @@ TEST_INTEGRATIONS_86 := \
 	test_integrations_elasticsearch_latest \
 	test_integrations_predis_2 \
 	test_integrations_predis_latest \
+	test_integrations_frankenphp \
 	test_integrations_ratchet \
 	test_integrations_sqlsrv \
 	test_opentracing_10
 
-# No cakephp_latest on 8.6 yet: laminas-diactoros caps php at ~8.5; re-add at GA
 TEST_WEB_86 := \
 	test_metrics \
+	test_web_cakephp_latest \
 	test_web_codeigniter_22 \
 	test_web_codeigniter_31 \
 	test_web_lumen_100 \
@@ -1804,7 +1801,7 @@ test_api_unit: composer.lock global_test_run_dependencies
 
 # Just test it does not crash, i.e. the exit code
 test_internal_api_randomized: $(SO_FILE)
-	$(if $(ASAN), DD_TRACE_DEBUG=1 USE_ZEND_ALLOC=0 USE_TRACKED_ALLOC=1 LSAN_OPTIONS=fast_unwind_on_malloc=0$${LSAN_OPTIONS:+$(,)$${LSAN_OPTIONS}}) php -n -ddatadog.trace.cli_enabled=1 -d extension=$(SO_FILE) tests/internal-api-stress-test.php 2> >(grep -A 1000 ==============)
+	$(if $(ASAN), DD_TRACE_DEBUG=1 USE_ZEND_ALLOC=0 USE_TRACKED_ALLOC=1) php -n -ddatadog.trace.cli_enabled=1 -d extension=$(SO_FILE) tests/internal-api-stress-test.php 2> >(grep -A 1000 ==============)
 
 composer.lock: composer.json
 	$(call run_composer_with_retry,,)

@@ -8,13 +8,35 @@ Import-Module $env:ChocolateyInstall\helpers\chocolateyProfile.psm1
 # Chocolatey may already be installed without its bin directory on PATH.
 $env:Path = "$env:ChocolateyInstall\bin;$env:Path"
 
-choco install -y php
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-choco install -y 7zip
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-refreshenv
-# choco exits 0 after a feed error with "installed 0/0 packages"; treat a missing php as infra (75 is retried).
-if (-not (Get-Command php -ErrorAction SilentlyContinue)) { Write-Host "php is not installed after choco install (feed failure?); exiting 75 so GitLab auto-retries"; exit 75 }
+# The Chocolatey feed answers 503/504 for minutes at a time, and choco exits 0
+# after a feed error ("installed 0/0 packages"). Retry an install only when its
+# output shows a 5xx or a connection error, then exit 75 (retried by GitLab) if
+# it never succeeds. Any other failure fails the job right away.
+$feedError = '\b5\d\d \(|timed out|Unable to connect|remote name could not be resolved|connection was (closed|forcibly closed)'
+function Install-ChocoPackage($package, [scriptblock]$installed) {
+    $delays = @(30, 60)
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        choco install -y $package 2>&1 | Tee-Object -Variable chocoOutput
+        $chocoExit = $LASTEXITCODE
+        refreshenv
+        if (& $installed) { return }
+        if (-not (($chocoOutput | Out-String) -match $feedError)) {
+            Write-Host "choco install $package failed (exit $chocoExit) without a feed or network error; not retrying"
+            if ($chocoExit -ne 0) { exit $chocoExit } else { exit 1 }
+        }
+        if ($attempt -eq 3) {
+            Write-Host "Infrastructure failure: $package is not installed after 3 attempts (feed failure?); exiting 75 so GitLab auto-retries"
+            exit 75
+        }
+        $delay = $delays[$attempt - 1]
+        Write-Host "choco install $package failed (attempt $attempt/3, exit $chocoExit), retrying in $delay s"
+        Start-Sleep -Seconds $delay
+    }
+}
+
+Install-ChocoPackage php { Get-Command php -ErrorAction SilentlyContinue }
+# datadog-setup.php finds 7z on PATH or in Program Files\7-Zip
+Install-ChocoPackage 7zip { (Get-Command 7z -ErrorAction SilentlyContinue) -or (Test-Path "$env:ProgramFiles\7-Zip\7z.exe") }
 
 php build/packages/datadog-setup.php --php-bin=all --file=$(ls build/packages/dd-library-php-*-x86_64-windows.tar.gz)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

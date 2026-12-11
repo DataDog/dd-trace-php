@@ -78,11 +78,10 @@ if (PHP_VERSION_ID >= 80300 && is_file($hard_timeout_test)) {
 // The tracing JIT (PHP 8.4+) can lose a register-allocated loop variable when
 // EG(vm_interrupt) is set mid-iteration, which the profiler does from its
 // sampling thread: https://github.com/php/php-src/pull/24610
-// Fixed in 8.4.28, 8.5.13, and 8.6.0RC5.
+// Fixed in 8.4.28 and 8.5.13.
 $jit_interrupt_test = 'ext/opcache/tests/jit/gh20838.phpt';
 $jit_interrupt_affected = (PHP_VERSION_ID >= 80400 && PHP_VERSION_ID < 80428)
-    || (PHP_VERSION_ID >= 80500 && PHP_VERSION_ID < 80513)
-    || (PHP_VERSION_ID === 80600 && version_compare(PHP_VERSION, '8.6.0RC5', '<'));
+    || (PHP_VERSION_ID >= 80500 && PHP_VERSION_ID < 80513);
 if ($jit_interrupt_affected && is_file($jit_interrupt_test)) {
     $contents = file_get_contents($jit_interrupt_test);
     if (!preg_match('/^--FLAKY--\r?$/m', $contents)) {
@@ -163,6 +162,10 @@ elif [[ ${PHP_MAJOR_MINOR} =~ ^7\.[0-3]$ && $(nproc) -gt 1 ]]; then
   done
   # Both bug61964 variants create and remove the same test-folder.
   printf 'fileinfo\n' > ext/fileinfo/tests/CONFLICTS
+  # xmlwriter's 001, 004-006 and OO_ variants write and unlink the same 001.xml.
+  if [[ -d ext/xmlwriter/tests ]]; then
+    printf 'xmlwriter\n' > ext/xmlwriter/tests/CONFLICTS
+  fi
   # Match run-tests.php's default discovery: core tests and loaded extensions.
   mapfile -t test_paths < <(php -r '
     $extensions = array_map("strtolower", get_loaded_extensions());
