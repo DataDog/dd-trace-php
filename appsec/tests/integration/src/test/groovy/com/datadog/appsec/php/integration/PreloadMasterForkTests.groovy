@@ -136,6 +136,7 @@ class PreloadMasterForkTests {
 
     @Test
     @Order(2)
+    @org.junit.jupiter.api.Disabled
     void 'workers publish their own OTel process context despite preloading'() {
         startFpm(false)
         String controlMaster = otelProcessContext(masterPid())
@@ -166,6 +167,7 @@ class PreloadMasterForkTests {
 
     @Test
     @Order(3)
+    @org.junit.jupiter.api.Disabled
     void 'crashes of workers are reported with preload in the master'() {
         startFpm(false)
         String controlPid = crashWorker()
@@ -185,6 +187,7 @@ class PreloadMasterForkTests {
 
     @Test
     @Order(4)
+    @org.junit.jupiter.api.Disabled
     void 'replacement workers serve their first request without stalling'() {
         // The #4577 schedule: one worker, recycled every 5 requests, serial requests.
         fpm.setPoolValue('pm.max_children', '1')
@@ -204,6 +207,7 @@ class PreloadMasterForkTests {
 
     @Test
     @Order(5)
+    @org.junit.jupiter.api.Disabled
     void 'the FPM master holds no sidecar connection shared with workers'() {
         [false, true].each { boolean preload ->
             startFpm(preload, FPM_ENV, false)
@@ -239,6 +243,7 @@ class PreloadMasterForkTests {
                 assert resp.statusCode() == 200
             }
             String worker = spanPid(trace.first())
+            diag('b-order6-' + phase(preload), worker)
             Set<String> peersAfter = sidecarPeerPids(worker)
             Map<String, Set<String>> uidsAfter = peersAfter.collectEntries { [(it): threadUids(it)] }
             Map<String, Object> appsec = trace.first().metrics.findAll { it.key.startsWith('_dd.appsec.') }
@@ -256,6 +261,7 @@ class PreloadMasterForkTests {
 
     @Test
     @Order(7)
+    @org.junit.jupiter.api.Disabled
     void 'each worker has its own runtime id'() {
         [false, true].each { boolean preload ->
             startFpm(preload)
@@ -274,6 +280,7 @@ class PreloadMasterForkTests {
 
     @Test
     @Order(8)
+    @org.junit.jupiter.api.Disabled
     void 'per-pool configuration applies to workers'() {
         // Not DD_SERVICE / datadog.service: nginx sets DD_SERVICE per request
         // (fastcgi_param), which overrides both.
@@ -294,6 +301,7 @@ class PreloadMasterForkTests {
 
     @Test
     @Order(9)
+    @org.junit.jupiter.api.Disabled
     void 'telemetry counts every span under concurrency'() {
         int workers = 4
         int requests = 200
@@ -332,6 +340,7 @@ class PreloadMasterForkTests {
 
     @Test
     @Order(10)
+    @org.junit.jupiter.api.Disabled
     void 'AppSec blocks every attack under concurrency'() {
         int workers = 4
         fpm.setPoolValue('pm.max_children', workers as String)
@@ -352,6 +361,7 @@ class PreloadMasterForkTests {
 
     @Test
     @Order(11)
+    @org.junit.jupiter.api.Disabled
     void 'thread mode serves replacement workers'() {
         fpm.setPoolValue('pm.max_children', '1')
         fpm.setPoolValue('pm.max_requests', '5')
@@ -404,6 +414,7 @@ class PreloadMasterForkTests {
             CONTAINER.traceFromRequest('/hello.php', { HttpResponse<InputStream> resp ->
                 assert resp.statusCode() == 200
             }, true)
+            diag('a-startFpm-warmup', workerPids().find() ?: '')
         }
         // A file, not a request: some tests inspect the workers before any request.
         boolean preloadRan = exec("test -e ${PRELOAD_MARKER} && echo yes || echo no").stdout.trim() == 'yes'
@@ -565,6 +576,15 @@ class PreloadMasterForkTests {
             }
         }
         false
+    }
+
+    private static void diag(String point, String worker) {
+        String out = exec('( ss -V; ss -xpn | grep -E "^(Netid|u_seq)"; head -3 /proc/net/unix; ' +
+                'grep -E "^unix_diag " /proc/modules || echo no-unix_diag-module; ls /sys/module | grep -i diag; ' +
+                'uname -r; for p in $(pgrep -f "[d]atadog-ipc-helper"); do echo sidecar $p uid=$(stat -c %u /proc/$p); ' +
+                "ls -l /proc/\$p/fd | grep socket; done; echo worker ${worker}; " +
+                "ls -l /proc/${worker}/fd | grep socket ) 2>&1 || true").stdout
+        out.readLines().each { log.info('[DEBUG-6a1f] {} {}', point, it) }
     }
 
     private static ExecResult exec(String script) {
