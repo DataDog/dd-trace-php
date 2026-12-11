@@ -36,7 +36,7 @@ impl Clocks {
         }
     }
 
-    pub fn rotate_clocks(&mut self) -> (i64, i64) {
+    pub fn rotate_clocks(&mut self, cpu_now: Option<ThreadTime>) -> (i64, i64) {
         let wall_now = Instant::now();
         let wall_time = wall_now.duration_since(self.wall_time);
         self.wall_time = wall_now;
@@ -45,8 +45,10 @@ impl Clocks {
         // If CPU time is disabled, or if it's enabled but not available on the
         // platform, then `self.cpu_time` will be None.
         let cpu_time = if let Some(last_cpu_time) = self.cpu_time {
-            let now = ThreadTime::try_now()
-                .expect("CPU time to work since it's worked before during this process");
+            let now = cpu_now.unwrap_or_else(|| {
+                ThreadTime::try_now()
+                    .expect("CPU time to work since it's worked before during this process")
+            });
             let cpu_time = Self::cpu_sub(now, last_cpu_time);
             self.cpu_time = Some(now);
             cpu_time
