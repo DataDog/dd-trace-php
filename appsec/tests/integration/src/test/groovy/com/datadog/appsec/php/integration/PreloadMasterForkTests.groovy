@@ -54,6 +54,7 @@ class PreloadMasterForkTests {
     }
 
     private static final String PRELOAD_SCRIPT = '/tmp/preload_fork_preload.php'
+    private static final String PRELOAD_MARKER = '/tmp/preload_fork_preload_ran'
     private static final String NO_PRELOAD_INI = '/tmp/preload_fork_no_preload.ini'
     private static final String PRELOAD_INI = '/tmp/preload_fork_preload.ini'
     private static final String OTEL_CTX_READER = '/tmp/preload_fork_otel_ctx.php'
@@ -88,7 +89,7 @@ class PreloadMasterForkTests {
         String opcacheLine = phpVersionAtLeast('8.5') ? '' : 'zend_extension=opcache.so\n'
         exec("""
             set -e
-            printf '<?php\\nclass PreloadedByFpmMaster {}\\n' > ${PRELOAD_SCRIPT}
+            printf '<?php\\nclass PreloadedByFpmMaster {}\\ntouch("${PRELOAD_MARKER}");\\n' > ${PRELOAD_SCRIPT}
             cp /etc/php/php.ini ${NO_PRELOAD_INI}
             printf '${opcacheLine}opcache.enable=1\\n' >> ${NO_PRELOAD_INI}
             cp ${NO_PRELOAD_INI} ${PRELOAD_INI}
@@ -387,12 +388,13 @@ class PreloadMasterForkTests {
     }
 
     // Restarts FPM from scratch, with or without preloading, and checks the
-    // precondition each phase relies on: only preloading starts a root sidecar
-    // (subprocess mode only; thread mode has no sidecar process). With
-    // warmup, one request is served first.
+    // precondition each phase relies on: only preloading runs the preload
+    // script. No phase may start a root sidecar (subprocess mode only; thread
+    // mode has no sidecar process). With warmup, one request is served first.
     private static void startFpm(boolean preload, Map<String, String> env = FPM_ENV, boolean warmup = true,
                                  boolean appsec = true) {
         exec('pkill -9 -f "[d]atadog-ipc-helper" || true; ' +
+                "rm -f ${PRELOAD_MARKER}; " +
                 ': > /tmp/logs/php_fpm_error.log; : > /tmp/logs/sidecar.log; ' +
                 ': > /tmp/logs/appsec.log; : > /tmp/logs/php_error.log')
         String ini = preload ? PRELOAD_INI : NO_PRELOAD_INI
@@ -403,12 +405,14 @@ class PreloadMasterForkTests {
                 assert resp.statusCode() == 200
             }, true)
         }
+        // A file, not a request: some tests inspect the workers before any request.
+        boolean preloadRan = exec("test -e ${PRELOAD_MARKER} && echo yes || echo no").stdout.trim() == 'yes'
+        assert preloadRan == preload: "precondition: preload script ran = ${preloadRan}, preload = ${preload}"
         if (env['DD_TRACE_SIDECAR_CONNECTION_MODE'] != 'thread') {
             boolean rootSidecar = exec(
                     'for p in $(pgrep -f "[d]atadog-ipc-helper"); do stat -c %u /proc/$p; done')
                     .stdout.readLines()*.trim().contains('0')
-            assert rootSidecar == preload:
-                    "precondition: root sidecar running = ${rootSidecar}, preload = ${preload}"
+            assert !rootSidecar: "${phase(preload)}: a sidecar runs as root"
         }
         CONTAINER.clearTraces()
         CONTAINER.drainTelemetry(500)
