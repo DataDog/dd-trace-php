@@ -22,6 +22,12 @@ class KafkaIntegration extends Integration
     // produce waits.
     const DSM_CLUSTER_ID_WAIT_MS = 100;
 
+    // How long a client's cluster id is reused before reading librdkafka again.
+    const DSM_CLUSTER_ID_CACHE_NS = 1000000000;
+
+    // Per client: [cluster id, expiry ns, DSM waited]. WeakMap or null (ObjectKVStore).
+    private static $clusterIds;
+
     // Set while the integration installs its own callback on a Conf, so that the hooks on the
     // setters do not wrap it a second time.
     private static $installingDataStreamsCallback = false;
@@ -37,6 +43,8 @@ class KafkaIntegration extends Integration
         if (strtok(phpversion('rdkafka'), '.') < 6) {
             return Integration::NOT_LOADED;
         }
+
+        self::$clusterIds = \class_exists('WeakMap', false) ? new \WeakMap() : null;
 
         self::installProducerTopicHooks();
         self::installConsumerHooks();
@@ -94,13 +102,7 @@ class KafkaIntegration extends Integration
      */
     private static function produceClusterId($producer)
     {
-        $waitMs = 0;
-        if ($producer && \dd_trace_env_config('DD_DATA_STREAMS_ENABLED')
-            && !ObjectKVStore::get($producer, 'dsm_cluster_id_waited', false)) {
-            ObjectKVStore::put($producer, 'dsm_cluster_id_waited', true);
-            $waitMs = self::DSM_CLUSTER_ID_WAIT_MS;
-        }
-        return self::clusterId($producer, $waitMs);
+        return self::readClusterId($producer, (bool) \dd_trace_env_config('DD_DATA_STREAMS_ENABLED'), 0);
     }
 
     /**
@@ -379,13 +381,40 @@ class KafkaIntegration extends Integration
         return $clusterId === null ? [] : ['kafka_cluster_id:' . $clusterId];
     }
 
-    /** The id of the cluster `$kafka` is connected to, as clusterIdTags() reads it, or null. */
+    /** The id of the cluster `$kafka` is connected to, cached per client, or null. */
     public static function clusterId($kafka, int $waitMs = 0)
+    {
+        return self::readClusterId($kafka, false, $waitMs);
+    }
+
+    private static function readClusterId($kafka, bool $dsmProduce, int $waitMs)
     {
         if (!$kafka instanceof \RdKafka && !$kafka instanceof \RdKafka\KafkaConsumer) {
             return null;
         }
-        return \DDTrace\Internal\kafka_cluster_id($kafka, self::bootstrapServers($kafka), $waitMs);
+        $clusterIds = self::$clusterIds;
+        $entry = $clusterIds ? ($clusterIds[$kafka] ?? null) : ObjectKVStore::get($kafka, 'dsm_cluster_id');
+        $now = \PHP_VERSION_ID >= 70300 ? \hrtime(true) : \microtime(true) * 1e9;
+        // Before PHP 7.3 microtime may step back; expire entries too far ahead.
+        if ($entry !== null && $now < $entry[1] && $entry[1] - $now <= self::DSM_CLUSTER_ID_CACHE_NS) {
+            return $entry[0];
+        }
+
+        $waited = $entry !== null && $entry[2];
+        if ($dsmProduce && !$waited) {
+            $waitMs = self::DSM_CLUSTER_ID_WAIT_MS;
+        }
+        $clusterId = \DDTrace\Internal\kafka_cluster_id($kafka, self::bootstrapServers($kafka), $waitMs);
+        $waited = $waited || $dsmProduce;
+        $entry = $clusterId === null
+            ? [null, 0, $waited]
+            : [$clusterId, $now + self::DSM_CLUSTER_ID_CACHE_NS, $waited];
+        if ($clusterIds) {
+            $clusterIds[$kafka] = $entry;
+        } else {
+            ObjectKVStore::put($kafka, 'dsm_cluster_id', $entry);
+        }
+        return $clusterId;
     }
 
     /**
