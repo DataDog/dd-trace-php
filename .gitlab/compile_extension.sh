@@ -25,7 +25,11 @@ fi
 # Compile Rust and PHP in parallel
 rust_build_log=$(mktemp)
 trap 'rm -f "$rust_build_log"' EXIT
-DDTRACE_PHP_INCLUDES="$(php-config --includes)" SHARED=1 ./compile_rust.sh 2>&1 | tee "$rust_build_log" &
+if [[ -n "${DD_SCCACHE_CC:-}" ]]; then
+  CC="$DD_SCCACHE_CC" CXX="$DD_SCCACHE_CXX" DDTRACE_PHP_INCLUDES="$(php-config --includes)" SHARED=1 ./compile_rust.sh 2>&1 | tee "$rust_build_log" &
+else
+  DDTRACE_PHP_INCLUDES="$(php-config --includes)" SHARED=1 ./compile_rust.sh 2>&1 | tee "$rust_build_log" &
+fi
 rust_build_pid=$!
 if [[ -n "${DD_SCCACHE_CC:-}" ]]; then
   CC="$DD_SCCACHE_CC" CXX="$DD_SCCACHE_CXX" make -j static &

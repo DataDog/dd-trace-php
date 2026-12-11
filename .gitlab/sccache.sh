@@ -2,19 +2,24 @@
 # Install and configure sccache for Linux compile jobs, failing open on cache outages.
 dd_sccache_setup() {
   local version=0.21.0 install_dir=/tmp/dd-trace-php-sccache arch sha asset url archive repo_root
-  local bin=$install_dir/sccache marker=$install_dir/enabled output status attempt started=0
+  local bin=$install_dir/sccache rustc_wrapper=$install_dir/rustc-sccache
+  local marker=$install_dir/enabled output status attempt started=0
   if [[ -z "${SCCACHE_DIR:-}" ]]; then
     export SCCACHE_BUCKET=${SCCACHE_BUCKET:-dd-sccache-storage-us1-ddbuild-io}
     export SCCACHE_REGION=${SCCACHE_REGION:-us-east-1}
     export SCCACHE_S3_KEY_PREFIX=${SCCACHE_S3_KEY_PREFIX:-dd-trace-php/sccache}
   fi
   export SCCACHE_IGNORE_SERVER_IO_ERROR=1 CARGO_INCREMENTAL=0
+  # keep C cache keys per architecture even when a compiler wrapper is arch-neutral
+  SCCACHE_C_CUSTOM_CACHE_BUSTER="$(uname -m)"
+  export SCCACHE_C_CUSTOM_CACHE_BUSTER
   repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
   export SCCACHE_BASEDIRS=$repo_root
-  if [[ -f "$marker" && -x "$bin" && -x "$install_dir/cc" && -x "$install_dir/c++" ]] &&
+  if [[ -f "$marker" && -x "$bin" && -x "$rustc_wrapper" &&
+    -x "$install_dir/cc" && -x "$install_dir/c++" ]] &&
     "$bin" --show-stats >/dev/null 2>&1; then
     printf 'sccache server already running; reusing it\n'
-    export RUSTC_WRAPPER=$bin DD_SCCACHE_CC=$install_dir/cc DD_SCCACHE_CXX=$install_dir/c++
+    export RUSTC_WRAPPER=$rustc_wrapper DD_SCCACHE_CC=$install_dir/cc DD_SCCACHE_CXX=$install_dir/c++
     export DD_SCCACHE_BIN=$bin
     return 0
   fi
@@ -54,12 +59,15 @@ dd_sccache_setup() {
     [[ "$attempt" == 3 ]] || sleep "$attempt"
   done
   [[ "$started" == 1 ]] || { printf 'sccache server failed its storage health check after 3 attempts\n' >&2; return 1; }
-  if ! printf '#!/usr/bin/env bash\nexec "%s" cc "$@"\n' "$bin" >"$install_dir/cc" ||
+  # A non-"sccache" script stops cc-rs wrapping exact-path CC again; a symlink
+  # would trigger sccache's argv[0] compiler masquerade.
+  if ! printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$bin" >"$rustc_wrapper" ||
+    ! printf '#!/usr/bin/env bash\nexec "%s" cc "$@"\n' "$bin" >"$install_dir/cc" ||
     ! printf '#!/usr/bin/env bash\nexec "%s" c++ "$@"\n' "$bin" >"$install_dir/c++" ||
-    ! chmod 0755 "$install_dir/cc" "$install_dir/c++" || ! touch "$marker"; then
+    ! chmod 0755 "$rustc_wrapper" "$install_dir/cc" "$install_dir/c++" || ! touch "$marker"; then
     "$bin" --stop-server >/dev/null 2>&1 || true; printf 'sccache compiler wrapper installation failed\n' >&2; return 1
   fi
-  export RUSTC_WRAPPER=$bin DD_SCCACHE_CC=$install_dir/cc DD_SCCACHE_CXX=$install_dir/c++
+  export RUSTC_WRAPPER=$rustc_wrapper DD_SCCACHE_CC=$install_dir/cc DD_SCCACHE_CXX=$install_dir/c++
   export DD_SCCACHE_BIN=$bin
 }
 if [[ "${DD_USE_SCCACHE:-}" == "1" ]] && ! dd_sccache_setup; then

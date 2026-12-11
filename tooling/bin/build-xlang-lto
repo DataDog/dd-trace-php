@@ -188,12 +188,7 @@ echo "PHP $php_version $build_variant $lto_mode: Cargo target cache $CARGO_TARGE
 # On Linux, ARM generic +neon matches Clang armv8-a with outlined atomics;
 # x86-64 uses the baseline ISA. Preserve Apple's arm64 target defaults.
 if [[ "$os" == Linux ]]; then
-    if [[ -n "${DD_SCCACHE_BIN:-}" ]]; then
-        export CC="$DD_SCCACHE_BIN $root/tooling/bin/xlang-cc"
-        export CXX="$DD_SCCACHE_BIN $selected_cxx"
-    else
-        export CC="$root/tooling/bin/xlang-cc" CXX="$selected_cxx"
-    fi
+    export CC="$root/tooling/bin/xlang-cc" CXX="$selected_cxx"
 else
     export CC="$selected_cc" CXX="$selected_cxx"
 fi
@@ -208,9 +203,6 @@ fi
 export LDFLAGS="$link_lto_flags"
 if [[ "$os" == Darwin && "$lto_mode" != off ]]; then
     export DDTRACE_XLANG_DARWIN_CLANG="$selected_cc" DDTRACE_XLANG_DARWIN_LTO="$clang_lto"
-    rust_linker="$root/tooling/bin/xlang-cc"
-elif [[ "$os" == Linux ]]; then
-    # RUSTFLAGS requires one executable path, not CC's optional wrapper prefix.
     rust_linker="$root/tooling/bin/xlang-cc"
 else
     rust_linker="$CC"
