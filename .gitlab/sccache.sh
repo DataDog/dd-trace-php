@@ -61,9 +61,9 @@ dd_sccache_setup() {
   [[ "$started" == 1 ]] || { printf 'sccache server failed its storage health check after 3 attempts\n' >&2; return 1; }
   # A non-"sccache" script stops cc-rs wrapping exact-path CC again; a symlink
   # would trigger sccache's argv[0] compiler masquerade.
-  if ! printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$bin" >"$rustc_wrapper" ||
-    ! printf '#!/usr/bin/env bash\nexec "%s" cc "$@"\n' "$bin" >"$install_dir/cc" ||
-    ! printf '#!/usr/bin/env bash\nexec "%s" c++ "$@"\n' "$bin" >"$install_dir/c++" ||
+  if ! printf '#!/usr/bin/env bash\n# Key crates that can expand the sidecar version proc macro.\nfor arg in "$@"; do\n  if [[ "$arg" == datadog_sidecar_macros=* ]]; then\n    export CARGO_DD_SIDECAR_VERSION="${SIDECAR_VERSION-}"\n    break\n  fi\ndone\nexec "%s" "$@"\n' "$bin" >"$rustc_wrapper" ||
+    ! printf '#!/usr/bin/env bash\nexport SCCACHE_C_CUSTOM_CACHE_BUSTER="$(uname -m):$PWD"\nexec "%s" cc "$@"\n' "$bin" >"$install_dir/cc" ||
+    ! printf '#!/usr/bin/env bash\nexport SCCACHE_C_CUSTOM_CACHE_BUSTER="$(uname -m):$PWD"\nexec "%s" c++ "$@"\n' "$bin" >"$install_dir/c++" ||
     ! chmod 0755 "$rustc_wrapper" "$install_dir/cc" "$install_dir/c++" || ! touch "$marker"; then
     "$bin" --stop-server >/dev/null 2>&1 || true; printf 'sccache compiler wrapper installation failed\n' >&2; return 1
   fi
