@@ -296,7 +296,7 @@ void ddtrace_integrations_minit(void) {
                                           "DDTrace\\Integrations\\Frankenphp\\FrankenphpIntegration");
 #endif
 
-    DD_SET_UP_DEFERRED_LOADING_BY_METHOD(DDTRACE_INTEGRATION_AWS_SDK, "Aws\\Sqs\\SqsClient", "__construct",
+    DD_SET_UP_DEFERRED_LOADING_BY_METHOD(DDTRACE_INTEGRATION_AWSSDK, "Aws\\Sqs\\SqsClient", "__construct",
                                          "DDTrace\\Integrations\\AwsSdk\\AwsSdkIntegration");
 
     DD_SET_UP_DEFERRED_LOADING_BY_METHOD(DDTRACE_INTEGRATION_BREF, "Bref\\Runtime\\Invoker", "invoke",
