@@ -369,6 +369,11 @@ static void datadog_deactivate(void) {
         dd_observer_extension_backup = -1;
     }
 #endif
+#ifdef TRACER
+    // Virtual patches' request_shutdown point: after every module's RSHUTDOWN, before SAPI
+    // deactivation. Unconditional (tracing may be disabled); a no-op if vp never started.
+    ddtrace_vp_deactivate();
+#endif
 }
 
 static zend_extension dd_zend_extension_entry = {
@@ -1156,6 +1161,7 @@ static const zend_module_dep datadog_module_deps[] = {
     ZEND_MOD_REQUIRED("json")
     ZEND_MOD_REQUIRED("standard")
     ZEND_MOD_OPTIONAL("opentelemetry") // make sure we load after otel to insert the hook function if it doesn't exist yet
+    ZEND_MOD_OPTIONAL("session") // virtual patches: the upload progress wrapper must sit on top of session's (tracer/vp)
 #ifdef PROFILING
     ZEND_MOD_OPTIONAL("ev")
     ZEND_MOD_OPTIONAL("event")

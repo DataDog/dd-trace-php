@@ -1,0 +1,9 @@
+{"format": "vp-bundle-prototype-1", "patches": [
+ {"id": "dd-vp-boot-0001", "runtime": "php", "mode": "monitor", "detects": "attack", "mitigates": "block",
+  "applies_when": {"all_of": [{"php_version": ">=7.0"}]},
+  "probes": [{"target": "vp_boot_target", "phase": "pre",
+    "handler": "if ($call->arg(0) === 'bad') { $patch->report('attack', ['arg' => 'bad']); $call->reject(function () { return 'REJECTED'; }); }"}]},
+ {"id": "dd-vp-boot-0002", "runtime": "php", "mode": "enforce", "detects": "attack", "mitigates": "block",
+  "applies_when": {"all_of": [{"php_version": "<7.0"}]},
+  "probes": [{"target": "vp_boot_target", "phase": "pre", "handler": "$call->reject(function () { return 'DROPPED-RAN'; });"}]}
+]}

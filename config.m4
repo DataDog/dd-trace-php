@@ -294,6 +294,11 @@ if test "$PHP_DDTRACE" != "no"; then
     tracer/handlers_exception.c \
     tracer/handlers_httpstreams.c \
     tracer/handlers_internal.c \
+    tracer/vp/vp.c \
+    tracer/vp/vp_internal.c \
+    tracer/vp/vp_engine_hooks.c \
+    tracer/vp/vp_native.c \
+    tracer/vp/vp_ini.c \
     tracer/handlers_kafka.c \
     tracer/inferred_proxy_headers.c \
     tracer/integrations/exec_integration.c \
@@ -594,6 +599,7 @@ EOT
 
   PHP_ADD_BUILD_DIR([$ext_builddir/tracer])
   PHP_ADD_BUILD_DIR([$ext_builddir/tracer/limiter])
+  PHP_ADD_BUILD_DIR([$ext_builddir/tracer/vp])
   PHP_ADD_BUILD_DIR([$ext_builddir/tracer/priority_sampling])
   PHP_ADD_BUILD_DIR([$ext_builddir/tracer/tracer_tag_propagation])
   PHP_ADD_BUILD_DIR([$ext_builddir/tracer/integrations])

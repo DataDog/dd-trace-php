@@ -1,4 +1,5 @@
 #include "routing_cache.h"
+#include "vp/vp.h"
 #include "components-rs/common.h"
 #include "components-rs/sidecar.h"
 #include "zend_API.h"
@@ -380,9 +381,11 @@ void ddtrace_minit_late() {
 
     ddtrace_live_debugger_minit();
     ddtrace_trace_source_minit();
+    ddtrace_vp_minit();
 }
 
 void ddtrace_mshutdown() {
+    ddtrace_vp_mshutdown();
     ddtrace_ffe_shutdown();
     zai_uhook_mshutdown();
     zai_hook_mshutdown();
@@ -568,6 +571,7 @@ void ddtrace_rinit(void) {
     if (get_DD_TRACE_ENABLED()) {
         dd_initialize_request();
     }
+    ddtrace_vp_rinit();
     if (get_global_DD_EXPERIMENTAL_FLAGGING_PROVIDER_ENABLED()) {
         LOG(DEBUG, "Feature Flags: request initialization complete (readiness=%s, initial_source=%s, version=%" PRIu64 "); unavailable evaluations return defaults while Remote Configuration arrives",
             ddog_ffe_has_config() ? "ready" : "unavailable",
@@ -648,6 +652,8 @@ static void dd_shutdown_hooks(bool fast_shutdown) {
 }
 
 void ddtrace_rshutdown(bool fast_shutdown) {
+    // virtual patches: unconditional, tracing may be disabled
+    ddtrace_vp_rshutdown();
     // Release hook closures while the object store is still live; post_deactivate runs after its teardown.
     ddtrace_uhook_line_rshutdown();
 

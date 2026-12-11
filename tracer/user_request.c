@@ -4,6 +4,7 @@
 #include "ddtrace.h"
 #include <ext/telemetry.h>
 #include "span.h"
+#include "vp/vp.h"
 
 #define NS "DDTrace\\UserRequest\\"
 
@@ -199,6 +200,7 @@ void ddtrace_user_req_notify_finish(ddtrace_span_data *span)
     }
 
     datadog_telemetry_commit_user_request_metrics();
+    ddtrace_vp_native_user_request_end();
 }
 
 PHP_FUNCTION(DDTrace_UserRequest_set_blocking_function);

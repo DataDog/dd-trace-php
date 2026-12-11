@@ -19,6 +19,7 @@ void ddtrace_rinit_early(void);
 void ddtrace_rinit(void);
 void ddtrace_rshutdown(bool fast_shutdown);
 void ddtrace_post_deactivate(void);
+void ddtrace_vp_deactivate(void);  // virtual patches, tracer/vp/vp.h
 #ifdef PROFILING
 void ddtrace_set_profiling_notify_enabled(bool enabled);
 #endif
