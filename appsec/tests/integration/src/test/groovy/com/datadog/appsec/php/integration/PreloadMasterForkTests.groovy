@@ -229,26 +229,26 @@ class PreloadMasterForkTests {
     void 'workers are served by a sidecar running as their own user'() {
         [false, true].each { boolean preload ->
             startFpm(preload, FPM_ENV, false)
-            Map<String, Set<String>> peersBefore = workerPids().collectEntries { [(it): sidecarPeerPids(it)] }
-            Map<String, Set<String>> uidsBefore = peersBefore.values().flatten().toSet()
-                    .collectEntries { [(it): threadUids(it as String)] }
-            log.info('{}: sidecar peers of the workers before any request: {}, thread uids: {}',
-                    phase(preload), peersBefore, uidsBefore)
+            Map<String, Set<String>> uidsBefore = connectedSidecarPids().collectEntries { [(it): threadUids(it)] }
+            log.info('{}: sidecars holding connections before any request, thread uids: {}', phase(preload), uidsBefore)
 
             Trace trace = CONTAINER.traceFromRequest('/hello.php') { HttpResponse<InputStream> resp ->
                 assert resp.statusCode() == 200
             }
             String worker = spanPid(trace.first())
-            Set<String> peersAfter = sidecarPeerPids(worker)
-            Map<String, Set<String>> uidsAfter = peersAfter.collectEntries { [(it): threadUids(it)] }
+            String workerUid = processUid(worker)
+            Set<String> workerSocks = seqSocketInodes(worker)
+            Map<String, Set<String>> uidsAfter = connectedSidecarPids().collectEntries { [(it): threadUids(it)] }
             Map<String, Object> appsec = trace.first().metrics.findAll { it.key.startsWith('_dd.appsec.') }
-            log.info('{}: worker {} sidecar peers after its first request: {}, thread uids: {}; appsec metrics: {}',
-                    phase(preload), worker, peersAfter, uidsAfter, appsec)
+            log.info('{}: worker {} (uid {}) sidecar sockets after its first request: {}; ' +
+                    'sidecars holding connections, thread uids: {}; appsec metrics: {}',
+                    phase(preload), worker, workerUid, workerSocks, uidsAfter, appsec)
 
-            assert peersAfter: "${phase(preload)}: worker ${worker} has no sidecar connection after a request"
-            assert (uidsBefore + uidsAfter).every { pid, uids -> !('0' in uids) }:
-                    "${phase(preload)}: a sidecar serving www-data workers runs threads as root: " +
-                    "before ${uidsBefore}, after ${uidsAfter}"
+            assert workerSocks: "${phase(preload)}: worker ${worker} has no sidecar connection after a request"
+            assert uidsAfter: "${phase(preload)}: no sidecar process holds a connection: ${seqSockets()}"
+            assert (uidsBefore + uidsAfter).every { pid, uids -> uids == [workerUid] as Set }:
+                    "${phase(preload)}: a sidecar holding connections runs threads as another user than " +
+                    "the workers' (${workerUid}): before ${uidsBefore}, after ${uidsAfter}"
             assert appsec['_dd.appsec.waf.duration'] != null:
                     "${phase(preload)}: the WAF did not run for the first request of worker ${worker}: ${appsec}"
         }
@@ -471,7 +471,7 @@ class PreloadMasterForkTests {
     }
 
     // Established unix SOCK_SEQPACKET sockets (sidecar connections): local and
-    // peer inode, and the pids holding the local end.
+    // peer inode (always 0 in CI: unusable), and the pids holding the local end.
     private static List<Map<String, Object>> seqSockets() {
         exec('ss -xpn').stdout.readLines().findAll { it.startsWith('u_seq') }.collect { String line ->
             String[] f = line.trim().split(/\s+/)
@@ -483,16 +483,21 @@ class PreloadMasterForkTests {
         seqSockets().findAll { pid in it.pids }.collect { it.local as String }.toSet()
     }
 
-    // Pids holding the other end of pid's sidecar connections.
-    private static Set<String> sidecarPeerPids(String pid) {
-        List<Map<String, Object>> socks = seqSockets()
-        Set<String> peers = socks.findAll { pid in it.pids }.collect { it.peer as String }.toSet()
-        socks.findAll { it.local in peers }.collectMany { it.pids as Set<String> }.toSet()
+    // Sidecar processes holding an established sidecar connection. Which worker each one serves is
+    // unknown: ss cannot pair the two ends of a connection in CI (its peer column reads 0 there).
+    private static Set<String> connectedSidecarPids() {
+        Set<String> sidecars = exec('pgrep -f "[d]atadog-ipc-helper" || true').stdout.readLines()*.trim()
+                .findAll { it }.toSet()
+        seqSockets().collectMany { it.pids as Set<String> }.findAll { it in sidecars }.toSet()
     }
 
     // Real uids of every thread of pid.
     private static Set<String> threadUids(String pid) {
         exec("awk '/^Uid/{print \$2}' /proc/${pid}/task/*/status").stdout.readLines()*.trim().toSet()
+    }
+
+    private static String processUid(String pid) {
+        exec("awk '/^Uid/{print \$2}' /proc/${pid}/status").stdout.trim()
     }
 
     private static String grepLogs(String pattern) {
