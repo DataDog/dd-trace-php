@@ -87,6 +87,29 @@ typedef struct {
     zend_class_entry *called_scope;
 } dd_uhook_dynamic;
 
+// The object a closure is bound to, or NULL if it is unbound.
+// zend_get_closure_this_ptr() is unusable here: its signature keeps changing during the 8.6
+// development cycle (zval *(zval *), then zend_object *(zval *), then zend_object *(zend_object *)),
+// so no PHP_VERSION_ID gate can match every 8.6 snapshot. The get_closure handler has been stable
+// since 8.0 and already reports the bound object as a zend_object * on PHP 7 as well.
+static zend_object *dd_uhook_closure_bound_object(zend_object *closure) {
+    zend_class_entry *ce;
+    zend_function *func;
+    zend_object *bound = NULL;
+#if PHP_VERSION_ID >= 80000
+    if (closure->handlers->get_closure(closure, &ce, &func, &bound, /* check_only */ true) != SUCCESS) {
+        return NULL;
+    }
+#else
+    zval closure_zv;
+    ZVAL_OBJ(&closure_zv, closure);
+    if (Z_OBJ_HANDLER(closure_zv, get_closure)(&closure_zv, &ce, &func, &bound) != SUCCESS) {
+        return NULL;
+    }
+#endif
+    return bound;
+}
+
 #if PHP_VERSION_ID < 70400
 #define ZEND_MAP_PTR(x) x
 #endif
@@ -120,15 +143,7 @@ void dd_uhook_callback_apply_scope(dd_uhook_callback *cb, zend_class_entry *scop
             cb->fcc.called_scope = func->common.scope;
             // def is emalloc'd, so fcc.object must be defined here: a static callback has no $this, an
             // internal one keeps the object its closure is bound to.
-            cb->fcc.object = NULL;
-            if (is_internal) {
-                zval closure_zv;
-                ZVAL_OBJ(&closure_zv, cb->closure);
-                zval *this_ptr = zend_get_closure_this_ptr(&closure_zv);
-                if (Z_TYPE_P(this_ptr) == IS_OBJECT) {
-                    cb->fcc.object = Z_OBJ_P(this_ptr);
-                }
-            }
+            cb->fcc.object = is_internal ? dd_uhook_closure_bound_object(cb->closure) : NULL;
             return;
         }
     }
