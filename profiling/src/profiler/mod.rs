@@ -19,7 +19,7 @@ use crate::profiling::config::SystemSettings;
 use crate::profiling::exception::EXCEPTION_PROFILING_INTERVAL;
 use crate::profiling::module_globals::ProfilerGlobals;
 use crate::profiling::profile_tags::{ProfileTagSegment, ProfileTags};
-use crate::profiling::{Clocks, RequestLocals, CLOCKS, GLOBAL_TAGS};
+use crate::profiling::{RequestLocals, CLOCKS, GLOBAL_TAGS};
 use crate::profiling_export::Profile;
 use chrono::Utc;
 use core::mem::forget;
@@ -1178,17 +1178,17 @@ impl Profiler {
     fn collect_stack_sample_timed(
         &self,
         execute_data: *mut zend_execute_data,
-    ) -> Result<Backtrace, CollectStackSampleError> {
+    ) -> Result<(Backtrace, Option<ThreadTime>), CollectStackSampleError> {
         let start = ThreadTime::try_now().ok();
         let result = collect_stack_sample(execute_data);
         STACK_WALK_COUNT.fetch_add(1, Ordering::Relaxed);
-        if let Some(start) = start {
-            if let Ok(end) = ThreadTime::try_now() {
-                let elapsed_ns = cpu_time_delta_ns(end, start);
-                STACK_WALK_CPU_TIME_NS.fetch_add(elapsed_ns, Ordering::Relaxed);
-            }
-        }
-        result
+        let end = start.and_then(|start| {
+            let end = ThreadTime::try_now().ok()?;
+            let elapsed_ns = cpu_time_delta_ns(end, start);
+            STACK_WALK_CPU_TIME_NS.fetch_add(elapsed_ns, Ordering::Relaxed);
+            Some(end)
+        });
+        result.map(|frames| (frames, end))
     }
 
     /// Returns true if heap live profiling is enabled for the current request.
@@ -1208,9 +1208,10 @@ impl Profiler {
         let interrupt_count = interrupt_count as i64;
         let result = self.collect_stack_sample_timed(execute_data);
         match result {
-            Ok(frames) => {
+            Ok((frames, cpu_now)) => {
                 let depth = frames.len();
-                let (wall_time, cpu_time) = CLOCKS.with_borrow_mut(Clocks::rotate_clocks);
+                let (wall_time, cpu_time) =
+                    CLOCKS.with_borrow_mut(|clocks| clocks.rotate_clocks(cpu_now));
 
                 let labels = Profiler::common_labels(0);
                 let n_labels = labels.len();
@@ -1264,13 +1265,14 @@ impl Profiler {
     ) {
         let result = self.collect_stack_sample_timed(execute_data);
         match result {
-            Ok(frames) => {
+            Ok((frames, cpu_now)) => {
                 let depth = frames.len();
 
                 // Optionally collect time data when interrupt_count is provided
                 let (interrupt_count, wall_time, cpu_time, timestamp) =
                     if let Some(count) = interrupt_count {
-                        let (wall_time, cpu_time) = CLOCKS.with_borrow_mut(Clocks::rotate_clocks);
+                        let (wall_time, cpu_time) =
+                            CLOCKS.with_borrow_mut(|clocks| clocks.rotate_clocks(cpu_now));
                         let timestamp = self.get_timeline_timestamp();
                         (count as i64, wall_time, cpu_time, timestamp)
                     } else {
@@ -1348,7 +1350,7 @@ impl Profiler {
     ) {
         let result = self.collect_stack_sample_timed(execute_data);
         match result {
-            Ok(frames) => {
+            Ok((frames, _)) => {
                 let depth = frames.len();
                 let mut labels = Profiler::common_labels(2);
 
@@ -1838,7 +1840,7 @@ impl Profiler {
     {
         let result = self.collect_stack_sample_timed(execute_data);
         match result {
-            Ok(frames) => {
+            Ok((frames, _)) => {
                 let depth = frames.len();
                 let labels = Profiler::common_labels(0);
 

@@ -4,6 +4,7 @@ pub use ffi::*;
 
 use libc::{c_char, c_int, c_uchar, c_uint, c_ushort, c_void, size_t};
 use std::borrow::Cow;
+use std::collections::TryReserveError;
 use std::ffi::CStr;
 use std::marker::PhantomData;
 use std::sync::atomic::AtomicBool;
@@ -756,6 +757,28 @@ impl<'a> ZaiStr<'a> {
         let bytes = self.as_bytes();
         String::from_utf8_lossy(bytes)
     }
+
+    /// Like `to_string_lossy().into_owned()`, but returns an error instead of
+    /// aborting when allocation fails.
+    ///
+    /// TODO: use libdatadog's fallible `try_from_utf8_lossy` once it moves
+    /// out of libdd-profiling-ffi (DataDog/libdatadog#2550).
+    pub fn try_to_owned_string_lossy(&self) -> Result<String, TryReserveError> {
+        let bytes = self.as_bytes();
+        let mut string = String::new();
+        // Exact for valid UTF-8; each invalid sequence is replaced by U+FFFD
+        // (3 bytes), which may need more room, reserved as it comes.
+        string.try_reserve_exact(bytes.len())?;
+        for chunk in bytes.utf8_chunks() {
+            string.try_reserve(chunk.valid().len())?;
+            string.push_str(chunk.valid());
+            if !chunk.invalid().is_empty() {
+                string.try_reserve(char::REPLACEMENT_CHARACTER.len_utf8())?;
+                string.push(char::REPLACEMENT_CHARACTER);
+            }
+        }
+        Ok(string)
+    }
 }
 
 #[repr(C)]
@@ -803,7 +826,25 @@ pub struct ZaiConfigMemoizedEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::ZaiStr;
     use core::mem;
+
+    #[test]
+    fn try_to_owned_string_lossy_matches_from_utf8_lossy() {
+        let cases: &[&[u8]] = &[
+            b"",
+            b"GET /users/{id}",
+            "caf\u{e9} \u{1f600}".as_bytes(),
+            b"bad \xff byte",
+            b"\xf0\x9f trailing truncated",
+            b"\xc0\xc1\xf5\xff",
+            b"ends in partial \xe2\x82",
+        ];
+        for &bytes in cases {
+            let owned = ZaiStr::from(bytes).try_to_owned_string_lossy().unwrap();
+            assert_eq!(owned, String::from_utf8_lossy(bytes), "input: {bytes:?}");
+        }
+    }
 
     // If this fails, then ddog_php_prof_function_run_time_cache needs to be
     // adjusted accordingly.
