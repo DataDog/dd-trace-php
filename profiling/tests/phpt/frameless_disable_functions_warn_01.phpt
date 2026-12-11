@@ -23,4 +23,4 @@ echo "Done.", PHP_EOL;
 ?>
 --EXPECTF--
 %a`disable_functions` is set. Disabling a PHP frameless function will crash due to an upstream PHP bug. If you experience a crash, please open an issue at https://github.com/DataDog/dd-trace-php/issues
-%ADone.%a
+%ADone.%A
