@@ -78,10 +78,6 @@ ddog_ZendResult ddog_php_prof_zend_startup(ddog_ZendExtension *extension);
 void ddog_php_prof_zend_shutdown(ddog_ZendExtension *extension);
 #endif
 
-#if defined(DDTRACE_PROFILING)
-bool ddog_php_prof_is_enabled(void);
-#endif
-
 /**
  * Check that a configuration value can be represented as a UTF-8 PHP string.
  *
