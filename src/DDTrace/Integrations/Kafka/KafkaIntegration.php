@@ -94,15 +94,26 @@ class KafkaIntegration extends Integration
             $headers = \DDTrace\generate_distributed_tracing_headers();
         }
         $producer = ObjectKVStore::get($producerTopic, 'kafka');
-        $clusterId = self::produceClusterId($producer);
-        $context = self::setDataStreamsProduceCheckpoint($producerTopic, $hook->args, $headers, $clusterId);
-        if ($context !== null) {
-            $headers[self::DSM_CONTEXT_HEADER] = $context;
-            $inject = true;
-        }
+        $dsm = (bool) \dd_trace_env_config('DD_DATA_STREAMS_ENABLED');
+        $clusterId = self::produceClusterId($producer, $dsm);
         self::addClientMetadataToSpan($span, $producer, $clusterId);
+        if (!$inject && !$dsm) {
+            return;
+        }
+        // Application headers first, then integration headers.
+        $args = $hook->args;
+        if (isset($args[4])) {
+            $headers = array_merge($args[4], $headers);
+        }
+        if ($dsm) {
+            $context = self::setDataStreamsProduceCheckpoint($producerTopic, $args, $headers, $clusterId);
+            if ($context !== null) {
+                $headers[self::DSM_CONTEXT_HEADER] = $context;
+                $inject = true;
+            }
+        }
         if ($inject) {
-            $hook->args = self::injectHeadersIntoArgs($hook->args, $headers);
+            $hook->args = self::injectHeadersIntoArgs($args, $headers);
             $hook->overrideArguments($hook->args);
         }
     }
@@ -112,24 +123,20 @@ class KafkaIntegration extends Integration
      * producer's first produce waits for it; waiting on every produce would hold up all of them
      * for as long as the brokers do not answer. A span alone never waits.
      */
-    private static function produceClusterId($producer)
+    private static function produceClusterId($producer, bool $dsm)
     {
-        return self::readClusterId($producer, (bool) \dd_trace_env_config('DD_DATA_STREAMS_ENABLED'), 0);
+        return self::readClusterId($producer, $dsm, 0);
     }
 
     /**
+     * Call when DSM is on. `$headers` includes all headers except the pathway context header.
+     *
      * @param string|null $clusterId the id of the cluster the producer is connected to, if known
-     * @return string|null the pathway context to send with the message, or null when DSM is off
+     * @return string|null the pathway context to send, or null when no checkpoint was set
      */
     public static function setDataStreamsProduceCheckpoint(\RdKafka\ProducerTopic $producerTopic, array $args, array $headers, $clusterId = null)
     {
-        if (!\dd_trace_env_config('DD_DATA_STREAMS_ENABLED')) {
-            return null;
-        }
-
-        // The message as it is sent, but for the context header the checkpoint computes.
-        $payloadSize = strlen($args[2] ?? '') + strlen($args[3] ?? '')
-            + self::headersSize(array_merge($args[4] ?? [], $headers));
+        $payloadSize = strlen($args[2] ?? '') + strlen($args[3] ?? '') + self::headersSize($headers);
         $produceTags = self::$produceTags;
         $edgeTags = $produceTags
             ? ($produceTags[$producerTopic] ?? null)
@@ -158,6 +165,7 @@ class KafkaIntegration extends Integration
         }
     }
 
+    // `$headers` are all headers sent, including the application's.
     private static function injectHeadersIntoArgs(array $args, array $headers): array
     {
         // public RdKafka\ProducerTopic::producev (
@@ -171,7 +179,7 @@ class KafkaIntegration extends Integration
         // ]]]] ) : void
         $argsCount = count($args);
         if ($argsCount >= 5) {
-            $args[4] = array_merge($args[4] ?? [], $headers);
+            $args[4] = $headers;
         } elseif ($argsCount === 4) {
             $args[] = $headers;
         } elseif ($argsCount === 3) {
@@ -300,11 +308,8 @@ class KafkaIntegration extends Integration
     // Bytes of the headers' names and values, as the Java tracer counts them.
     private static function headersSize($headers): int
     {
-        $size = 0;
-        foreach ((array) $headers as $name => $value) {
-            $size += strlen((string) $name) + strlen((string) $value);
-        }
-        return $size;
+        $headers = (array) $headers;
+        return strlen(implode('', array_keys($headers))) + strlen(implode('', $headers));
     }
 
     /**
