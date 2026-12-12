@@ -1,0 +1,37 @@
+{
+  "scale_by_duration": false,
+  "test_name": "php_allocation_phases",
+  "note": "Runs with an allocation sampling distance of 1 byte, so every allocation is sampled, including those made without a PHP frame. Those get a fake frame named after the engine phase. The str_repeat calls allocate 8 MiB and 1200000 bytes plus the 25 byte string header, which Zend MM rounds up to 4 KiB pages: 8392704 + 1200128 = 9592832 bytes. The phase frames depend on the environment (number of environment variables imported into $_SERVER, zlib, PHP version), so they are only checked for being present and in a plausible range: each value is roughly 5 to 20 times the size seen on PHP 8.3, and the 99% margin accepts anything from 1% to 199% of it. On PHP 8.3 NTS, the phases measured about 50 KB for request startup (CLI filling $_SERVER), 90 to 150 KB for compiling the script, 2 KB for the engine (CLI STDIN/STDOUT/STDERR setup and opening the script), and 2.8 MB for request shutdown (ob_gzhandler compressing the buffered output, needs HTTP_ACCEPT_ENCODING=gzip).",
+  "stacks": [
+    {
+      "profile-type": "alloc-size",
+      "stack-content": [
+        {
+          "regular_expression": "^<\\?php;main;standard\\|str_repeat$",
+          "value": 9592832,
+          "error_margin": 1
+        },
+        {
+          "regular_expression": "^\\[request startup\\]$",
+          "value": 1000000,
+          "error_margin": 99
+        },
+        {
+          "regular_expression": "^\\[compile\\]$",
+          "value": 1000000,
+          "error_margin": 99
+        },
+        {
+          "regular_expression": "^\\[engine\\]$",
+          "value": 20000,
+          "error_margin": 99
+        },
+        {
+          "regular_expression": "^\\[request shutdown\\]$",
+          "value": 16000000,
+          "error_margin": 99
+        }
+      ]
+    }
+  ]
+}

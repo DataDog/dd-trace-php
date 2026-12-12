@@ -167,6 +167,16 @@ foreach ($profiler_minor_major_targets as $version) {
         php -d extension="${PROFILER_SO}" \
         profiling/tests/correctness/allocations.php \
         2>> "${PROFILER_LOG}"
+
+      # -n: with the image's conf.d extensions loaded, request startup barely
+      # allocates after the profiler's RINIT. ob_gzhandler only compresses the
+      # output at shutdown if the client accepts gzip.
+      output="${CI_PROJECT_DIR}/profiling/tests/correctness/allocation_phases/test.pprof"
+      mkdir -p "$(dirname "${output}")"
+      DD_PROFILING_OUTPUT_PPROF="${output}" HTTP_ACCEPT_ENCODING=gzip \
+        php -n -d extension="${PROFILER_SO}" \
+        profiling/tests/correctness/allocation_phases.php \
+        > /dev/null 2>> "${PROFILER_LOG}"
       unset DD_PROFILING_ALLOCATION_SAMPLING_DISTANCE
     - |
       if [ "${FLAVOUR}" = "zts" ]; then
@@ -234,6 +244,7 @@ foreach ($profiler_minor_major_targets as $version) {
       check_correctness allocations
       check_correctness allocations allocations_1byte
       check_correctness allocations allocations_1byte_no_zend_alloc
+      check_correctness allocation_phases
       check_correctness time
       check_correctness strange_frames
       check_correctness timeline
