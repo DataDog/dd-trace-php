@@ -9,9 +9,9 @@ use datadog_sidecar::service::{
     blocking::{self, SidecarTransport},
     SidecarAction,
 };
-use libdd_common::tag::parse_tags;
-use libdd_common_ffi::slice::AsBytes;
-use libdd_common_ffi::{self as ffi, CharSlice, MaybeError};
+use libdd_types::tag::parse_tags;
+use libdd_types_ffi::slice::AsBytes;
+use libdd_types_ffi::{self as ffi, CharSlice, MaybeError};
 use libdd_ipc::one_way_shared_memory::{open_named_shm, OneWayShmReader};
 use libdd_ipc::platform::NamedShmHandle;
 use libdd_telemetry::data;
@@ -133,6 +133,7 @@ pub unsafe extern "C" fn ddog_sidecar_telemetry_addEndpoint_buffer(
     resource_name: CharSlice,
 ) {
     let action = TelemetryActions::AddEndpoint(data::Endpoint {
+        r#type: None,
         method: Some(method),
         path: Some(path.to_utf8_lossy().into_owned()),
         operation_name: operation_name.to_utf8_lossy().into_owned(),

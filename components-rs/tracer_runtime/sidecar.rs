@@ -7,9 +7,9 @@ use datadog_sidecar::service::exception_hash_rate_limiter::ExceptionHashRateLimi
 use datadog_sidecar::tracer::shm_limiter_path;
 use datadog_sidecar_ffi::AgentRemoteConfigReader;
 use lazy_static::lazy_static;
-use libdd_common::Endpoint;
-use libdd_common_ffi::slice::AsBytes;
-use libdd_common_ffi::{self as ffi, CharSlice, MaybeError};
+use libdd_types::Endpoint;
+use libdd_types_ffi::slice::AsBytes;
+use libdd_types_ffi::{self as ffi, CharSlice, MaybeError};
 use libdd_ipc::rate_limiter::{LocalLimiter, ShmLimiter, ShmLimiterMemory};
 use libdd_telemetry_ffi::try_c;
 #[cfg(windows)]
@@ -207,7 +207,7 @@ pub extern "C" fn ddog_sidecar_ensure_appsec_started(
             appsec_config.log_level,
         ));
         if !started {
-            return MaybeError::Some(libdd_common_ffi::Error::from(
+            return MaybeError::Some(libdd_types_ffi::Error::from(
                 "AppSec backend failed to initialize",
             ));
         }

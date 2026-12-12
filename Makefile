@@ -538,8 +538,8 @@ generate_cbindgen: cbindgen_binary # Regenerate components-rs/datadog.h componen
 			--config cbindgen.toml \
 			--output $(PROJECT_ROOT)/components-rs/datadog.h; \
 		cd libdatadog; \
-		cbindgen --crate libdd-common-ffi \
-			--config libdd-common-ffi/cbindgen.toml \
+		cbindgen --crate libdd-types-ffi \
+			--config libdd-types-ffi/cbindgen.toml \
 			--output $(PROJECT_ROOT)/components-rs/common.h; \
 		cbindgen --crate libdd-live-debugger-ffi  \
 			--config libdd-live-debugger-ffi/cbindgen.toml \

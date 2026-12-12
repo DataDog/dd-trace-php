@@ -9,10 +9,10 @@ use datadog_sidecar::shm_remote_config::{
 };
 use datadog_sidecar_ffi::ddog_sidecar_send_debugger_diagnostics;
 use itertools::Itertools;
-use libdd_common::tag::Tag;
-use libdd_common::Endpoint;
-use libdd_common_ffi::slice::AsBytes;
-use libdd_common_ffi::{CharSlice, MaybeError};
+use libdd_types::tag::Tag;
+use libdd_types::Endpoint;
+use libdd_types_ffi::slice::AsBytes;
+use libdd_types_ffi::{CharSlice, MaybeError};
 use libdd_live_debugger::debugger_defs::{DebuggerData, DebuggerPayload};
 use libdd_live_debugger::{FilterList, LiveDebuggingData, ServiceConfiguration};
 use libdd_live_debugger_ffi::data::Probe;
@@ -59,15 +59,15 @@ pub type DynamicConfigUpdate = for<'a> extern "C" fn(
 static mut LIVE_DEBUGGER_CALLBACKS: Option<LiveDebuggerCallbacks> = None;
 static mut DYNAMIC_CONFIG_UPDATE: Option<DynamicConfigUpdate> = None;
 
-type VecRemoteConfigProduct = libdd_common_ffi::Vec<RemoteConfigProduct>;
+type VecRemoteConfigProduct = libdd_types_ffi::Vec<RemoteConfigProduct>;
 #[no_mangle]
 pub static mut DATADOG_REMOTE_CONFIG_PRODUCTS: VecRemoteConfigProduct =
-    libdd_common_ffi::Vec::new();
+    libdd_types_ffi::Vec::new();
 
-type VecRemoteConfigCapabilities = libdd_common_ffi::Vec<RemoteConfigCapabilities>;
+type VecRemoteConfigCapabilities = libdd_types_ffi::Vec<RemoteConfigCapabilities>;
 #[no_mangle]
 pub static mut DATADOG_REMOTE_CONFIG_CAPABILITIES: VecRemoteConfigCapabilities =
-    libdd_common_ffi::Vec::new();
+    libdd_types_ffi::Vec::new();
 
 struct ActiveDynamicConfig {
     priority: u8,
@@ -787,8 +787,8 @@ pub extern "C" fn ddog_remote_configs_service_env_change(
     service: CharSlice,
     env: CharSlice,
     version: CharSlice,
-    tags: &libdd_common_ffi::Vec<Tag>,
-    process_tags: &libdd_common_ffi::Vec<Tag>,
+    tags: &libdd_types_ffi::Vec<Tag>,
+    process_tags: &libdd_types_ffi::Vec<Tag>,
 ) -> bool {
     let new_target = Target::new(
         service.to_utf8_lossy().to_string(),
@@ -838,7 +838,7 @@ pub unsafe extern "C" fn ddog_remote_config_register_cdn(
     };
     match blocking::set_cdn_configuration(transport, Some(registration)) {
         Ok(()) => MaybeError::None,
-        Err(e) => MaybeError::Some(libdd_common_ffi::Error::from(e.to_string())),
+        Err(e) => MaybeError::Some(libdd_types_ffi::Error::from(e.to_string())),
     }
 }
 

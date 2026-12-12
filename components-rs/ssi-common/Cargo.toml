@@ -29,7 +29,7 @@ default = ["tracer-runtime", "profiling-runtime", "profiling-dependencies"]
 # manifests. profiling-dependencies fixes feature resolution across all PHP ABIs;
 # this package deliberately has no profiling (PHP capture/codegen) feature.
 runtime = [
-  "dep:arc-swap", "dep:tracing-core", "dep:libdd-common-ffi",
+  "dep:arc-swap", "dep:tracing-core", "dep:libdd-types-ffi",
   "dep:libdd-library-config-ffi",
 ]
 sidecar = [
@@ -51,7 +51,7 @@ tracer-runtime = [
 ]
 otel-context = ["dep:libdd-library-config", "dep:libdd-trace-protobuf"]
 # build.rs compiles them as the separate components-rs/appsec_body crate.
-appsec = ["dep:libdd-common-ffi", "dep:cc"]
+appsec = ["dep:libdd-types-ffi", "dep:cc"]
 # Match the dependency features unified by a paired profiler archive build, even
 # when building common alone (e.g. PHP 7.0). SSI ships one byte-identical common
 # DSO per architecture/libc family; changing features could change its code and
@@ -66,10 +66,10 @@ profiling-dependencies = [
 profiling-runtime = ["dep:libdd-profiling"]
 
 [dependencies]
-libdd-common = { workspace = true }
+libdd-types = { workspace = true }
 libdd-host-identity = { workspace = true }
 libdd-networking = { workspace = true }
-libdd-common-ffi = { workspace = true, optional = true }
+libdd-types-ffi = { workspace = true, optional = true }
 libdd-telemetry = { workspace = true, optional = true }
 libdd-telemetry-ffi = { workspace = true, optional = true }
 libdd-live-debugger = { workspace = true, optional = true }

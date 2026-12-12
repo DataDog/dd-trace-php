@@ -13,10 +13,10 @@
 //! `TRACE_FILTER` holds `None` when no filters are configured (the overwhelmingly common
 //! case).  `ddog_check_stats_trace_filter` returns `true` immediately in that case.
 
-use libdd_common_ffi::slice::{AsBytes, CharSlice};
+use libdd_types_ffi::slice::{AsBytes, CharSlice};
 use libdd_trace_model::{
-    Attributes, Span, SpanEvent, SpanLink, StringData, COMPONENT_KEY, ENV_KEY, SPAN_KIND_KEY,
-    VERSION_KEY,
+    AttributeRef, Attributes, Span, SpanEvent, SpanLink, StringData, COMPONENT_KEY, ENV_KEY,
+    SPAN_KIND_KEY, VERSION_KEY,
 };
 use libdd_trace_utils::trace_filter::TraceFilterer;
 use std::ffi::{c_char, c_void};
@@ -120,6 +120,11 @@ impl Attributes for RootSpan<'_> {
         // only reads string values.
         None
     }
+
+    fn attribute(&self, key: &str) -> Option<AttributeRef<'_, StringData>> {
+        // The C lookup exposes every tag (including stringified metrics) as a string.
+        self.lookup(key).map(AttributeRef::String)
+    }
 }
 
 impl Span for RootSpan<'_> {
@@ -202,6 +207,10 @@ impl Attributes for NoEventOrLink {
     }
 
     fn attribute_f64(&self, _key: &str) -> Option<f64> {
+        match *self {}
+    }
+
+    fn attribute(&self, _key: &str) -> Option<AttributeRef<'_, StringData>> {
         match *self {}
     }
 }

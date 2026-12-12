@@ -1,5 +1,5 @@
 use datadog_sidecar_ffi::span::Attributes;
-use libdd_common_ffi::slice::CharSlice;
+use libdd_types_ffi::slice::CharSlice;
 use libdd_tinybytes::{Bytes, BytesString, RefCountedCell, RefCountedCellVTable};
 use libdd_trace_utils::span::v1::{AttributeValueBytes, SpanBytes};
 use std::borrow::Cow;
