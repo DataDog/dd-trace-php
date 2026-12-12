@@ -102,11 +102,11 @@ class ZendFrameworkIntegration extends Integration
             }
 
             $code = $response->getHttpResponseCode();
-            // The property is typed, so it must not be read once it has been unset by a previous call.
+            // The property is typed, so it is cleared with null (unset would leave it uninitialized and unreadable).
             if ($code >= 400 && $code < 500 && isset($rootSpan->exception)
                 && $rootSpan->exception === reset($exceptions)
             ) {
-                unset($rootSpan->exception);
+                $rootSpan->exception = null;
             }
         };
 
