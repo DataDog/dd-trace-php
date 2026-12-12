@@ -27,7 +27,7 @@
         "monolog/monolog": "^2.0",
         "php-di/php-di": "^6.1",
         "slim/psr7": "^1.1",
-        "slim/slim": "4.15.0",
+        "slim/slim": "4.16.1",
         "slim/twig-view": "^3.0"
     },
     "config": {
@@ -46,7 +46,9 @@
         "psr-4": {
             "Tests\\": "tests/"
         },
-        "files": ["../../../Appsec/Mock.php"]
+        "files": [
+            "../../../Appsec/Mock.php"
+        ]
     },
     "scripts": {
         "start": "php -S localhost:8080 -t public"
