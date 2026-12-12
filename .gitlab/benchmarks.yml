@@ -11,6 +11,27 @@ include:
     file: '.gitlab/ci-php-symfony-realworld-parallel.yml'
   - project: 'DataDog/apm-reliability/apm-sdks-benchmarks'
     file: '.gitlab/ci-php-wordpress-parallel.yml'
+  # Speedlab macrobenchmarks measuring this pipeline's commit; allowed to fail,
+  # started per the workflow:rules below.
+  # See .gitlab/benchmarks/README.md.
+  - project: 'DataDog/apm-reliability/speedlab'
+    file: '.gitlab/ci-sdk-php-laravel-realworld.yml'
+    ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+    inputs:
+      stage: benchmarks
+      speedlab_ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+  - project: 'DataDog/apm-reliability/speedlab'
+    file: '.gitlab/ci-sdk-php-symfony-realworld.yml'
+    ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+    inputs:
+      stage: benchmarks
+      speedlab_ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+  - project: 'DataDog/apm-reliability/speedlab'
+    file: '.gitlab/ci-sdk-php-wordpress.yml'
+    ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+    inputs:
+      stage: benchmarks
+      speedlab_ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
 
 # Allows benchmark flakiness monitoring pipelines to run a job.
 # See https://github.com/DataDog/benchmarking-platform-tools/tree/main/scripts/stability#stability-monitoring-ci.
@@ -142,9 +163,40 @@ build-llvm-bolt-align-image:
     BASE_CI_IMAGE: registry.ddbuild.io/ci/benchmarking-platform:$BASE_CI_IMAGE_SUFFIX
     BASE_CI_IMAGE_CONTAINER_DIR: .gitlab/benchmarks/container/llvm-bolt-align
 
+# Every child pipeline is still created: the rules below only set the Speedlab
+# run variables, and the final `when: always` keeps package-trigger
+# (strategy: depend) from failing when no other rule matches. This is the
+# package-trigger child pipeline, so the rules key on CI_PARENT_PIPELINE_SOURCE
+# (CI_PIPELINE_SOURCE is "parent_pipeline" here). Speedlab macrobenchmark
+# cadence:
+# - libdatadog-latest schedule and benchmark flakiness-monitoring pipelines:
+#   manual.
+# - master schedule (nightly) and ddtrace-* release branches: all benchmark
+#   jobs start.
+# - other master pipelines: speedlab-php-laravel-realworld starts; the rest
+#   stay manual.
+# - anything else (PRs, tags): manual.
+# Pipeline variables override these (package-trigger forwards them): a pipeline
+# run with SPEEDLAB_RUN=true starts the jobs on any branch. On master it still
+# gets the SPEEDLAB_RUN_JOBS subset below unless SPEEDLAB_RUN_JOBS is also set
+# (e.g. /.*/).
 workflow:
   auto_cancel:
     on_new_commit: interruptible
+  rules:
+    - if: $SCHEDULED_LIBDATADOG_LATEST == "true" || $CI_PARENT_PIPELINE_SOURCE == "pipeline"
+      when: always
+    - if: $CI_COMMIT_REF_NAME == "master" && $CI_PARENT_PIPELINE_SOURCE == "schedule"
+      variables:
+        SPEEDLAB_RUN: "true"
+    - if: $CI_COMMIT_REF_NAME =~ /^ddtrace-/
+      variables:
+        SPEEDLAB_RUN: "true"
+    - if: $CI_COMMIT_REF_NAME == "master"
+      variables:
+        SPEEDLAB_RUN: "true"
+        SPEEDLAB_RUN_JOBS: /^speedlab-php-laravel-realworld$/
+    - when: always
 
 .benchmarks-profiler-rules: &benchmarks-profiler-rules
   - <<: *on-master-and-parent-pipeline-source-pipeline-on-success-and-not-interruptible
