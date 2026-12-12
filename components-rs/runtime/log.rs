@@ -1,6 +1,6 @@
 use arc_swap::ArcSwap;
-use libdd_common_ffi::slice::AsBytes;
-use libdd_common_ffi::CharSlice;
+use libdd_types_ffi::slice::AsBytes;
+use libdd_types_ffi::CharSlice;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_char;

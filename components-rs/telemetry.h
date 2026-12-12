@@ -38,12 +38,93 @@ ddog_MaybeError ddog_telemetry_builder_with_native_deps(struct ddog_TelemetryWor
 ddog_MaybeError ddog_telemetry_builder_with_rust_shared_lib_deps(struct ddog_TelemetryWorkerBuilder *builder,
                                                                  bool include_rust_shared_lib_deps);
 
+/**
+ * Sets the interval between heartbeats, in milliseconds. 0 restores the default (60 seconds).
+ */
+ddog_MaybeError ddog_telemetry_builder_with_heartbeat_interval_ms(struct ddog_TelemetryWorkerBuilder *builder,
+                                                                  uint64_t interval_ms);
+
+/**
+ * Sets the interval between extended heartbeats, in milliseconds. 0 restores the default
+ * (24 hours).
+ */
+ddog_MaybeError ddog_telemetry_builder_with_extended_heartbeat_interval_ms(struct ddog_TelemetryWorkerBuilder *builder,
+                                                                           uint64_t interval_ms);
+
+/**
+ * Sets the maximum number of endpoints serialized into one payload. 0 restores the default
+ * (300).
+ */
+ddog_MaybeError ddog_telemetry_builder_with_endpoints_message_limit(struct ddog_TelemetryWorkerBuilder *builder,
+                                                                    uint32_t limit);
+
+/**
+ * Enables or disables direct submission to the intake. This rewrites the path of the
+ * endpoint, if one is set; an endpoint set afterwards also takes the setting into account.
+ */
+ddog_MaybeError ddog_telemetry_builder_with_direct_submission_enabled(struct ddog_TelemetryWorkerBuilder *builder,
+                                                                      bool enabled);
+
 ddog_MaybeError ddog_telemetry_builder_with_config(struct ddog_TelemetryWorkerBuilder *builder,
                                                    ddog_CharSlice name,
                                                    ddog_CharSlice value,
                                                    enum ddog_ConfigurationOrigin origin,
                                                    ddog_CharSlice config_id,
                                                    struct ddog_Option_U64 seq_id);
+
+/**
+ * Sets the install signature reported in the `app-started` event (and the extended heartbeat).
+ *
+ * Any empty slice leaves the corresponding field unset. If all three are empty, no install
+ * signature is sent at all.
+ */
+ddog_MaybeError ddog_telemetry_builder_with_install_signature(struct ddog_TelemetryWorkerBuilder *builder,
+                                                              ddog_CharSlice install_id,
+                                                              ddog_CharSlice install_type,
+                                                              ddog_CharSlice install_time);
+
+/**
+ * Sets the state of a product reported in the `app-started` event (and the extended heartbeat).
+ *
+ * Call it once per product; a repeated `name` replaces the earlier entry. Unlike
+ * `ddog_telemetry_handle_add_product_change`, the product is guaranteed to be part of
+ * `app-started` instead of racing with the worker start.
+ *
+ * * `version`: an empty slice means no version.
+ * * `error_message`: an empty slice means the product has no error, and `error_code` is ignored.
+ *
+ * # Safety
+ *
+ * * `builder` must be a valid, exclusive reference to a live `TelemetryWorkerBuilder`.
+ * * Every `CharSlice` must point to `len` readable bytes (the pointer may be null only when `len`
+ *   is 0) and must not be mutated during the call. Strings that are not valid UTF-8 return an
+ *   error.
+ */
+ddog_MaybeError ddog_telemetry_builder_with_product(struct ddog_TelemetryWorkerBuilder *builder,
+                                                    ddog_CharSlice name,
+                                                    bool enabled,
+                                                    ddog_CharSlice version,
+                                                    int64_t error_code,
+                                                    ddog_CharSlice error_message);
+
+/**
+ * Shares a mutable metadata handle with the worker.
+ *
+ * The worker reads its identity (runtime id, sessions) from the handle. The builder-level
+ * `ddog_telemetry_builder_with_str_runtime_id` is ignored while a handle is set. All clones
+ * of the handle share one state: the worker reads the current values when it builds each
+ * payload, so later changes made through the `ddog_mutable_metadata_*` functions are
+ * visible to it.
+ *
+ * The handle is cloned: the caller keeps ownership and must still free its own handle with
+ * `ddog_mutable_metadata_free`.
+ *
+ * # Safety
+ * * `telemetry_builder` must be a valid, non-null pointer to a live builder, not dropped during
+ *   the call. `metadata` is null or a handle that stays alive for the duration of the call.
+ */
+ddog_MaybeError ddog_telemetry_builder_set_mutable_metadata(struct ddog_TelemetryWorkerBuilder *telemetry_builder,
+                                                            const struct ddog_MutableMetadataHandle *metadata);
 
 /**
  * Builds the telemetry worker and return a handle to it
@@ -261,12 +342,36 @@ ddog_MaybeError ddog_telemetry_handle_add_dependency(const ddog_TelemetryWorkerH
                                                      ddog_CharSlice dependency_name,
                                                      ddog_CharSlice dependency_version);
 
+/**
+ * Reports an integration to the telemetry worker. An integration is a component the tracer
+ * instruments, for example a library or framework.
+ *
+ * * handle: telemetry worker that receives the integration
+ * * dependency_name: name of the integration
+ * * dependency_version: version of the integration. An empty slice means no version.
+ * * enabled: whether the integration is enabled
+ * * compatible: whether the integration is compatible with the runtime. `None` means the tracer
+ *   does not know.
+ * * auto_enabled: whether the tracer enabled the integration automatically. `None` means the
+ *   tracer does not know.
+ * * error_message: error message describing why the integration failed to load. An empty slice
+ *   means no error message.
+ *
+ * # Safety
+ *
+ * * `handle` must be a valid, non-null pointer to a live `TelemetryWorkerHandle`, not dropped
+ *   during the call.
+ * * Every `CharSlice` must point to `len` readable bytes (the pointer may be null only when `len`
+ *   is 0) and must not be mutated during the call. Strings that are not valid UTF-8 return an
+ *   error.
+ */
 ddog_MaybeError ddog_telemetry_handle_add_integration(const ddog_TelemetryWorkerHandle *handle,
                                                       ddog_CharSlice dependency_name,
                                                       ddog_CharSlice dependency_version,
                                                       bool enabled,
                                                       struct ddog_Option_Bool compatible,
-                                                      struct ddog_Option_Bool auto_enabled);
+                                                      struct ddog_Option_Bool auto_enabled,
+                                                      ddog_CharSlice error_message);
 
 /**
  * * indentifier: identifies a logging location uniquely. This can for instance be the template
@@ -320,6 +425,7 @@ ddog_MaybeError ddog_telemetry_handle_add_product_change(const ddog_TelemetryWor
 /**
  * * path: an empty slice means no path
  * * request_body_type, response_body_type, response_code: an empty slice means not set
+ * * type: an empty slice means the endpoint has no type
  *
  * # Safety
  *
@@ -331,6 +437,7 @@ ddog_MaybeError ddog_telemetry_handle_add_product_change(const ddog_TelemetryWor
  * * `request_body_type`, `response_body_type` and `response_code` must each point to `len` valid,
  *   initialized elements (null only when `len` is 0), and each `CharSlice` element follows the
  *   rules above. None of them may be mutated during the call.
+ * * `type` must point to `len` readable bytes. An empty slice means the endpoint has no type.
  */
 ddog_MaybeError ddog_telemetry_handle_add_endpoint(const ddog_TelemetryWorkerHandle *handle,
                                                    struct ddog_Option_Method method,
@@ -339,7 +446,8 @@ ddog_MaybeError ddog_telemetry_handle_add_endpoint(const ddog_TelemetryWorkerHan
                                                    ddog_CharSlice resource_name,
                                                    struct ddog_Slice_CharSlice request_body_type,
                                                    struct ddog_Slice_CharSlice response_body_type,
-                                                   struct ddog_Slice_U32 response_code);
+                                                   struct ddog_Slice_U32 response_code,
+                                                   ddog_CharSlice type);
 
 /**
  * Flushes aggregated metrics into the pending payload queue
@@ -387,22 +495,38 @@ struct ddog_ContextKey ddog_telemetry_handle_register_metric_context(const ddog_
                                                                      bool common,
                                                                      enum ddog_MetricNamespace namespace_);
 
+/**
+ * Submit a metric point without waiting for buffer space. If the buffer is full,
+ * this call drops the point and returns success.
+ */
 ddog_MaybeError ddog_telemetry_handle_add_point(const ddog_TelemetryWorkerHandle *handle,
                                                 const struct ddog_ContextKey *context_key,
                                                 double value);
 
+/**
+ * Submit a tagged metric point without waiting for buffer space. If the buffer is full,
+ * this call drops the point and returns success. It always takes ownership of `extra_tags`.
+ */
 ddog_MaybeError ddog_telemetry_handle_add_point_with_tags(const ddog_TelemetryWorkerHandle *handle,
                                                           const struct ddog_ContextKey *context_key,
                                                           double value,
                                                           struct ddog_Vec_Tag extra_tags);
 
 /**
- * This function takes ownership of the handle. It should not be used after calling it
+ * This function takes ownership of the handle. It should not be used after calling it.
+ *
+ * Logs an error and returns without blocking if the worker was built with
+ * `ddog_telemetry_builder_build_worker`: stop it with `ddog_shared_runtime_worker_stop`
+ * instead.
  */
 void ddog_telemetry_handle_wait_for_shutdown(ddog_TelemetryWorkerHandle *handle);
 
 /**
- * This function takes ownership of the handle. It should not be used after calling it
+ * This function takes ownership of the handle. It should not be used after calling it.
+ *
+ * Logs an error and returns without blocking if the worker was built with
+ * `ddog_telemetry_builder_build_worker`: stop it with `ddog_shared_runtime_worker_stop`
+ * instead.
  */
 void ddog_telemetry_handle_wait_for_shutdown_ms(ddog_TelemetryWorkerHandle *handle,
                                                 uint64_t wait_for_ms);

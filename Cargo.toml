@@ -43,7 +43,7 @@ default = ["tracer", "tracer-runtime"]
 tracer = []
 # PHP-facing configuration, logging and UTF-8 validation: one owner per product.
 runtime = [
-  "dep:arc-swap", "dep:tracing-core", "dep:libdd-common-ffi",
+  "dep:arc-swap", "dep:tracing-core", "dep:libdd-types-ffi",
   "dep:libdd-library-config-ffi",
 ]
 # Sidecar services are PHP-version-independent. Standalone profiling does not
@@ -75,7 +75,7 @@ libddwaf-source-static = ["tracer-runtime", "ddtrace-sidecar/libddwaf-source-sta
 otel-context = ["dep:libdd-library-config", "dep:libdd-trace-protobuf"]
 # PHP-independent body parsers follow the tracer runtime, not the PHP-ABI archive.
 # build.rs compiles them as the separate components-rs/appsec_body crate.
-appsec = ["dep:libdd-common-ffi", "dep:cc"]
+appsec = ["dep:libdd-types-ffi", "dep:cc"]
 profiling = ["profiling-dependencies", "io_profiling"]
 # SSI requires byte-identical common DSOs across PHP versions and NTS/ZTS.
 # Match the dependency features unified by a paired profiler archive build even
@@ -102,10 +102,10 @@ tracing-subscriber = ["tracing"]
 trigger_time_sample = ["profiling"]
 
 [dependencies]
-libdd-common = { workspace = true }
+libdd-types = { workspace = true }
 libdd-host-identity = { workspace = true }
 libdd-networking = { workspace = true }
-libdd-common-ffi = { workspace = true, optional = true }
+libdd-types-ffi = { workspace = true, optional = true }
 libdd-telemetry = { workspace = true, optional = true }
 libdd-telemetry-ffi = { workspace = true, optional = true }
 libdd-live-debugger = { workspace = true, optional = true }
@@ -226,7 +226,7 @@ bitmaps = { version = "3.2.0", default-features = false }
 blazesym = { version = "=0.2.3", default-features = false }
 blazesym-c = { version = "=0.1.7", default-features = false }
 bolero = { version = "0.13.4", default-features = false }
-byteorder = { version = "1.5", default-features = false }
+byteorder = { version = "1.5.1", default-features = false }
 bytes = { version = "1.11", default-features = false }
 cadence = { version = "1.3.0", default-features = false }
 cargo-platform = { version = "=0.1.7", default-features = false }
@@ -259,6 +259,7 @@ elf = { version = "0.7", default-features = false }
 embedded-io = { version = "0.6", default-features = false }
 embedded-io-async = { version = "0.6", default-features = false }
 env_logger = { version = "0.10", default-features = false }
+equivalent = { version = "1.0", default-features = false }
 errno = { version = "0.3", default-features = false }
 fastrand = { version = "2", default-features = false }
 faststr = { version = "0.2.23", default-features = false }
@@ -267,6 +268,7 @@ faststr = { version = "0.2.23", default-features = false }
 # is the baseline we want everywhere.
 # dd-trace-php: 1.1.10, not libdatadog's 1.0, for helper-rust's `runtime_detection`.
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
+foldhash = { version = "0.2", default-features = false }
 fluent-uri = { version = "0.4.1", default-features = false }
 function_name = { version = "0.3.0", default-features = false }
 futures = { version = "0.3", default-features = false }
@@ -400,7 +402,7 @@ time = { version = "0.3", default-features = false }
 tokio = { version = "1.49", default-features = false }
 # allow(workspace-deps-features): `tls12` matches the TLS clients under test, which enable rustls/tls12.
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
-tokio-util = { version = "0.7.11", default-features = false }
+tokio-util = { version = "0.7.12", default-features = false }
 toml = { version = "0.8.19", default-features = false }
 tonic = { version = "0.14", default-features = false }
 tower-service = { version = "0.3", default-features = false }
@@ -424,7 +426,7 @@ windows-sys = { version = "0.52", default-features = false }
 winresource = { version = "0.1", default-features = false }
 winver = { version = "1.0.0", default-features = false }
 zip = { version = "4.0.0", default-features = false }
-zrip = { version = "=0.6.0", default-features = false }
+zrip = { version = "=0.8.21", default-features = false }
 zstd = { version = "0.14.3", default-features = false }
 zwohash = { version = "0.1.2", default-features = false }
 
@@ -443,10 +445,10 @@ dynasmrt = { version = "5.0.0" }
 itertools = { version = "0.11.0" }
 lazy_static = { version = "1.4" }
 libdd-alloc = { path = "libdatadog/libdd-alloc" }
-libdd-common = { path = "libdatadog/libdd-common" }
+libdd-types = { path = "libdatadog/libdd-types" }
 libdd-host-identity = { path = "libdatadog/libdd-host-identity", features = ["cgroup_testing"] }
 libdd-networking = { path = "libdatadog/libdd-networking" }
-libdd-common-ffi = { path = "libdatadog/libdd-common-ffi", default-features = false, features = ["std"] }
+libdd-types-ffi = { path = "libdatadog/libdd-types-ffi", default-features = false, features = ["std"] }
 libdd-crashtracker = { path = "libdatadog/libdd-crashtracker", default-features = false, features = ["collector"] }
 libdd-crashtracker-ffi = { path = "libdatadog/libdd-crashtracker-ffi", default-features = false, features = ["collector"] }
 libdd-data-pipeline = { path = "libdatadog/libdd-data-pipeline" }

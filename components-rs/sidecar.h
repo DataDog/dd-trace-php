@@ -164,7 +164,8 @@ ddog_MaybeError ddog_sidecar_telemetry_addEndpoint(struct ddog_SidecarTransport 
                                                    enum ddog_Method method,
                                                    ddog_CharSlice path,
                                                    ddog_CharSlice operation_name,
-                                                   ddog_CharSlice resource_name);
+                                                   ddog_CharSlice resource_name,
+                                                   ddog_CharSlice type);
 
 /**
  * Reports a dependency to the telemetry.
@@ -207,6 +208,8 @@ bool ddog_sidecar_is_closed(struct ddog_SidecarTransport **transport);
  *
  * `default_service_name` is the process-stable service name the tracer resolves when `DD_SERVICE`
  * is not set, reported as `svc.auto:<name>`. Pass an empty `CharSlice` if it is not reported.
+ *
+ * `telemetry_debug_enabled` turns on debug logging of the telemetry worker.
  */
 ddog_MaybeError ddog_sidecar_set_connection_config(struct ddog_SidecarTransport **transport,
                                                    const struct ddog_InstanceId *instance_id,
@@ -237,7 +240,8 @@ ddog_MaybeError ddog_sidecar_set_connection_config(struct ddog_SidecarTransport 
                                                    ddog_CharSlice root_service,
                                                    ddog_CharSlice root_session_id,
                                                    ddog_CharSlice parent_session_id,
-                                                   bool force_v04_traces);
+                                                   bool force_v04_traces,
+                                                   bool telemetry_debug_enabled);
 
 /**
  * Updates the process_tags of the connection.
