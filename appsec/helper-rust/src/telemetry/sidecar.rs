@@ -5,11 +5,11 @@ use std::time::{Duration, Instant};
 
 use datadog_sidecar::service::telemetry::InProcessTelemetryClient;
 use datadog_sidecar::service::telemetry::InternalTelemetryAction;
-use libdd_types::tag::parse_tags;
 use libdd_telemetry::data::metrics::MetricNamespace;
 use libdd_telemetry::data::{Log, LogLevel as TelemetryLogLevel};
 use libdd_telemetry::metrics::MetricContext;
 use libdd_telemetry::worker::{LogIdentifier, TelemetryActions};
+use libdd_types::tag::parse_tags;
 
 use crate::client::log::{debug, info, warning};
 use crate::telemetry::{TelemetryLogSubmitter, TelemetryMetricSubmitter, TelemetryTags};
