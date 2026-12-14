@@ -163,13 +163,14 @@ mod detail {
     use crate::profiling::RefCellExt;
     use libdd_profiling::profiles::collections::ThinStr;
     use log::{debug, trace};
+    use std::cell::Cell;
     #[cfg(feature = "debug_stats")]
     use std::cell::RefCell;
     use std::ffi::c_void;
 
     struct StringCache<'a> {
         /// Refers to a function's run time cache reserved by this extension.
-        cache_slots: &'a mut [usize; 2],
+        cache_slots: &'a [Cell<usize>; 2],
 
         /// Borrows the strings referenced by PHP's runtime cache slots.
         string_set: &'a mut StringSet,
@@ -185,9 +186,9 @@ mod detail {
             F: FnOnce() -> Option<String>,
         {
             debug_assert!(slot < self.cache_slots.len());
-            let cached = unsafe { self.cache_slots.get_unchecked_mut(slot) };
+            let cached = unsafe { self.cache_slots.get_unchecked(slot) };
 
-            let ptr = *cached as *mut c_void;
+            let ptr = cached.get() as *mut c_void;
             match std::ptr::NonNull::new(ptr) {
                 Some(non_null) => {
                     // SAFETY: the raw pointer was produced by ThinStr::into_raw
@@ -201,7 +202,7 @@ mod detail {
                     let string = f()?;
                     let thin_str = self.string_set.insert(&string);
                     let raw = thin_str.into_raw();
-                    *cached = raw.as_ptr() as usize;
+                    cached.set(raw.as_ptr() as usize);
                     Some(string)
                 }
             }
@@ -415,7 +416,7 @@ mod detail {
                     // If we cannot borrow the stats, then something has gone
                     // wrong, but it's not that important.
                     _ = FUNCTION_CACHE_STATS.try_with_borrow_mut(|stats| {
-                        if cache_slots[0] == 0 {
+                        if cache_slots[0].get() == 0 {
                             stats.missed += 1;
                         } else {
                             stats.hit += 1;

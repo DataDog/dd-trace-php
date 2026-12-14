@@ -4,6 +4,7 @@ pub use ffi::*;
 
 use libc::{c_char, c_int, c_uchar, c_uint, c_ushort, c_void, size_t};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::TryReserveError;
 use std::ffi::CStr;
 use std::marker::PhantomData;
@@ -236,15 +237,25 @@ impl<'a> ZendFunction<'a> {
         }
     }
 
-    /// Returns this extension's run_time_cache slots for the function, see
-    /// [`ddog_php_prof_function_run_time_cache`].
+    /// Returns this extension's run_time_cache slots for the function.
     ///
-    /// # Safety
-    /// No other reference to the same slots may be alive while the returned
-    /// one is.
+    /// Uses [`Cell`] rather than `&mut` because `run_time_cache` is
+    /// per-function (not per-frame), so multiple `ZendFunction` values can
+    /// point to the same slots.
+    ///
+    /// # SAFETY
+    /// Must be called on the active PHP thread during a request. If a cache is
+    /// returned, its slots must remain allocated and writable for `'a`, and
+    /// must not be mutated outside Rust `Cell` accesses while the returned
+    /// reference is alive.
     #[inline]
-    pub unsafe fn run_time_cache(self) -> Option<&'a mut [usize; 2]> {
+    pub unsafe fn run_time_cache(self) -> Option<&'a [Cell<usize>; 2]> {
+        // SAFETY: C returns null or a pointer to two aligned, initialized
+        // extension slots (`Cell<usize>` is `#[repr(transparent)]` over
+        // `usize`). The caller guarantees their lifetime for `'a`.
         ddog_php_prof_function_run_time_cache(self.as_ptr())
+            .cast::<[Cell<usize>; 2]>()
+            .as_ref()
     }
 }
 
@@ -453,13 +464,11 @@ extern "C" {
     /// module init or extension startup.
     pub fn ddog_php_prof_function_run_time_cache_init(module_name: *const c_char);
 
-    /// Gets the address of a function's run_time_cache slot. May return None
+    /// Gets the address of a function's run_time_cache slot. May return null
     /// if it detects incomplete initialization, which is always a bug but
-    /// none-the-less has been seen in the wild. It may also return None if
+    /// none-the-less has been seen in the wild. It may also return null if
     /// the run_time_cache is not available on this function type.
-    pub fn ddog_php_prof_function_run_time_cache<'a>(
-        func: *const zend_function,
-    ) -> Option<&'a mut [usize; 2]>;
+    fn ddog_php_prof_function_run_time_cache(func: *const zend_function) -> *mut [usize; 2];
 
     /// Returns the PHP_VERSION_ID of the engine at run-time, not the version
     /// the extension was built against at compile-time.
@@ -469,6 +478,13 @@ extern "C" {
     /// extension was built against at compile-time.
     pub fn ddog_php_prof_php_version() -> *const c_char;
 }
+
+// Zend's run_time_cache slots are `void *`, accessed from C as `uintptr_t` and
+// from Rust as `Cell<usize>`.
+const _: () = {
+    assert!(core::mem::size_of::<usize>() == core::mem::size_of::<*const c_void>());
+    assert!(core::mem::align_of::<usize>() == core::mem::align_of::<*const c_void>());
+};
 
 #[cfg(php_post_startup_cb)]
 extern "C" {
@@ -825,8 +841,8 @@ pub struct ZaiConfigMemoizedEntry {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::ZaiStr;
+    use super::*;
     use core::mem;
 
     #[test]
@@ -850,10 +866,21 @@ mod tests {
     // adjusted accordingly.
     #[test]
     fn test_sizeof_fixed_size_slice_is_same_as_pointer() {
-        assert_eq!(mem::size_of::<&[usize; 2]>(), mem::size_of::<*mut usize>());
         assert_eq!(
-            mem::align_of::<&[usize; 2]>(),
+            mem::size_of::<*mut [usize; 2]>(),
+            mem::size_of::<*mut usize>()
+        );
+        assert_eq!(
+            mem::align_of::<*mut [usize; 2]>(),
             mem::align_of::<*mut usize>()
+        );
+        assert_eq!(
+            mem::size_of::<[Cell<usize>; 2]>(),
+            mem::size_of::<[usize; 2]>()
+        );
+        assert_eq!(
+            mem::align_of::<[Cell<usize>; 2]>(),
+            mem::align_of::<[usize; 2]>()
         );
     }
 
