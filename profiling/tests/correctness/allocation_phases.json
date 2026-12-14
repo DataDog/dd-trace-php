@@ -32,6 +32,15 @@
           "error_margin": 99
         }
       ]
+    },
+    {
+      "profile-type": "heap-live-samples",
+      "stack-content": [
+        {
+          "regular_expression": "^\\[(request startup|compile|request shutdown|engine)\\]$",
+          "value": 0
+        }
+      ]
     }
   ]
 }

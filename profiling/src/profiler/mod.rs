@@ -1271,8 +1271,8 @@ impl Profiler {
     /// When `interrupt_count` is provided, this piggybacks time sampling onto
     /// allocation sampling to avoid redundant stack walks.
     ///
-    /// If heap live profiling is enabled, the allocation is tracked for later
-    /// cancellation when freed.
+    /// Heap-live profiling only tracks allocations with a PHP frame. The engine
+    /// can free frameless allocations after RSHUTDOWN removes the allocator hooks.
     ///
     /// If `execute_data` is null, the sample gets a single fake frame named
     /// after the engine phase: `[request startup]`, `[compile]`,
@@ -1290,14 +1290,15 @@ impl Profiler {
         alloc_size: i64,
         interrupt_count: Option<u32>,
     ) {
-        let result = if execute_data.is_null() {
+        let has_frame = !execute_data.is_null();
+        let result = if has_frame {
+            self.collect_stack_sample_timed(execute_data)
+        } else {
             // The allocation hooks do not filter on current_execute_data, as
             // that would add a branch to the allocator hot path. It is null
             // outside of userland, e.g. in RINIT, while compiling the main
             // script, or in RSHUTDOWN, so attribute these to a fake frame.
             Ok((Backtrace::new(vec![no_php_frame()]), None))
-        } else {
-            self.collect_stack_sample_timed(execute_data)
         };
         match result {
             Ok((frames, cpu_now)) => {
@@ -1336,7 +1337,7 @@ impl Profiler {
                 // Pre-clone Arcs before try_send consumes `message`, but only
                 // insert into the tracker after a successful send to avoid
                 // phantom entries when the channel is full.
-                let tracked = if self.is_heap_live_enabled() && !ptr.is_null() {
+                let tracked = if has_frame && !ptr.is_null() && self.is_heap_live_enabled() {
                     Some(LiveHeapSample {
                         key: Arc::clone(&message.key),
                         frames: message.value.frames.share(),

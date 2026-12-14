@@ -174,6 +174,7 @@ foreach ($profiler_minor_major_targets as $version) {
       output="${CI_PROJECT_DIR}/profiling/tests/correctness/allocation_phases/test.pprof"
       mkdir -p "$(dirname "${output}")"
       DD_PROFILING_OUTPUT_PPROF="${output}" HTTP_ACCEPT_ENCODING=gzip \
+        DD_PROFILING_EXPERIMENTAL_HEAP_LIVE_ENABLED=1 \
         php -n -d extension="${PROFILER_SO}" \
         profiling/tests/correctness/allocation_phases.php \
         > /dev/null 2>> "${PROFILER_LOG}"
