@@ -349,9 +349,6 @@ unsafe fn alloc_prof_malloc_impl<const CUSTOM: bool>(len: size_t) -> *mut c_void
         return ptr;
     };
     if ProfilerGlobals::should_collect(globals, len) {
-        // Only read current_execute_data once a sample is taken. It is null
-        // outside of userland (startup, rinit, compiling the main script,
-        // rshutdown, ...); those samples get a fake frame for the phase.
         #[cfg(php_zts)]
         let execute_data = current_execute_data_from_cache(ls_cache);
         #[cfg(not(php_zts))]
@@ -491,9 +488,6 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
         return ptr;
     };
     if ProfilerGlobals::should_collect(globals, len) {
-        // Only read current_execute_data once a sample is taken. It is null
-        // outside of userland (startup, rinit, compiling the main script,
-        // rshutdown, ...); those samples get a fake frame for the phase.
         #[cfg(php_zts)]
         let execute_data = current_execute_data_from_cache(ls_cache);
         #[cfg(not(php_zts))]
