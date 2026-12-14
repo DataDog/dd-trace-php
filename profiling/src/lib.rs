@@ -32,7 +32,7 @@ mod vec_ext;
 use crate::profiling::config::SystemSettings;
 use crate::profiling::zend::datadog_sapi_globals_request_info;
 use bindings::{
-    self as zend, ddog_php_prof_php_version, ddog_php_prof_php_version_id, ZendExtension,
+    self as zend, ddog_php_prof_php_version, ddog_php_prof_php_version_id, ZaiStr, ZendExtension,
     ZendResult,
 };
 use clocks::*;
@@ -1181,50 +1181,50 @@ pub extern "C" fn ddog_php_prof_zend_shutdown(extension: *mut ZendExtension) {
     unsafe { config::shutdown() };
 }
 
-#[no_mangle]
-pub extern "C" fn ddog_php_prof_is_enabled() -> bool {
-    // SAFETY: the combined lifecycle calls this after profiler RINIT and before
-    // profiler RSHUTDOWN tears down request configuration.
-    unsafe { config::profiling_enabled() }
-}
-
 /// Notifies the profiler a trace has finished so it can update information
 /// for Endpoint Profiling.
-fn notify_trace_finished(local_root_span_id: u64, span_type: Cow<str>, resource: Cow<str>) {
-    // SAFETY: The tracer reports completed traces on the PHP thread before globals teardown.
-    let request_locals = unsafe { RequestLocals::from_module_globals() };
-    let result = request_locals.try_with_borrow(|locals| {
-        let system_settings = locals.system_settings();
-        if system_settings.profiling_enabled
-            && system_settings.profiling_endpoint_collection_enabled
-        {
-            // Only gather Endpoint Profiling data for web spans, partly for PII reasons.
-            if span_type != "web" {
-                debug!(
-                    "Local root span id {local_root_span_id} ended but did not have a span type of 'web' (actual: '{span_type}'), so Endpoint Profiling data will not be sent."
+///
+/// The tracer calls this for every finished entrypoint root span, also when
+/// profiling is disabled (the default), so real work is deferred until after
+/// the endpoint collection and "web" checks.
+fn notify_trace_finished(local_root_span_id: u64, span_type: ZaiStr, resource: ZaiStr) {
+    // SAFETY: the system settings are process-wide. They are replaced only in
+    // MINIT (before any request threads exist), inside the first RINIT's
+    // `Once` (which every request passes before it can finish a trace), and
+    // at shutdown and in a forked child, when no requests are running.
+    let system_settings = unsafe { SystemSettings::get().as_ref() };
+    if !system_settings.profiling_endpoint_collection_enabled {
+        return;
+    }
+
+    // Only gather Endpoint Profiling data for web spans, partly for PII reasons.
+    if span_type.as_bytes() != b"web" {
+        debug!(
+            "Local root span id {local_root_span_id} ended but did not have a span type of 'web' (actual: '{}'), so Endpoint Profiling data will not be sent.",
+            span_type.to_string_lossy()
+        );
+        return;
+    }
+
+    if let Some(profiler) = Profiler::get() {
+        let resource = match resource.try_to_owned_string_lossy() {
+            Ok(resource) => resource,
+            Err(err) => {
+                warn!(
+                    "Failed to allocate at least {} bytes for the endpoint profiling resource of span id {local_root_span_id}, so it will not be sent: {err}.",
+                    resource.as_bytes().len()
                 );
                 return;
             }
-
-            if let Some(profiler) = Profiler::get() {
-                let message = LocalRootSpanResourceMessage {
-                    local_root_span_id,
-                    resource: resource.into_owned(),
-                };
-                if let Err(err) = profiler.send_local_root_span_resource(message) {
-                    warn!("Failed to enqueue endpoint profiling information: {err}.");
-                } else {
-                    trace!(
-                        "Enqueued endpoint profiling information for span id: {local_root_span_id}."
-                    );
-                }
-            }
+        };
+        let message = LocalRootSpanResourceMessage {
+            local_root_span_id,
+            resource,
+        };
+        if let Err(err) = profiler.send_local_root_span_resource(message) {
+            warn!("Failed to enqueue endpoint profiling information: {err}.");
+        } else {
+            trace!("Enqueued endpoint profiling information for span id: {local_root_span_id}.");
         }
-    });
-
-    if let Err(err) = result {
-        debug!(
-            "tracer failed to notify profiler about a finished trace because the request locals could not be borrowed: {err}"
-        );
     }
 }

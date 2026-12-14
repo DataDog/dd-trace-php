@@ -156,7 +156,6 @@ jit.on: YES
 jit.buffer_size: 33554416
 EOT
 ,
-            "Notifying profiler of finished local root span.",
             "Encoding span",
         ],
         "must_match" => [<<<EOT
@@ -195,7 +194,6 @@ jit.on: YES
 jit.buffer_size: 33554416
 EOT
 ,
-            "Notifying profiler of finished local root span.",
             "Encoding span",
         ],
         "must_match" => [<<<EOT

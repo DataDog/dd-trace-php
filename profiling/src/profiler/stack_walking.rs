@@ -6,11 +6,9 @@ use crate::profiling::vec_ext::VecExt;
 use std::borrow::Cow;
 
 #[cfg(php_frameless)]
-use crate::profiling::bindings::zend_flf_functions;
-
-#[cfg(php_frameless)]
 use crate::profiling::bindings::{
-    ZEND_FRAMELESS_ICALL_0, ZEND_FRAMELESS_ICALL_1, ZEND_FRAMELESS_ICALL_2, ZEND_FRAMELESS_ICALL_3,
+    zend_flf_functions, ZEND_FRAMELESS_ICALL_0, ZEND_FRAMELESS_ICALL_1, ZEND_FRAMELESS_ICALL_2,
+    ZEND_FRAMELESS_ICALL_3,
 };
 
 const COW_PHP_OPEN_TAG: Cow<str> = Cow::Borrowed("<?php");
@@ -350,11 +348,17 @@ mod detail {
                             | ZEND_FRAMELESS_ICALL_1
                             | ZEND_FRAMELESS_ICALL_2
                             | ZEND_FRAMELESS_ICALL_3 => {
-                                let func = unsafe {
-                                    &**zend_flf_functions.offset(opline.extended_value as isize)
+                                // SAFETY: This cannot crash here, because it would have crashed in
+                                // `trampoline::install()` already.
+                                let function = unsafe {
+                                    extract_function_name(
+                                        &**zend_flf_functions
+                                            .offset(opline.extended_value as isize),
+                                    )
+                                    .unwrap_unchecked()
                                 };
                                 samples.try_push(ZendFrame {
-                                    function: extract_function_name(func).unwrap(),
+                                    function,
                                     file: None,
                                     line: 0,
                                 })?;
