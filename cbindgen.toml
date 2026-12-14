@@ -45,11 +45,11 @@ rename_variants = "ScreamingSnakeCase"
 [parse]
 parse_deps = true
 include = [
-    "libdd-common",
+    "libdd-types",
     "libdd-networking",
     "libdd-telemetry",
     "libdd-telemetry-ffi",
-    "libdd-common-ffi",
+    "libdd-types-ffi",
     "datadog-crashtracker-ffi",
     "datadog-sidecar",
     "libdd-ipc",
