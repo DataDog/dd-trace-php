@@ -69,7 +69,7 @@ class TelemetryTest extends WebFrameworkTestCase
 
         $endpointsPayload = $endpointsPayloads[0];
         $endpoints = $endpointsPayload["payload"]["endpoints"];
-        $this->assertGreaterThan(0, $endpoints);
+        $this->assertNotEmpty($endpoints);
         foreach ($endpoints as $endpoint) {
             $this->assertNotEmpty($endpoint["path"]);
             $this->assertNotEmpty($endpoint["method"]);

@@ -18,7 +18,8 @@ sidecar_pids() {
 pids=$(sidecar_pids)
 if [ -n "$pids" ]; then
   kill $pids 2>/dev/null || :
-  for _ in $(seq 100); do
+  # The sidecar forces its own exit 10.1 s after SIGTERM (SHUTDOWN_DEADLINE in libdatadog's datadog-sidecar/src/entry.rs).
+  for _ in $(seq 200); do
     [ -z "$(sidecar_pids)" ] && break
     sleep 0.1
   done
