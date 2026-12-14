@@ -133,7 +133,8 @@ pub unsafe extern "C" fn ddog_sidecar_telemetry_addEndpoint_buffer(
     resource_name: CharSlice,
 ) {
     let action = TelemetryActions::AddEndpoint(data::Endpoint {
-        r#type: None,
+        // PHP only reports HTTP routes; a null type fails the app-endpoints schema.
+        r#type: Some("REST".to_owned()),
         method: Some(method),
         path: Some(path.to_utf8_lossy().into_owned()),
         operation_name: operation_name.to_utf8_lossy().into_owned(),

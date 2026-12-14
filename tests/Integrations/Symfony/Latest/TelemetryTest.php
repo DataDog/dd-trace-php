@@ -74,6 +74,7 @@ class TelemetryTest extends WebFrameworkTestCase
             $this->assertNotEmpty($endpoint["path"]);
             $this->assertNotEmpty($endpoint["method"]);
             $this->assertEquals("http.request", $endpoint["operation_name"]);
+            $this->assertEquals("REST", $endpoint["type"]);
             $this->assertEquals($endpoint["method"] . " " . $endpoint["path"], $endpoint["resource_name"]);
         }
     }
