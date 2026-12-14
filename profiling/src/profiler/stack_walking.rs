@@ -1,5 +1,5 @@
 use crate::profiling::bindings::{
-    zai_str_from_zstr, zend_execute_data, zend_function, zend_op, zend_op_array,
+    zai_str_from_zstr, zend_execute_data, zend_op, zend_op_array, ZendFunction,
 };
 use crate::profiling::profiler::Backtrace;
 use crate::profiling::vec_ext::VecExt;
@@ -53,7 +53,7 @@ pub enum CollectStackSampleError {
 /// Namespaces are part of the class_name or function_name respectively.
 /// Closures and anonymous classes get reformatted by the backend (or maybe
 /// frontend, either way it's not our concern, at least not right now).
-pub fn extract_function_name(func: &zend_function) -> Option<Cow<'static, str>> {
+pub fn extract_function_name(func: ZendFunction<'_>) -> Option<Cow<'static, str>> {
     let method_name: &[u8] = func.name().unwrap_or(b"");
 
     /* The top of the stack seems to reasonably often not have a function, but
@@ -117,14 +117,12 @@ pub fn extract_function_name(func: &zend_function) -> Option<Cow<'static, str>> 
 /// on dangling pointers that have been observed when dereferencing
 /// `execute_data.opline` under some conditions.
 #[inline]
-fn safely_get_opline(execute_data: &zend_execute_data) -> Option<&zend_op> {
-    let func = unsafe { execute_data.func.as_ref()? };
-    let op_array = func.op_array()?;
-    if opline_in_bounds(op_array, execute_data.opline) {
+fn safely_get_opline(op_array: &zend_op_array, opline: *const zend_op) -> Option<&zend_op> {
+    if opline_in_bounds(op_array, opline) {
         // SAFETY: we did our best we could to validate that this pointer is
         // non-NULL and not dangling and actually pointing to the right kind of
         // data. Otherwise, this is the crash site you are looking for.
-        unsafe { Some(&*execute_data.opline) }
+        unsafe { Some(&*opline) }
     } else {
         None
     }
@@ -144,26 +142,13 @@ fn opline_in_bounds(op_array: &zend_op_array, opline: *const zend_op) -> bool {
     (begin..end).contains(&(opline as usize))
 }
 
-unsafe fn extract_file_and_line(
-    execute_data: &zend_execute_data,
-) -> (Option<Cow<'static, str>>, u32) {
-    // This should be Some, just being cautious.
-    match execute_data.func.as_ref() {
-        Some(func) if !func.is_internal() => {
-            // Safety: zai_str_from_zstr will return a valid ZaiStr.
-            let bytes = zai_str_from_zstr(func.op_array.filename.as_mut()).as_bytes();
-            let file = if bytes.len() <= MAX_STR_LEN {
-                Cow::Owned(String::from_utf8_lossy(bytes).into_owned())
-            } else {
-                COW_LARGE_STRING
-            };
-            let lineno = match safely_get_opline(execute_data) {
-                Some(opline) => opline.lineno,
-                None => 0,
-            };
-            (Some(file), lineno)
-        }
-        _ => (None, 0),
+unsafe fn extract_file(op_array: &zend_op_array) -> Cow<'static, str> {
+    // Safety: zai_str_from_zstr will return a valid ZaiStr.
+    let bytes = zai_str_from_zstr(op_array.filename.as_mut()).as_bytes();
+    if bytes.len() <= MAX_STR_LEN {
+        Cow::Owned(String::from_utf8_lossy(bytes).into_owned())
+    } else {
+        COW_LARGE_STRING
     }
 }
 
@@ -176,13 +161,14 @@ mod detail {
     use crate::profiling::RefCellExt;
     use libdd_profiling::profiles::collections::ThinStr;
     use log::{debug, trace};
+    use std::cell::Cell;
     #[cfg(feature = "debug_stats")]
     use std::cell::RefCell;
     use std::ffi::c_void;
 
     struct StringCache<'a> {
         /// Refers to a function's run time cache reserved by this extension.
-        cache_slots: &'a mut [usize; 2],
+        cache_slots: &'a [Cell<usize>; 2],
 
         /// Borrows the strings referenced by PHP's runtime cache slots.
         string_set: &'a mut StringSet,
@@ -198,9 +184,9 @@ mod detail {
             F: FnOnce() -> Option<String>,
         {
             debug_assert!(slot < self.cache_slots.len());
-            let cached = unsafe { self.cache_slots.get_unchecked_mut(slot) };
+            let cached = unsafe { self.cache_slots.get_unchecked(slot) };
 
-            let ptr = *cached as *mut c_void;
+            let ptr = cached.get() as *mut c_void;
             match std::ptr::NonNull::new(ptr) {
                 Some(non_null) => {
                     // SAFETY: the raw pointer was produced by ThinStr::into_raw
@@ -214,7 +200,7 @@ mod detail {
                     let string = f()?;
                     let thin_str = self.string_set.insert(&string);
                     let raw = thin_str.into_raw();
-                    *cached = raw.as_ptr() as usize;
+                    cached.set(raw.as_ptr() as usize);
                     Some(string)
                 }
             }
@@ -333,42 +319,45 @@ mod detail {
             let Some(execute_data) = (unsafe { execute_data_ptr.as_ref() }) else {
                 break;
             };
-            // allowed because it's only used on the frameless path
-            #[allow(unused_variables)]
-            if let Some(func) = unsafe { execute_data.func.as_ref() } {
+            if let Some(func) = unsafe { execute_data.func() } {
                 // It's possible that this is a fake frame put there by the
                 // engine, see accel_preload on PHP 8.4 and the local variable
                 // `fake_execute_data`. The frame is zeroed in this case, so
                 // we can check for null.
+                let opline = func
+                    .op_array()
+                    .and_then(|op_array| safely_get_opline(op_array, execute_data.opline));
+
                 #[cfg(php_frameless)]
-                if !func.is_internal() {
-                    if let Some(opline) = safely_get_opline(execute_data) {
-                        match opline.opcode as u32 {
-                            ZEND_FRAMELESS_ICALL_0
-                            | ZEND_FRAMELESS_ICALL_1
-                            | ZEND_FRAMELESS_ICALL_2
-                            | ZEND_FRAMELESS_ICALL_3 => {
-                                // SAFETY: This cannot crash here, because it would have crashed in
-                                // `trampoline::install()` already.
-                                let function = unsafe {
-                                    extract_function_name(
-                                        &**zend_flf_functions
-                                            .offset(opline.extended_value as isize),
-                                    )
-                                    .unwrap_unchecked()
-                                };
-                                samples.try_push(ZendFrame {
-                                    function,
-                                    file: None,
-                                    line: 0,
-                                })?;
-                            }
-                            _ => {}
+                if let Some(opline) = opline {
+                    match opline.opcode as u32 {
+                        ZEND_FRAMELESS_ICALL_0
+                        | ZEND_FRAMELESS_ICALL_1
+                        | ZEND_FRAMELESS_ICALL_2
+                        | ZEND_FRAMELESS_ICALL_3 => {
+                            // SAFETY: This cannot crash here, because it would have crashed in
+                            // `trampoline::install()` already. Every entry in `zend_flf_functions`
+                            // is an internal function.
+                            let function = unsafe {
+                                extract_function_name(ZendFunction::Internal(
+                                    &(**zend_flf_functions.offset(opline.extended_value as isize))
+                                        .internal_function,
+                                ))
+                                .unwrap_unchecked()
+                            };
+                            samples.try_push(ZendFrame {
+                                function,
+                                file: None,
+                                line: 0,
+                            })?;
                         }
+                        _ => {}
                     }
                 }
 
-                let maybe_frame = unsafe { collect_call_frame(execute_data, string_set) };
+                let lineno = opline.map_or(0, |opline| opline.lineno);
+
+                let maybe_frame = unsafe { collect_call_frame(func, lineno, string_set) };
                 if let Some(frame) = maybe_frame {
                     samples.try_push(frame)?;
 
@@ -376,7 +365,7 @@ mod detail {
                     // the backend and/or frontend have the same limit, without
                     // subtracting one, then the [truncated] message itself
                     // would be truncated!
-                    if samples.len() == max_depth - 1 {
+                    if samples.len() >= max_depth - 1 {
                         samples.try_push(ZendFrame {
                             function: COW_TRUNCATED,
                             file: None,
@@ -409,20 +398,20 @@ mod detail {
     }
 
     unsafe fn collect_call_frame(
-        execute_data: &zend_execute_data,
+        func: ZendFunction<'_>,
+        lineno: u32,
         string_set: &mut StringSet,
     ) -> Option<ZendFrame> {
-        use crate::profiling::bindings::ddog_php_prof_function_run_time_cache;
-
-        let func = execute_data.func.as_ref()?;
-        let (function, file, line) = match ddog_php_prof_function_run_time_cache(func) {
+        let (function, file) = match func.run_time_cache() {
             Some(slots) => {
                 let mut string_cache = StringCache {
                     cache_slots: slots,
                     string_set,
                 };
                 let function = handle_function_cache_slot(func, &mut string_cache);
-                let (file, line) = handle_file_cache_slot(execute_data, &mut string_cache);
+                let file = func
+                    .op_array()
+                    .and_then(|op_array| handle_file_cache_slot(op_array, &mut string_cache));
 
                 #[cfg(feature = "debug_stats")]
                 {
@@ -430,7 +419,7 @@ mod detail {
                     // If we cannot borrow the stats, then something has gone
                     // wrong, but it's not that important.
                     _ = FUNCTION_CACHE_STATS.try_with_borrow_mut(|stats| {
-                        if cache_slots[0] == 0 {
+                        if cache_slots[0].get() == 0 {
                             stats.missed += 1;
                         } else {
                             stats.hit += 1;
@@ -438,7 +427,7 @@ mod detail {
                     });
                 }
 
-                (function, file.map(Cow::Owned), line)
+                (function, file.map(Cow::Owned))
             }
 
             None => {
@@ -449,8 +438,8 @@ mod detail {
                     _ = FUNCTION_CACHE_STATS.try_with_borrow_mut(|stats| stats.not_applicable += 1);
                 }
                 let function = extract_function_name(func);
-                let (file, line) = extract_file_and_line(execute_data);
-                (function, file, line)
+                let file = func.op_array().map(|op_array| extract_file(op_array));
+                (function, file)
             }
         };
 
@@ -458,7 +447,7 @@ mod detail {
             Some(ZendFrame {
                 function: function.unwrap_or(COW_PHP_OPEN_TAG),
                 file,
-                line,
+                line: lineno,
             })
         } else {
             None
@@ -466,7 +455,7 @@ mod detail {
     }
 
     fn handle_function_cache_slot(
-        func: &zend_function,
+        func: ZendFunction<'_>,
         string_cache: &mut StringCache,
     ) -> Option<Cow<'static, str>> {
         let fname =
@@ -475,32 +464,13 @@ mod detail {
     }
 
     unsafe fn handle_file_cache_slot(
-        execute_data: &zend_execute_data,
+        op_array: &zend_op_array,
         string_cache: &mut StringCache,
-    ) -> (Option<String>, u32) {
-        let option = string_cache.get_or_insert(1, || -> Option<String> {
-            unsafe {
-                // Safety: if we have cache slots, we definitely have a func.
-                let func = &*execute_data.func;
-                if func.is_internal() {
-                    return None;
-                };
-
-                // SAFETY: calling C function with correct args.
-                let file = zai_str_from_zstr(func.op_array.filename.as_mut()).into_string();
-                Some(file)
-            }
-        });
-        match option {
-            Some(filename) => {
-                let lineno = match safely_get_opline(execute_data) {
-                    Some(opline) => opline.lineno,
-                    None => 0,
-                };
-                (Some(filename), lineno)
-            }
-            None => (None, 0),
-        }
+    ) -> Option<String> {
+        string_cache.get_or_insert(1, || {
+            // SAFETY: calling C function with correct args.
+            Some(zai_str_from_zstr(op_array.filename.as_mut()).into_string())
+        })
     }
 }
 
@@ -562,9 +532,13 @@ mod detail {
     }
 
     unsafe fn collect_call_frame(execute_data: &zend_execute_data) -> Option<ZendFrame> {
-        if let Some(func) = execute_data.func.as_ref() {
+        if let Some(func) = execute_data.func() {
             let function = extract_function_name(func);
-            let (file, line) = extract_file_and_line(execute_data);
+            let op_array = func.op_array();
+            let file = op_array.map(|op_array| extract_file(op_array));
+            let line = op_array
+                .and_then(|op_array| safely_get_opline(op_array, execute_data.opline))
+                .map_or(0, |opline| opline.lineno);
 
             // Only create a new frame if there's file or function info.
             if file.is_some() || function.is_some() {
