@@ -104,7 +104,7 @@ $ssi_test_paths = array_merge($generator_paths, ["libdatadog", "loader/*", ".git
     ".gitlab/build-ssi-combined-alpine.sh", "tooling/bin/build-ssi-common", "tooling/bin/build-xlang-lto",
     "tooling/bin/build-ddtrace-php-abi-archive", "tooling/bin/generate-ssi-package.sh", ".gitlab/one-pipeline.locked.yml",
     ".gitlab/prepare-oci-package.sh", "Cargo.lock"]);
-$installer_test_paths = array_merge($generator_paths, ["datadog-setup.php", "dockerfiles/verify_packages/*", "tooling/bin/*"]);
+$installer_test_paths = array_merge($generator_paths, ["datadog-setup.php", "dockerfiles/verify_packages/*", "tooling/bin/*", ".gitlab/apt-install-ubuntu.sh"]);
 $verify_paths = array_merge($installer_test_paths, ["package/*", "dockerfiles/packaging/*", ".gitlab/package-extension.sh", ".gitlab/link-tracing-extension.sh", ".gitlab/build-*.sh", ".gitlab/compile_extension.sh", "config.m4", "Makefile", "compile_rust.sh", "*.sym", "rust-toolchain*"]);
 
 /**
@@ -323,7 +323,7 @@ finished:
     # Installing dependencies with composer
     - |
       export COMPOSER_MEMORY_LIMIT=-1 # disable composer memory limit completely
-      .gitlab/run-with-retryable-download.sh composer update --no-interaction
+      .gitlab/run-with-retryable-download.sh composer update --no-interaction || exit $?
     # Compiling dd-tace-php files into single file
     - make generate
     # Showing folder containing generated files
@@ -369,14 +369,14 @@ foreach ($build_platforms as $platform) {
 <?php if ($flavour === 'nts'): ?>
     # CentOS 7 release artifacts use Clang/Rust ThinLTO for NTS and ZTS.
     - switch-php "${PHP_VERSION}"
-    - make -s xlang-lto
+    - .gitlab/run-with-retryable-download.sh make -s xlang-lto || exit $?
     - mkdir -p "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>"
     - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/nts/combined/ddtrace.so" "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}.so"
     # The PHP debug ABI still uses the regular non-LTO build.
-    - .gitlab/build-profiler.sh "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>" "debug" "combined" "ddtrace-${ABI_NO}-debug.so"
+    - .gitlab/run-with-retryable-download.sh .gitlab/build-profiler.sh "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>" "debug" "combined" "ddtrace-${ABI_NO}-debug.so" || exit $?
 <?php else: ?>
     - switch-php "${PHP_VERSION}-zts"
-    - make -s xlang-lto
+    - .gitlab/run-with-retryable-download.sh make -s xlang-lto || exit $?
     - mkdir -p "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>"
     - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/zts/combined/ddtrace.so" "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}-zts.so"
 <?php endif; ?>
@@ -385,7 +385,7 @@ foreach ($build_platforms as $platform) {
     # which the non-interactive runner shell does not expand.
     - source "$BASH_ENV"
     - switch_php "${PHP_VERSION}<?= $flavour === 'zts' ? '-zts' : '' ?>"
-    - make -s xlang-lto
+    - .gitlab/run-with-retryable-download.sh make -s xlang-lto || exit $?
     - mkdir -p "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>"
     - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/<?= $flavour ?>/combined/ddtrace.so" "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}-alpine<?= $flavour === 'zts' ? '-zts' : '' ?>.so"
 <?php endif; ?>
@@ -443,7 +443,8 @@ foreach ($build_platforms as $platform) {
     reports:
       junit: artifacts/pecl-offline/*-junit.xml
   after_script:
-    - .gitlab/silent-upload-junit-to-datadog.sh "test.source.file:tests/"
+    # No trailing slash: Datadog resolves no CODEOWNERS owner for "tests/".
+    - .gitlab/silent-upload-junit-to-datadog.sh "test.source.file:tests/ext"
 
 <?php
 foreach ($build_platforms as $platform) {
@@ -511,7 +512,7 @@ foreach ($build_platforms as $platform) {
     - switch-php "${PHP_VERSION}<?= $zts_suffix ?>"
 <?php endif; ?>
     # PHP 7.0 remains tracer-only in both self-contained and SSI builds.
-    - make -s xlang-lto
+    - .gitlab/run-with-retryable-download.sh make -s xlang-lto || exit $?
     - mkdir -p "extensions_<?= $arch_dir ?>"
     - cp "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/combined/ddtrace.so" "extensions_<?= $arch_dir ?>/ddtrace-${ABI_NO}<?= $suffix ?><?= $zts_suffix ?>.so"
   artifacts:
@@ -553,7 +554,7 @@ foreach ($build_platforms as $platform) {
 <?php else: ?>
     - switch-php "${PHP_VERSION}<?= $zts_suffix ?>"
 <?php endif; ?>
-    - make -s build-ssi-ddtrace
+    - .gitlab/run-with-retryable-download.sh make -s build-ssi-ddtrace || exit $?
     - cp "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/ssi/ddtrace.so" "standalone_<?= $arch_dir ?>/ddtrace-${ABI_NO}<?= $suffix ?><?= $zts_suffix ?>.so"
     - rm "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/ssi/libdatadog_php.so"
 <?php endforeach; ?>
@@ -670,13 +671,13 @@ foreach ($build_platforms as $platform) {
     - export SSI_COMMON_REFERENCE="$PWD/libdatadog_php_<?= $arch_dir . $suffix ?>.so"
 <?php if ($platform['host_os'] === 'linux-gnu'): ?>
     - switch-php "${PHP_VERSION}"
-    - ./tooling/bin/build-xlang-lto ssi-combined "$PWD/ssi_<?= $arch_dir ?>"
+    - .gitlab/run-with-retryable-download.sh ./tooling/bin/build-xlang-lto ssi-combined "$PWD/ssi_<?= $arch_dir ?>" || exit $?
     - mv "ssi_<?= $arch_dir ?>/ddtrace.so" "ssi_<?= $arch_dir ?>/ddtrace-${ABI_NO}.so"
     - switch-php "${PHP_VERSION}-zts"
-    - ./tooling/bin/build-xlang-lto ssi-combined "$PWD/ssi_<?= $arch_dir ?>"
+    - .gitlab/run-with-retryable-download.sh ./tooling/bin/build-xlang-lto ssi-combined "$PWD/ssi_<?= $arch_dir ?>" || exit $?
     - mv "ssi_<?= $arch_dir ?>/ddtrace.so" "ssi_<?= $arch_dir ?>/ddtrace-${ABI_NO}-zts.so"
 <?php else: ?>
-    - ./.gitlab/build-ssi-combined-alpine.sh "ssi_<?= $arch_dir ?>" "${ABI_NO}"
+    - .gitlab/run-with-retryable-download.sh ./.gitlab/build-ssi-combined-alpine.sh "ssi_<?= $arch_dir ?>" "${ABI_NO}" || exit $?
 <?php endif; ?>
     # The shared DSO is packaged from the single sidecar job, not each PHP job.
     - rm "ssi_<?= $arch_dir ?>/libdatadog_php.so"
@@ -821,6 +822,7 @@ foreach ($windows_build_platforms as $platform) {
 
     # Start the container
     docker run --env GITLAB_CI=$env:GITLAB_CI -v ${pwd}:C:\Users\ContainerAdministrator\app -d --name ${CONTAINER_NAME} ${IMAGE} ping -t localhost
+    if ($LASTEXITCODE -ne 0) { Write-Host "docker run failed (exit $LASTEXITCODE); exiting 75 so GitLab retries"; exit 75 }
 
     # Build nts (fail fast on any step); capture combined output for failure classification.
     # ErrorActionPreference=Continue so the build's native stderr (e.g. cargo warnings) is not
@@ -1055,12 +1057,14 @@ endforeach;
     - mkdir -p "build/packages"
     - make "build/packages/datadog-setup.php"
     - mv "build/packages/" "packages/"
+    - mkdir -p ci-ca-bundle && cp /etc/ssl/certs/ca-certificates.crt ci-ca-bundle/
   needs:
     - job: "prepare code"
       artifacts: true
   artifacts:
     paths:
       - "packages/datadog-setup.php"
+      - "ci-ca-bundle/ca-certificates.crt"
 
 # Loading compatibility consumes ordinary release artifacts, not correctness
 # builds with test-only functions that can collide before MINIT.
@@ -1268,8 +1272,8 @@ endforeach;
     - tar -xzf packages/dd-library-php-*-aarch64-linux-musl.tar.gz
     - php_api=$(php -i | awk '/^PHP[ \t]+API[ \t]+=>/ { print $NF }')
     - cp "dd-library-php/trace/ext/${php_api}/ddtrace-zts.so" tmp/build_extension/modules/ddtrace.so
-    - COMPOSER_MEMORY_LIMIT=-1 .gitlab/run-with-retryable-download.sh composer update --no-interaction
-    - .gitlab/run-with-retryable-download.sh make composer_tests_update
+    - COMPOSER_MEMORY_LIMIT=-1 .gitlab/run-with-retryable-download.sh composer update --no-interaction || exit $?
+    - .gitlab/run-with-retryable-download.sh make composer_tests_update || exit $?
     - .gitlab/wait-for-service-ready.sh
   script:
     # The Fabric proxy changes network failure semantics in integration tests.
@@ -1294,8 +1298,7 @@ endforeach;
     DOCKER_COMPOSE_DOWNLOAD_NAME: docker-compose-linux-x86_64
   before_script:
 <?php dockerhub_login() ?>
-    - .gitlab/run-with-retryable-download.sh apt-get update
-    - .gitlab/run-with-retryable-download.sh apt install -y php git make curl
+    - .gitlab/apt-install-ubuntu.sh php-cli make || exit $?
     - .gitlab/download-file.sh "${GITHUB_RELEASES_MIRROR}/docker/compose/releases/download/v2.36.0/${DOCKER_COMPOSE_DOWNLOAD_NAME}" /usr/local/bin/docker-compose
     - chmod +x /usr/local/bin/docker-compose
     - mv packages/* .
@@ -1397,8 +1400,7 @@ endforeach;
     RUST_BACKTRACE: 1
   before_script:
 <?php dockerhub_login() ?>
-    - apt-get update
-    - apt install -y make
+    - .gitlab/apt-install-ubuntu.sh make || exit $?
     - mkdir build
     - mv packages build
     - |
@@ -1460,10 +1462,10 @@ endforeach;
     KUBERNETES_MEMORY_REQUEST: 2Gi
     KUBERNETES_MEMORY_LIMIT: 4Gi
     RUST_BACKTRACE: 1
+    APT_CA_BUNDLE: "$CI_PROJECT_DIR/ci-ca-bundle/ca-certificates.crt"
   before_script:
 <?php unset_dd_runner_env_vars() ?>
-    - apt-get update -y
-    - DEBIAN_FRONTEND=noninteractive apt-get install -y php8.1 php8.1-dom php-pear
+    - .gitlab/apt-install-ubuntu.sh php8.1-cli php8.1-dom php8.1-opcache php-pear libcurl4 || exit $?
     - rm /etc/php/8.1/cli/conf.d/10-opcache.ini
   script:
     - php datadog-setup.php --php-bin all --file $(ls packages/dd-library-php-*-x86_64-linux-gnu.tar.gz)
@@ -1515,15 +1517,29 @@ endforeach;
         # - symfony
   before_script:
 <?php dockerhub_login() ?>
-    - apt-get update
-    - apt install -y make curl
     - .gitlab/download-file.sh "${GITHUB_RELEASES_MIRROR}/docker/compose/releases/download/v2.36.0/docker-compose-linux-x86_64" /usr/local/bin/docker-compose
     - chmod +x /usr/local/bin/docker-compose
     - mkdir build
     - mv packages build
     - docker-compose --version
   script:
-    - make -f dockerfiles/frameworks/Makefile $TESTSUITE
+    - |
+      arch=$([ "$(uname -m)" = "aarch64" ] && echo aarch64 || echo amd64)
+      cp build/packages/*"${arch}"*.deb dockerfiles/frameworks/nginx_file_server/ddtrace.deb
+      docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml build --no-cache nginx_file_server
+      case "$TESTSUITE" in
+        *_no_ddtrace)
+          suite="${TESTSUITE%_no_ddtrace}"
+          echo "Running without ddtrace enabled ${suite}"
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${suite}.yml" pull
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${suite}.yml" run -e NO_DDTRACE=true "$suite"
+          ;;
+        *)
+          echo "Running ${TESTSUITE}"
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${TESTSUITE}.yml" pull
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${TESTSUITE}.yml" run "$TESTSUITE"
+          ;;
+      esac
   artifacts:
     paths:
       - tests/randomized/.tmp.scenarios/.results

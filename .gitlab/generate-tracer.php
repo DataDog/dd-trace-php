@@ -39,6 +39,7 @@ function sidecar_logs() {
 function before_script_steps($with_docker_auth = false) {
     if ($with_docker_auth) dockerhub_login();
     unset_dd_runner_env_vars();
+    service_no_proxy();
 ?>
 
     - switch-php "${SWITCH_PHP_VERSION}"
@@ -82,7 +83,7 @@ stages:
     KUBERNETES_CPU_REQUEST: 12
     KUBERNETES_MEMORY_REQUEST: 4Gi
     KUBERNETES_MEMORY_LIMIT: 8Gi
-  script: .gitlab/compile_extension.sh
+  script: .gitlab/compile_extension.sh || exit $?
   after_script: |
     export out_dir="modules/${PHP_MAJOR_MINOR}-${SWITCH_PHP_VERSION}-${host_os}-${ARCH}/"
     mkdir -p "${out_dir}"
@@ -127,14 +128,29 @@ function windows_test_c_job($job_name, $thread_safety, $targets) {
     foreach ($n in $names) { try { docker rm -f $n | Out-Null } catch {} }
     try { docker network rm net | Out-Null } catch {}
 
+    # A missing service otherwise leaves the tests waiting on it until the job timeout.
+    function Invoke-DockerPull([string]$image) {
+        $ErrorActionPreference = 'Continue'
+        $out = docker pull $image 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        Write-Host $out
+        if ($code -eq 0) { return }
+        if ($out -match 'manifest unknown|no matching manifest|not found') { Write-Host "ERROR: cannot pull $image (exit $code)"; exit 1 }
+        Write-Host "docker pull $image failed (exit $code); exiting 75 so GitLab retries"; exit 75
+    }
+
     # Start the container network and services
     docker network create -d "nat" -o com.docker.network.windowsshim.dnsservers="1.1.1.1" net
+    if ($LASTEXITCODE -ne 0) { Write-Host "docker failed (exit $LASTEXITCODE); exiting 75 so GitLab retries"; exit 75 }
     # Force a pull so a runner with a stale cached digest doesn't skip the rebuilt image.
-    docker pull registry.ddbuild.io/images/mirror/datadog/dd-trace-ci:httpbin-windows
+    Invoke-DockerPull registry.ddbuild.io/images/mirror/datadog/dd-trace-ci:httpbin-windows
     docker run --network net -d --name httpbin-integration registry.ddbuild.io/images/mirror/datadog/dd-trace-ci:httpbin-windows
-    docker pull registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-request-replayer-6.0_windows
+    if ($LASTEXITCODE -ne 0) { Write-Host "docker failed (exit $LASTEXITCODE); exiting 75 so GitLab retries"; exit 75 }
+    Invoke-DockerPull registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-request-replayer-6.0_windows
     docker run --network net -d --name request-replayer registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-request-replayer-6.0_windows
+    if ($LASTEXITCODE -ne 0) { Write-Host "docker failed (exit $LASTEXITCODE); exiting 75 so GitLab retries"; exit 75 }
     docker run --env GITLAB_CI=$env:GITLAB_CI -v ${pwd}:C:\Users\ContainerAdministrator\app  --network net -d --name ${CONTAINER_NAME} ${IMAGE} ping -t localhost
+    if ($LASTEXITCODE -ne 0) { Write-Host "docker failed (exit $LASTEXITCODE); exiting 75 so GitLab retries"; exit 75 }
 
     # Enable NTFS long path support so cargo's libgit2-based git checkouts of
     # deeply nested dependencies (e.g. rust-tuf's interop-tests fixtures,
@@ -315,7 +331,7 @@ windows_test_c_job("windows test_c: zts", "zts", [
     KUBERNETES_CPU_REQUEST: 1
     KUBERNETES_MEMORY_REQUEST: 2Gi
   before_script:
-    - .gitlab/run-with-retryable-download.sh composer update --no-interaction
+    - .gitlab/run-with-retryable-download.sh composer update --no-interaction || exit $?
   script:
     - make generate
   artifacts:
@@ -732,9 +748,9 @@ endforeach;
     COMPOSER_VERSION: 2
   before_script:
 <?php before_script_steps(true) ?>
-    - if [[ "$MAKE_TARGET" != "test_composer" ]] || ! [[ "$PHP_MAJOR_MINOR" =~ 8.[01] ]]; then .gitlab/run-with-retryable-download.sh sudo composer self-update --$COMPOSER_VERSION --no-interaction; fi
-    - COMPOSER_MEMORY_LIMIT=-1 .gitlab/run-with-retryable-download.sh composer update --no-interaction # disable composer memory limit completely
-    - .gitlab/run-with-retryable-download.sh make composer_tests_update
+    - if [[ "$MAKE_TARGET" != "test_composer" ]] || ! [[ "$PHP_MAJOR_MINOR" =~ 8.[01] ]]; then .gitlab/run-with-retryable-download.sh sudo composer self-update --$COMPOSER_VERSION --no-interaction; fi || exit $?
+    - COMPOSER_MEMORY_LIMIT=-1 .gitlab/run-with-retryable-download.sh composer update --no-interaction || exit $? # disable composer memory limit completely
+    - .gitlab/run-with-retryable-download.sh make composer_tests_update || exit $?
     - .gitlab/wait-for-service-ready.sh
   script:
     # The Fabric proxy changes network failure semantics in integration tests.

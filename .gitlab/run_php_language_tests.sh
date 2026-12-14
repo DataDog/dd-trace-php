@@ -50,6 +50,20 @@ if [[ ${PHP_MAJOR_MINOR} == 8.* ]]; then
   if ! patch -p1 --reverse --force --dry-run --fuzz=0 < "$curl_patch" > /dev/null; then
     patch -p1 --forward --fuzz=0 < "$curl_patch"
   fi
+  # php -S localhost:0 binds only [::1] on bookworm, so the kernel can hand out
+  # a port already held by an IPv4-only pod sidecar (e.g. Envoy) on 127.0.0.1,
+  # which libcurl then hits first. Backport https://github.com/php/php-src/commit/174df2785f.
+  if [[ -f ext/curl/tests/server.inc ]]; then
+    sed -i "s/'localhost:0'/'127.0.0.1:0'/" ext/curl/tests/server.inc
+  fi
+  if [[ -f ext/curl/tests/bug79033.phpt ]]; then
+    sed -i 's/Host: localhost:%d/Host: 127.0.0.1:%d/' ext/curl/tests/bug79033.phpt
+  fi
+  # PHP 8.0 has no ext/curl/tests/CONFLICTS (added in 8.1); keep curl tests
+  # ordered relative to each other without blocking other suites.
+  if [[ -d ext/curl/tests && ! -f ext/curl/tests/CONFLICTS ]]; then
+    printf 'curl\n' > ext/curl/tests/CONFLICTS
+  fi
 fi
 
 # replace all hardcoded object ids in tests by %d as ddtrace creates its own objects
@@ -111,6 +125,21 @@ if (is_file($zlib_phpinfo_test)) {
     file_put_contents($zlib_phpinfo_test, str_replace('phpinfo();', 'phpinfo(INFO_ALL & ~INFO_MODULES);', $contents));
 }
 
+// readgzfile_basic and readgzfile_basic2 both create/remove 'readgzfile_temp'
+// on PHP < 8.6 (fixed in https://github.com/php/php-src/commit/1d2ea5ce22).
+$readgzfile_test = 'ext/zlib/tests/readgzfile_basic2.phpt';
+if (is_file($readgzfile_test)) {
+    $contents = file_get_contents($readgzfile_test);
+    file_put_contents($readgzfile_test, str_replace("'readgzfile_temp'", "'readgzfile_basic2_temp'", $contents));
+}
+
+// gzfile_basic and gzfile_basic2 both create/remove 'gzfile_temp' on PHP < 7.4.
+$gzfile_test = 'ext/zlib/tests/gzfile_basic2.phpt';
+if (PHP_VERSION_ID < 70400 && is_file($gzfile_test)) {
+    $contents = file_get_contents($gzfile_test);
+    file_put_contents($gzfile_test, str_replace("'gzfile_temp'", "'gzfile_temp2'", $contents));
+}
+
 // The old fixture finds an unused PID with ps, then sends SIGKILL: another
 // parallel test may have acquired that PID in between. Linux's pid_max limit
 // is at most 2^22; INT_MAX fits pid_t but cannot name a live Linux process.
@@ -165,6 +194,10 @@ elif [[ ${PHP_MAJOR_MINOR} =~ ^7\.[0-3]$ && $(nproc) -gt 1 ]]; then
   # xmlwriter's 001, 004-006 and OO_ variants write and unlink the same 001.xml.
   if [[ -d ext/xmlwriter/tests ]]; then
     printf 'xmlwriter\n' > ext/xmlwriter/tests/CONFLICTS
+  fi
+  # oo_addglob globs *.{txt,baz} in ext/zip/tests/ while oo_addpattern creates bar.txt there.
+  if [[ -d ext/zip/tests ]]; then
+    printf 'zip\n' > ext/zip/tests/CONFLICTS
   fi
   # proc_open_pipes1-3 run proc_open_pipes_sleep.php, which each one's --CLEAN-- unlinks;
   # fprintf_variation_* write, read back and unlink the same dump.txt. Group them with a
