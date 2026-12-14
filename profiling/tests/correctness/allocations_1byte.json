@@ -1,0 +1,51 @@
+{
+  "scale_by_duration": false,
+  "test_name": "php_allocations_1byte",
+  "note": "At a one-byte interval each call site must have exactly 512 allocations. PHP 8.5 combined profiles can show str_replace twice on the first call in a(). Allow 1% on payload bytes for string headers and OS page rounding, with or without Zend MM.",
+  "stacks": [
+    {
+      "profile-type": "alloc-size",
+      "error-margin": 1,
+      "stack-content": [
+        {
+          "regular_expression": "^<\\?php;main;a;standard\\|str_repeat$",
+          "value": 6291456000
+        },
+        {
+          "regular_expression": "^<\\?php;main;a;standard\\|str_replace(;standard\\|str_replace)?$",
+          "value": 6291456000
+        },
+        {
+          "regular_expression": "^<\\?php;main;b;standard\\|str_repeat$",
+          "value": 3145728000
+        },
+        {
+          "regular_expression": "^<\\?php;main;b;standard\\|str_replace$",
+          "value": 3145728000
+        }
+      ]
+    },
+    {
+      "profile-type": "alloc-samples",
+      "error-margin": 0,
+      "stack-content": [
+        {
+          "regular_expression": "^<\\?php;main;a;standard\\|str_repeat$",
+          "value": 512
+        },
+        {
+          "regular_expression": "^<\\?php;main;a;standard\\|str_replace(;standard\\|str_replace)?$",
+          "value": 512
+        },
+        {
+          "regular_expression": "^<\\?php;main;b;standard\\|str_repeat$",
+          "value": 512
+        },
+        {
+          "regular_expression": "^<\\?php;main;b;standard\\|str_replace$",
+          "value": 512
+        }
+      ]
+    }
+  ]
+}

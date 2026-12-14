@@ -242,8 +242,8 @@ foreach ($profiler_minor_major_targets as $version) {
 
       check_correctness allocation_sampling_distance
       check_correctness allocations
-      check_correctness allocations allocations_1byte
-      check_correctness allocations allocations_1byte_no_zend_alloc
+      check_correctness allocations_1byte
+      check_correctness allocations_1byte allocations_1byte_no_zend_alloc
       check_correctness allocation_phases
       check_correctness time
       check_correctness strange_frames
