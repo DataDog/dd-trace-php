@@ -22,7 +22,7 @@ DOCKER_SECRET = "kv/k8s/gitlab-runner/dd-trace-php/dockerhub"
 class VaultHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.requests.append((self.path, self.headers.get("X-Vault-Request")))
-        status = self.server.status
+        status = self.server.statuses.pop(0) if self.server.statuses else self.server.status
         self.send_response(status)
         if status == 302:
             self.send_header("Location", "/redirected")
@@ -60,6 +60,7 @@ class VaultApiTest(unittest.TestCase):
         self.bin = self.dir / "bin"
         self.bin.mkdir()
         self.server.status = 200
+        self.server.statuses = []
         self.server.requests = []
         self.env = os.environ.copy()
         for name in ("DD_API_KEY", "DATADOG_API_KEY", "DD_DATACENTER", "VAULT_ADDR", "DATADOG_CI_PATH"):
@@ -127,6 +128,30 @@ exit "$MOCK_CURL_STATUS"
                 self.assertNotIn("sensitive error body", result.stderr)
         self.assertEqual(len(self.server.requests), 3)
 
+    def test_replication_lag_signals_coverage_retry_but_permission_denial_does_not(self):
+        self.stub("sleep", ":")
+        (self.dir / "coverage.lcov").write_text("end_of_record\n")
+        for status, expected, attempts in ((412, 75, 4), (403, 1, 1)):
+            for script, args in (("read-vault-secret.sh", (API_KEY,)),
+                                 ("upload-code-coverage-to-datadog.sh", ("coverage.lcov",))):
+                with self.subTest(status=status, script=script):
+                    self.server.status = status
+                    self.server.requests = []
+                    result = self.run_script(script, *args)
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    self.assertEqual(len(self.server.requests), attempts)
+                    self.assertEqual(result.stdout, "")
+                    self.assertNotIn("sensitive error body", result.stderr)
+
+    def test_replication_lag_recovers_without_retrying_the_job(self):
+        self.stub("sleep", ":")
+        self.server.statuses = [412, 412, 200]
+        result = self.run_script("read-vault-secret.sh", API_KEY)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.server.requests), 3)
+        self.assertEqual(json.loads(result.stdout)["data"]["data"]["key"], "test-api-key")
+        self.assertNotIn("sensitive error body", result.stderr)
+
     def test_transient_and_permanent_failures(self):
         for status, code, expected in (("503", 22, 75), ("429", 22, 75),
                                         ("403", 22, 1), ("000", 7, 75),
@@ -191,6 +216,8 @@ exit "$MOCK_CURL_STATUS"
         self.assertEqual(result.returncode, 1)
 
     def test_junit_success_and_best_effort_failure(self):
+        self.stub("sleep", ":")
+        self.server.statuses = [412, 200]
         self.stub("apk", ":")
         self.stub("node", "echo v20.0.0")
         self.stub("npx", 'test "$DATADOG_API_KEY" = test-api-key')
@@ -201,6 +228,7 @@ exit "$MOCK_CURL_STATUS"
         result = self.run_script("upload-junit-to-datadog.sh")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("JUnit upload completed", result.stdout)
+        self.assertEqual(len(self.server.requests), 2)
         self.server.status = 403
         result = self.run_script("upload-junit-to-datadog.sh")
         self.assertEqual(result.returncode, 0)
