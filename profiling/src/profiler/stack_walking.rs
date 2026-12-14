@@ -13,6 +13,7 @@ use crate::profiling::bindings::{
 
 const COW_PHP_OPEN_TAG: Cow<str> = Cow::Borrowed("<?php");
 const COW_TRUNCATED: Cow<str> = Cow::Borrowed("[truncated]");
+const MAX_STACK_DEPTH: usize = 512;
 
 /// The profiler is not meant to handle such large strings. If a file or
 /// function name exceeds this size, it will be represented by a short string,
@@ -150,6 +151,35 @@ unsafe fn extract_file(op_array: &zend_op_array) -> Cow<'static, str> {
     } else {
         COW_LARGE_STRING
     }
+}
+
+/// Pushes `frame` onto `samples` while capping the total length at `max_depth`.
+///
+/// Returns `Ok(true)` if the frame was pushed and walking may continue. If
+/// `samples` is already at `max_depth`, replaces the last frame with
+/// `[truncated]` and returns `Ok(false)` so the total length never exceeds
+/// `max_depth`.
+#[inline]
+fn try_push_frame(
+    samples: &mut Vec<ZendFrame>,
+    max_depth: usize,
+    frame: ZendFrame,
+) -> Result<bool, CollectStackSampleError> {
+    if samples.len() == max_depth {
+        // Replace the last kept frame with [truncated] so the total frame
+        // count stays at max_depth. If a downstream consumer has the same
+        // limit, [truncated] itself won't be cut off.
+        if let Some(last) = samples.last_mut() {
+            *last = ZendFrame {
+                function: COW_TRUNCATED,
+                file: None,
+                line: 0,
+            };
+        }
+        return Ok(false);
+    }
+    samples.try_push(frame)?;
+    Ok(true)
 }
 
 #[cfg(php_run_time_cache)]
@@ -301,11 +331,10 @@ mod detail {
     ) -> Result<Backtrace, CollectStackSampleError> {
         use crate::profiling::bindings::zend_generator_check_placeholder_frame;
 
-        let max_depth = 512;
         let mut samples = Vec::new();
         let mut execute_data_ptr = top_execute_data;
 
-        samples.try_reserve(max_depth >> 3)?;
+        samples.try_reserve(MAX_STACK_DEPTH >> 3)?;
 
         while let Some(execute_data) = unsafe { execute_data_ptr.as_ref() } {
             // Nested generators leave a placeholder frame (func == NULL,
@@ -345,11 +374,14 @@ mod detail {
                                 ))
                                 .unwrap_unchecked()
                             };
-                            samples.try_push(ZendFrame {
+                            let frame = ZendFrame {
                                 function,
                                 file: None,
                                 line: 0,
-                            })?;
+                            };
+                            if !try_push_frame(&mut samples, MAX_STACK_DEPTH, frame)? {
+                                break;
+                            }
                         }
                         _ => {}
                     }
@@ -359,18 +391,7 @@ mod detail {
 
                 let maybe_frame = unsafe { collect_call_frame(func, lineno, string_set) };
                 if let Some(frame) = maybe_frame {
-                    samples.try_push(frame)?;
-
-                    // -1 to reserve room for the [truncated] message. In case
-                    // the backend and/or frontend have the same limit, without
-                    // subtracting one, then the [truncated] message itself
-                    // would be truncated!
-                    if samples.len() >= max_depth - 1 {
-                        samples.try_push(ZendFrame {
-                            function: COW_TRUNCATED,
-                            file: None,
-                            line: 0,
-                        })?;
+                    if !try_push_frame(&mut samples, MAX_STACK_DEPTH, frame)? {
                         break;
                     }
                 }
@@ -496,8 +517,7 @@ mod detail {
         #[cfg(feature = "tracing")]
         let _span = tracing::trace_span!("collect_stack_sample").entered();
 
-        let max_depth = 512;
-        let mut samples = Vec::with_capacity(max_depth >> 3);
+        let mut samples = Vec::with_capacity(MAX_STACK_DEPTH >> 3);
         let mut execute_data_ptr = top_execute_data;
 
         while let Some(execute_data) = unsafe { execute_data_ptr.as_ref() } {
@@ -510,18 +530,7 @@ mod detail {
             };
             let maybe_frame = unsafe { collect_call_frame(execute_data) };
             if let Some(frame) = maybe_frame {
-                samples.try_push(frame)?;
-
-                /* -1 to reserve room for the [truncated] message. In case the
-                 * backend and/or frontend have the same limit, without the -1
-                 * then ironically the [truncated] message would be truncated.
-                 */
-                if samples.len() == max_depth - 1 {
-                    samples.try_push(ZendFrame {
-                        function: COW_TRUNCATED,
-                        file: None,
-                        line: 0,
-                    })?;
+                if !try_push_frame(&mut samples, MAX_STACK_DEPTH, frame)? {
                     break;
                 }
             }
@@ -556,3 +565,82 @@ mod detail {
 }
 
 pub use detail::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(name: &'static str) -> ZendFrame {
+        ZendFrame {
+            function: Cow::Borrowed(name),
+            file: None,
+            line: 0,
+        }
+    }
+
+    #[test]
+    fn try_push_frame_keeps_exact_max_depth_without_truncation() {
+        let mut samples = Vec::new();
+        for _ in 0..MAX_STACK_DEPTH {
+            assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("f")).unwrap());
+        }
+        assert_eq!(samples.len(), MAX_STACK_DEPTH);
+        assert!(samples.iter().all(|f| f.function != COW_TRUNCATED));
+    }
+
+    #[test]
+    fn try_push_frame_truncates_on_overflow_without_exceeding_max_depth() {
+        let mut samples = Vec::new();
+        samples.try_reserve(MAX_STACK_DEPTH >> 3).unwrap();
+        for _ in 0..MAX_STACK_DEPTH {
+            assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("f")).unwrap());
+        }
+        assert!(!try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("overflow")).unwrap());
+        assert_eq!(samples.len(), MAX_STACK_DEPTH);
+        assert_eq!(samples.capacity(), MAX_STACK_DEPTH);
+        assert_eq!(samples.last().unwrap().function, COW_TRUNCATED);
+        assert!(samples[..MAX_STACK_DEPTH - 1]
+            .iter()
+            .all(|f| f.function == "f"));
+    }
+
+    #[test]
+    fn try_push_frame_two_pushes_at_boundary_keep_512_and_truncate_on_513() {
+        let mut samples = Vec::new();
+        samples.try_reserve(MAX_STACK_DEPTH >> 3).unwrap();
+        for _ in 0..MAX_STACK_DEPTH - 2 {
+            assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("f")).unwrap());
+        }
+
+        // Single iteration emitting a frameless frame + its caller hits 512 exactly.
+        assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("frameless")).unwrap());
+        assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("caller")).unwrap());
+        assert_eq!(samples.len(), MAX_STACK_DEPTH);
+        assert_eq!(samples[MAX_STACK_DEPTH - 2].function, "frameless");
+        assert_eq!(samples[MAX_STACK_DEPTH - 1].function, "caller");
+
+        // A 513th frame replaces `caller` with [truncated] without reallocating.
+        assert!(!try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("root")).unwrap());
+        assert_eq!(samples.len(), MAX_STACK_DEPTH);
+        assert_eq!(samples.capacity(), MAX_STACK_DEPTH);
+        assert_eq!(samples[MAX_STACK_DEPTH - 2].function, "frameless");
+        assert_eq!(samples[MAX_STACK_DEPTH - 1].function, COW_TRUNCATED);
+    }
+
+    #[test]
+    fn try_push_frame_two_pushes_starting_at_max_depth_minus_one() {
+        let mut samples = Vec::new();
+        samples.try_reserve(MAX_STACK_DEPTH >> 3).unwrap();
+        for _ in 0..MAX_STACK_DEPTH - 1 {
+            assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("f")).unwrap());
+        }
+
+        // Frameless frame takes slot 511; caller in the same iteration overflows.
+        assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("frameless")).unwrap());
+        assert!(!try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("caller")).unwrap());
+        assert_eq!(samples.len(), MAX_STACK_DEPTH);
+        assert_eq!(samples.capacity(), MAX_STACK_DEPTH);
+        assert_eq!(samples[MAX_STACK_DEPTH - 2].function, "f");
+        assert_eq!(samples[MAX_STACK_DEPTH - 1].function, COW_TRUNCATED);
+    }
+}
