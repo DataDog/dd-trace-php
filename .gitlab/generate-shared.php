@@ -10,6 +10,16 @@ stages:
   - build
   - test
 
+"CI Vault API tests":
+  tags: [ "arch:amd64" ]
+  stage: test
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:bookworm-17"
+  needs: []
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  script:
+    - command -v jq
+    - python3 .gitlab/tests/test_vault_api.py -v
 
 "C components ASAN":
   tags: [ "arch:amd64" ]
