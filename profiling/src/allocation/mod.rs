@@ -37,6 +37,21 @@ pub(crate) fn initialize_page_size() -> bool {
 }
 
 pub(crate) fn allocation_size_class(raw_size: usize) -> Option<usize> {
+    // Precompute small bins so the hot path needs only a bounds check and a load.
+    const ENTRIES: usize = size_class::SMALL_MAX + 1;
+    static SMALL_SIZES: [u16; ENTRIES] = {
+        let mut sizes = [0; ENTRIES];
+        let mut i = 0;
+        while i < ENTRIES {
+            sizes[i] = size_class::small_allocation_size(i) as u16;
+            i += 1;
+        }
+        sizes
+    };
+    if let Some(&size) = SMALL_SIZES.get(raw_size) {
+        return Some(size as usize);
+    }
+
     // MINIT validates the OS page size before allocation hooks can run.
     size_class::allocation_size(raw_size, OS_PAGE_SIZE.load(Ordering::Relaxed))
 }
@@ -328,7 +343,13 @@ mod tests {
         // SAFETY: sysconf only queries process-wide OS configuration.
         assert_eq!(page_size, unsafe { libc::sysconf(libc::_SC_PAGESIZE) }
             as usize);
-        assert_eq!(allocation_size_class(17), Some(24));
+        for raw in 0..=size_class::SMALL_MAX + 1 {
+            assert_eq!(
+                allocation_size_class(raw),
+                size_class::allocation_size(raw, page_size),
+                "request {raw}"
+            );
+        }
         assert_eq!(allocation_size_class(4097), Some(8192));
         let huge = size_class::CHUNK_SIZE + 1;
         assert_eq!(
