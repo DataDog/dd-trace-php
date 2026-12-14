@@ -1,8 +1,8 @@
 _v: 1
 name: laravel
 display_name: Laravel
-description: Instruments Laravel HTTP requests, Artisan commands, routing and actions, event dispatch, template rendering,
-  application startup, and AppSec request and authentication security behavior.
+description: Instruments Laravel HTTP requests, Artisan commands, route actions, events, and template rendering, with optional
+  App and API Protection user-event and blocking-response handling.
 packages:
 - name: laravel/framework
 - name: laravel/octane
