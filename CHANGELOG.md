@@ -50,5 +50,7 @@ Changelog for older versions can be found in our [release page](https://github.c
 - Inspect Slim 3 and 4 path parameters with the WAF and collect Slim endpoints for API Security #4573, #4575
 
 ### Fixed
-- Resolve trace sampling priority before making the API Security sampling decision #4478
 - Report HTTP endpoints as REST instead of sending an empty endpoint type #4637
+
+### Internal
+- Resolve trace sampling priority before making the API Security sampling decision #4478
