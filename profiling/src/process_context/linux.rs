@@ -366,15 +366,15 @@ impl ProcessContextCache {
                 if offsets.local_root_span_id == Some(key_index) {
                     local_root_span_id = u64::from_str_radix(value, 16).unwrap_or_default();
                 } else if offsets.service_name == Some(key_index) {
-                    if libdd_common::tag::Tag::validate("service", value).is_ok() {
+                    if libdd_types::tag::Tag::validate("service", value).is_ok() {
                         service = value;
                     }
                 } else if offsets.deployment_environment_name == Some(key_index) {
-                    if libdd_common::tag::Tag::validate("env", value).is_ok() {
+                    if libdd_types::tag::Tag::validate("env", value).is_ok() {
                         env = value;
                     }
                 } else if offsets.service_version == Some(key_index) {
-                    if libdd_common::tag::Tag::validate("version", value).is_ok() {
+                    if libdd_types::tag::Tag::validate("version", value).is_ok() {
                         version = value;
                     }
                 } else if offsets.thread_id == Some(key_index) {
