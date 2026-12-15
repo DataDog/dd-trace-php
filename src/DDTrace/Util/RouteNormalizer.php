@@ -1219,74 +1219,6 @@ REGEX;
     }
 
     /**
-     * Expand a Slim pattern into every normalized route it can serve, for the
-     * endpoint catalog. One normalized route per optional-section expansion,
-     * so `/a/{x}[/{y}]` yields `/a/{x}` and `/a/{x}/{y}`.
-     *
-     * For catch-all parameters, which are treated as optional by RFC-1125,
-     * this emits both the "catch-all present" and "catch-all empty" forms,
-     * except when the catch-all is the only token in a trailing segment of
-     * static text ending with `/`, where the empty form coincides with the
-     * preceding expansion.
-     *
-     * @param string $pattern
-     * @param int    $majorVersion Slim major version (3 or 4), driving the
-     *                             percent-escape treatment of static text.
-     * @return array<int, string> Normalized routes; empty when the pattern cannot be parsed.
-     */
-    public static function expandSlimPattern(string $pattern, int $majorVersion = 4): array
-    {
-        $expansions = self::parseSlimPattern($pattern);
-        if ($expansions === null) {
-            return [];
-        }
-
-        $percentIsEscape = ($majorVersion === 3);
-
-        $out = [];
-        $seen = [];
-        foreach ($expansions as $expansion) {
-            $tokens = $expansion['tokens'];
-            $groups = $expansion['groups'];
-            // All params treated as present (no request): give each a dummy value.
-            $values = [];
-            foreach ($tokens as $t) {
-                if (!is_string($t)) {
-                    $values[$t[0]] = '_';
-                }
-            }
-            $dropped = self::slimDroppedTokens($tokens, $groups, $values);
-            $route = self::normalizeElements(self::slimTokensToElements($tokens, $dropped), $percentIsEscape);
-            if ($route !== null && !isset($seen[$route])) {
-                $seen[$route] = true;
-                $out[] = $route;
-            }
-
-            // Also emit the "catch-all absent" form of the longest expansion
-            // when a trailing catch-all is present, since RFC-1125 treats
-            // every catch-all as optional.
-            if ($tokens && !is_string(end($tokens))) {
-                $last = end($tokens);
-                if (self::slimRegexCanMatchSlash($last[1])) {
-                    $valuesAbsent = $values;
-                    $valuesAbsent[$last[0]] = '';
-                    $droppedAbsent = self::slimDroppedTokens($tokens, $groups, $valuesAbsent);
-                    $absent = self::normalizeElements(
-                        self::slimTokensToElements($tokens, $droppedAbsent),
-                        $percentIsEscape
-                    );
-                    if ($absent !== null && !isset($seen[$absent])) {
-                        $seen[$absent] = true;
-                        $out[] = $absent;
-                    }
-                }
-            }
-        }
-
-        return $out;
-    }
-
-    /**
      * Parse a FastRoute/Slim pattern into expansions. Each expansion is
      * returned as `['tokens' => [...], 'groups' => [...]]`, where tokens is
      * an ordered list (string for static text, `[name, regex]` for a
@@ -1472,31 +1404,20 @@ REGEX;
 
     /**
      * Whether a FastRoute parameter regex can match `/` (and is therefore a
-     * catch-all per RFC-1125). Conservative scan for the common syntactic
-     * markers; the default `[^/]+` does not match, `.*` and `[^?]+` do.
+     * catch-all per RFC-1125). Each character class, escape, `.` and literal
+     * `/` of the regex is tested against `/` with PCRE itself, so `.*`,
+     * `[^?]+`, `[\s\S]+`, `\D+` and `\W+` are catch-alls and the default
+     * `[^/]+` is not.
      */
     private static function slimRegexCanMatchSlash(string $regex): bool
     {
-        // Top-level scan with character classes stripped out. Any of `.` /
-        // `\S` / literal `/` (or `\/`) match a slash in the request path.
-        $stripped = @preg_replace('/\[(?:\\\\.|[^\]])*\]/', '', $regex);
-        if ($stripped === null) {
+        if (!@preg_match_all('/\[(?:\\\\.|[^\]])*\]|\\\\.|[.\/]/', $regex, $atoms)) {
             return false;
         }
-        if (preg_match('/(?<!\\\\)\\./', $stripped) === 1 ||
-            strpos($stripped, '\\S') !== false ||
-            strpos($stripped, '/') !== false) {
-            return true;
-        }
-        // Any character class that contains `/`, or any negated class that
-        // does not, matches `/`.
-        if (preg_match_all('/\[(\^?)((?:\\\\.|[^\]])*)\]/', $regex, $cs, PREG_SET_ORDER)) {
-            foreach ($cs as $c) {
-                $negated = $c[1] === '^';
-                $hasSlash = strpos($c[2], '/') !== false;
-                if ($negated !== $hasSlash) {
-                    return true;
-                }
+        foreach ($atoms[0] as $atom) {
+            // '~' is FastRoute's own delimiter, so a valid route regex has no bare '~'.
+            if (@preg_match('~' . $atom . '~', '/') === 1) {
+                return true;
             }
         }
         return false;

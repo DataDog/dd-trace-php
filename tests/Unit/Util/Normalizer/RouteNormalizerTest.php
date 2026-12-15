@@ -3,6 +3,7 @@
 namespace DDTrace\Tests\Unit\Util\Normalizer;
 
 use DDTrace\Tests\Common\BaseTestCase;
+use DDTrace\Integrations\Slim\SlimIntegration;
 use DDTrace\Util\RouteNormalizer;
 
 class RouteNormalizerTest extends BaseTestCase
@@ -1004,18 +1005,6 @@ class RouteNormalizerTest extends BaseTestCase
         );
     }
 
-    public function testSlimExpandUsesMajorVersionEncoding()
-    {
-        $this->assertSame(
-            ['/caf%C3%A9'],
-            RouteNormalizer::expandSlimPattern('/caf%C3%A9', 3)
-        );
-        $this->assertSame(
-            ['/caf%25C3%25A9'],
-            RouteNormalizer::expandSlimPattern('/caf%C3%A9', 4)
-        );
-    }
-
     public function testSlimCacheKeyDistinguishesCatchAllPresenceAcrossRequests()
     {
         // The per-request routing cache persists across requests. For a
@@ -1033,40 +1022,44 @@ class RouteNormalizerTest extends BaseTestCase
         $this->assertSame($absent, $absentFirst);
     }
 
-    // expandSlimPattern (endpoint catalog)
-
-    public function testSlimExpandStaticRoute()
+    public function testSlimCatchAllDetectionCoversClassesAndNegatedEscapes()
     {
-        $this->assertSame(['/users'], RouteNormalizer::expandSlimPattern('/users'));
+        // `[\s\S]`, `\D` and `\W` match `/`, so these parameters are
+        // catch-alls and an empty value is absent.
+        foreach (['[\s\S]*', '\D*', '\W*'] as $regex) {
+            $this->assertSame(
+                '/files/',
+                RouteNormalizer::normalizeFromSlim('/files/{path:' . $regex . '}', ['path' => ''], '/files/'),
+                $regex
+            );
+        }
+        // `[^/]*` and `\d*` cannot match `/`: not catch-alls, so the
+        // mandatory parameter stays even when empty.
+        foreach (['[^/]*', '\d*'] as $regex) {
+            $this->assertSame(
+                '/files/{path}',
+                RouteNormalizer::normalizeFromSlim('/files/{path:' . $regex . '}', ['path' => ''], '/files/'),
+                $regex
+            );
+        }
     }
 
-    public function testSlimExpandOptionalProducesAllExpansions()
+    public function testSlimThreeUnderBasePathReplaysTheRoutedPath()
     {
+        // Under a base path, Slim 3's Uri::getPath() has no leading '/'
+        // ('users/42/json'); Slim\Router::dispatch prefixes one, and so must
+        // the replay, or no expansion matches and the optional is lost.
+        $this->assertSame('/users/42/json', SlimIntegration::slim3RoutedPath('users/42/json'));
+        $this->assertSame('/users/42', SlimIntegration::slim3RoutedPath('/users/42'));
+        $this->assertSame('/', SlimIntegration::slim3RoutedPath(''));
         $this->assertSame(
-            ['/users/{id}', '/users/{id}/{format}'],
-            RouteNormalizer::expandSlimPattern('/users/{id}[/{format}]')
+            '/users/{id}/{format}',
+            RouteNormalizer::normalizeFromSlim(
+                '/users/{id}[/{format}]',
+                ['id' => '42', 'format' => 'json'],
+                SlimIntegration::slim3RoutedPath('users/42/json'),
+                3
+            )
         );
-    }
-
-    public function testSlimExpandNestedOptionals()
-    {
-        $this->assertSame(
-            ['/a/{x}', '/a/{x}/{y}', '/a/{x}/{y}/{z}'],
-            RouteNormalizer::expandSlimPattern('/a/{x}[/{y}[/{z}]]')
-        );
-    }
-
-    public function testSlimExpandCatchAllProducesBothPresentAndAbsent()
-    {
-        // Catch-all is optional per RFC-1125: catalog covers both forms.
-        $this->assertSame(
-            ['/files/{path}', '/files/'],
-            RouteNormalizer::expandSlimPattern('/files/{path:.*}')
-        );
-    }
-
-    public function testSlimExpandMalformedPatternReturnsEmpty()
-    {
-        $this->assertSame([], RouteNormalizer::expandSlimPattern('/users/{id}['));
     }
 }

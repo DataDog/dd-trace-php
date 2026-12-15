@@ -90,7 +90,7 @@ class SlimIntegration extends Integration
                                     $_SERVER['REQUEST_METHOD'] . ' ' . ($return->getName() ?: $return->getPattern());
                             }
 
-                            SlimIntegration::registerSlimEndpoints($router, 3);
+                            SlimIntegration::registerSlimEndpoints($router);
                         }
                     );
 
@@ -113,7 +113,7 @@ class SlimIntegration extends Integration
                                     $rootSpan,
                                     $route->getPattern(),
                                     $arguments,
-                                    (string) $args[0]->getUri()->getPath(),
+                                    SlimIntegration::slim3RoutedPath((string) $args[0]->getUri()->getPath()),
                                     3
                                 );
                             }
@@ -136,7 +136,7 @@ class SlimIntegration extends Integration
                                 SlimIntegration::$slim4BasePath = (string) $router->getBasePath();
                             }
 
-                            SlimIntegration::registerSlimEndpoints($router, 4);
+                            SlimIntegration::registerSlimEndpoints($router);
                         }
                     );
 
@@ -263,11 +263,13 @@ class SlimIntegration extends Integration
      * matching getRoutes()/getPattern()/getMethods() shape; group prefixes are
      * already folded into getPattern() by Slim at registration time.
      *
+     * Like the Laravel, Symfony and Laminas catalogs, the endpoint path is the
+     * route template reported as http.route (the raw pattern), one row per
+     * route and method; the per-request _dd.appsec.normalized_route is separate.
+     *
      * @param \Slim\Router|\Slim\Routing\RouteCollector $router
-     * @param int $majorVersion Slim major version (3 or 4), forwarded to the
-     *                          normalizer so per-version percent-escape rules apply.
      */
-    public static function registerSlimEndpoints($router, int $majorVersion = 4)
+    public static function registerSlimEndpoints($router)
     {
         if (\DDTrace\are_endpoints_collected()) {
             return;
@@ -275,25 +277,21 @@ class SlimIntegration extends Integration
 
         foreach ($router->getRoutes() as $route) {
             $pattern = $route->getPattern();
-            $expansions = \DDTrace\Util\RouteNormalizer::expandSlimPattern($pattern, $majorVersion);
-            if (!$expansions) {
-                // Pattern we cannot parse; fall back to the raw pattern so the
-                // route still shows up in telemetry.
-                $expansions = [$pattern];
-            }
             foreach ($route->getMethods() as $method) {
-                foreach ($expansions as $expanded) {
-                    \DDTrace\add_endpoint(
-                        $expanded,
-                        'http.request',
-                        $method . ' ' . $expanded,
-                        $method
-                    );
-                }
+                \DDTrace\add_endpoint($pattern, 'http.request', $method . ' ' . $pattern, $method);
             }
         }
 
         \DDTrace\flush_endpoints();
+    }
+
+    /**
+     * The path Slim 3's router dispatches to FastRoute (Slim\Router::dispatch).
+     * Under a base path, Slim 3's Uri::getPath() has no leading '/'.
+     */
+    public static function slim3RoutedPath(string $uriPath): string
+    {
+        return '/' . \ltrim($uriPath, '/');
     }
 
     /**

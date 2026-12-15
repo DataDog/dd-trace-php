@@ -283,23 +283,45 @@ whether it needs decoding before replay:
   the pattern is a literal character and is encoded as `%25`
   (`/caf%C3%A9` -> `/caf%25C3%25A9`).
 - **Slim 3** — `Route::prepare` receives the request directly and its PSR-7
-  URI path is used unchanged. Slim 3's router passes that path straight to
-  FastRoute without decoding, so the replay also leaves it untouched.
+  URI path is used with a leading `/` added, as `Slim\Router::dispatch` does
+  (under a base path, Slim 3's `Uri::getPath()` has no leading `/`). Slim 3's
+  router passes that path to FastRoute without decoding, so the replay does
+  not decode it either.
   Developers who declare non-ASCII routes on Slim 3 must percent-encode
   them in the pattern (`/caf%C3%A9`) because that is what Slim matches
   against. Like Laminas and WordPress, `%` in such a pattern is an
   encoding introducer, not a literal: existing escapes are kept and
   uppercased (`%c3%a9` -> `%C3%A9`).
 
-The encoding mode is threaded into `RouteNormalizer::normalizeFromSlim`
-and `expandSlimPattern` as the Slim major version, so both the per-request
-tag and the endpoint catalog describe the same URL space for each major.
+The encoding mode is passed to `RouteNormalizer::normalizeFromSlim` as the
+Slim major version.
+
+| Pattern | Request | `_dd.appsec.normalized_route` | Endpoint rows (path, method) |
+|---|---|---|---|
+| `/users/{id:[0-9]+}` | `GET /users/42` | `/users/{id}` | `/users/{id:[0-9]+}` GET |
+| `/users/{id}[/{format}]` | `GET /users/1` | `/users/{id}` | `/users/{id}[/{format}]` GET |
+| `/users/{id}[/{format}]` | `GET /users/1/json` | `/users/{id}/{format}` | `/users/{id}[/{format}]` GET |
+| `/a/{x}[/{y}[/{z}]]` | `GET /a/1/2` | `/a/{x}/{y}` | `/a/{x}[/{y}[/{z}]]` GET |
+| `/files/{name}[.{format}]` | `GET /files/report.json` | `/files/{name}` | `/files/{name}[.{format}]` GET |
+| `/drafts[/preview]` | `GET /drafts` | `/drafts` | `/drafts[/preview]` GET |
+| `/drafts[/preview]` | `GET /drafts/preview` | `/drafts/preview` | `/drafts[/preview]` GET |
+| `/files/{path:.*}` | `GET /files/a/b.txt` | `/files/{path}` | `/files/{path:.*}` GET |
+| `/files/{path:.*}` | `GET /files/` or `GET /files//` | `/files/` | `/files/{path:.*}` GET |
+| `/{routes:.*}` | `OPTIONS /a/b` | `/{routes}` | `/{routes:.*}` OPTIONS |
+| `/[{name}]` | `GET /` | `/` | `/[{name}]` GET |
+| `/[{name}]` | `GET /bob` | `/{name}` | `/[{name}]` GET |
+| `/users/{user-id}` | `GET /users/7` | `/users/{user_id}` | `/users/{user-id}` GET |
+| `/café` (Slim 4) | `GET /caf%C3%A9` | `/caf%C3%A9` | `/café` GET |
+| `/caf%c3%a9` (Slim 3) | `GET /caf%c3%a9` | `/caf%C3%A9` | `/caf%c3%a9` GET |
+| `/multi-method` (`map(['GET', 'POST'])`) | `POST /multi-method` | `/multi-method` | `/multi-method` GET, `/multi-method` POST |
+
+`http.route` is the pattern itself in every row.
 
 ### Endpoint catalog
 
 `SlimIntegration::registerSlimEndpoints` emits one `add_endpoint` row per
-(expansion, method) via `RouteNormalizer::expandSlimPattern()`, so an
-optional-segment route produces one row per expansion and a catch-all route
-produces both the "present" and "absent" forms. That is the most accurate
-declarative description of the URLs the app can serve without inferring
-which optional parts the framework will bind at request time.
+route and method, with the route's pattern as the path, which is the value
+`http.route` has for that route. Laravel (`Route::uri()`), Symfony (the
+generator cache's route path) and Laminas (the route template) do the same:
+the catalog lists routes by their `http.route` template, and
+`_dd.appsec.normalized_route` is the per-request form.

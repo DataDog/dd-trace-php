@@ -43,15 +43,13 @@ class SlimLatestTests extends AbstractSlimAppsecTests {
     @Override
     boolean isAllowUnenumeratedRoutes() { false }
 
-    // Mirrors tests/Frameworks/Slim/Latest/app/routes.php, after RFC-1125
-    // normalization: optional segments produce one row per expansion, and
-    // catch-alls produce both the "present" and "absent" forms.
+    // Mirrors tests/Frameworks/Slim/Latest/app/routes.php. One row per
+    // (path, method): /multi-method expands to two entries, and the OPTIONS
+    // catch-all exercises non-GET verbs.
     @Override
     List<List<String>> getExpectedEndpoints() {
         [
-                // /{routes:.*} expands to {routes} present and absent.
-                ['/{routes}', 'OPTIONS', 'OPTIONS /{routes}'],
-                ['/', 'OPTIONS', 'OPTIONS /'],
+                ['/{routes:.*}', 'OPTIONS', 'OPTIONS /{routes:.*}'],
                 ['/', 'GET', 'GET /'],
                 ['/users', 'GET', 'GET /users'],
                 ['/users/{id}', 'GET', 'GET /users/{id}'],
@@ -60,11 +58,8 @@ class SlimLatestTests extends AbstractSlimAppsecTests {
                 ['/error', 'GET', 'GET /error'],
                 ['/parameterized/{value}', 'GET', 'GET /parameterized/{value}'],
                 ['/dynamic-path/{param01}', 'GET', 'GET /dynamic-path/{param01}'],
-                // /dynamic_route/{param01}[/static/{param02}] expands into
-                // both the absent and present forms.
-                ['/dynamic_route/{param01}', 'GET', 'GET /dynamic_route/{param01}'],
-                ['/dynamic_route/{param01}/static/{param02}', 'GET',
-                 'GET /dynamic_route/{param01}/static/{param02}'],
+                ['/dynamic_route/{param01}[/static/{param02}]', 'GET',
+                 'GET /dynamic_route/{param01}[/static/{param02}]'],
                 ['/rasp', 'GET', 'GET /rasp'],
                 ['/multi-method', 'GET', 'GET /multi-method'],
                 ['/multi-method', 'POST', 'POST /multi-method'],

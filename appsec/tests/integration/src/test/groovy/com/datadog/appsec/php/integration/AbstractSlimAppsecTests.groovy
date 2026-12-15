@@ -109,4 +109,42 @@ abstract class AbstractSlimAppsecTests extends AbstractFrameworkAppsecTests {
         Span span = trace.first()
         assert span.meta.'_dd.appsec.normalized_route' == '/parameterized/{value}'
     }
+
+    /**
+     * Requests hitting the fixture's catch-all route ({@code OPTIONS
+     * /{routes:.*}} on the Slim 4 fixtures). Slim 3 overrides it.
+     */
+    List<List<String>> getCatchAllRequests() {
+        [['OPTIONS', '/a/b'], ['OPTIONS', '/']]
+    }
+
+    /**
+     * As for Laravel, Symfony and Laminas, the endpoint catalog lists each
+     * route by the template reported as http.route, so every request's
+     * http.route and method is an endpoint row ({@link #getExpectedEndpoints}
+     * is the exact catalog, checked by 'Endpoints are sent').
+     */
+    @Test
+    @Order(12)
+    void 'http route of every fixture request is in the endpoint catalog'() {
+        List<List<String>> requests = [
+                ['GET', '/simple'],
+                ['GET', '/parameterized/v'],
+                ['GET', '/dynamic_route/x'],
+                ['GET', '/dynamic_route/x/static/y'],
+                ['GET', '/multi-method'],
+                ['POST', '/multi-method'],
+        ] + catchAllRequests
+        requests.each { List<String> r ->
+            HttpRequest req = container.buildReq(r[1])
+                    .method(r[0], HttpRequest.BodyPublishers.noBody()).build()
+            def trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re -> }
+            Span span = trace.first()
+            String route = span.meta.'http.route'
+            assert route != null, "No http.route for ${r[0]} ${r[1]}"
+            assert expectedEndpoints.find { it[0] == route && it[1] == r[0] } != null,
+                    "http.route ${route} of ${r[0]} ${r[1]} is not an endpoint"
+            assert span.meta.'_dd.appsec.normalized_route' != null, "No normalized route for ${r[0]} ${r[1]}"
+        }
+    }
 }
