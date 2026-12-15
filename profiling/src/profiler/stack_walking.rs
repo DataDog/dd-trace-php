@@ -7,8 +7,8 @@ use std::borrow::Cow;
 
 #[cfg(php_frameless)]
 use crate::profiling::bindings::{
-    zend_flf_functions, ZEND_FRAMELESS_ICALL_0, ZEND_FRAMELESS_ICALL_1, ZEND_FRAMELESS_ICALL_2,
-    ZEND_FRAMELESS_ICALL_3,
+    zend_flf_functions, zend_function, ZEND_FRAMELESS_ICALL_0, ZEND_FRAMELESS_ICALL_1,
+    ZEND_FRAMELESS_ICALL_2, ZEND_FRAMELESS_ICALL_3,
 };
 
 const COW_PHP_OPEN_TAG: Cow<str> = Cow::Borrowed("<?php");
@@ -333,6 +333,8 @@ mod detail {
 
         let mut samples = Vec::new();
         let mut execute_data_ptr = top_execute_data;
+        #[cfg(php_frameless)]
+        let mut last_func: *mut zend_function = core::ptr::null_mut();
 
         samples.try_reserve(MAX_STACK_DEPTH >> 3)?;
 
@@ -367,20 +369,28 @@ mod detail {
                             // SAFETY: This cannot crash here, because it would have crashed in
                             // `trampoline::install()` already. Every entry in `zend_flf_functions`
                             // is an internal function.
-                            let function = unsafe {
-                                extract_function_name(ZendFunction::Internal(
-                                    &(**zend_flf_functions.offset(opline.extended_value as isize))
-                                        .internal_function,
-                                ))
-                                .unwrap_unchecked()
+                            let flf_ptr = unsafe {
+                                *zend_flf_functions.offset(opline.extended_value as isize)
                             };
-                            let frame = ZendFrame {
-                                function,
-                                file: None,
-                                line: 0,
-                            };
-                            if !try_push_frame(&mut samples, MAX_STACK_DEPTH, frame)? {
-                                break;
+                            // When a Zend observer (e.g. ddtrace) is registered, PHP pushes a
+                            // real execute_data frame for the frameless call while caller->opline
+                            // still points to ZEND_FRAMELESS_ICALL_*. Skip the synthetic frame if
+                            // the callee already emitted it.
+                            if last_func != flf_ptr {
+                                let function = unsafe {
+                                    extract_function_name(ZendFunction::Internal(
+                                        &(*flf_ptr).internal_function,
+                                    ))
+                                    .unwrap_unchecked()
+                                };
+                                let frame = ZendFrame {
+                                    function,
+                                    file: None,
+                                    line: 0,
+                                };
+                                if !try_push_frame(&mut samples, MAX_STACK_DEPTH, frame)? {
+                                    break;
+                                }
                             }
                         }
                         _ => {}
@@ -397,6 +407,10 @@ mod detail {
                 }
             }
 
+            #[cfg(php_frameless)]
+            {
+                last_func = execute_data.func;
+            }
             execute_data_ptr = execute_data.prev_execute_data;
         }
         Ok(Backtrace::new(samples))
