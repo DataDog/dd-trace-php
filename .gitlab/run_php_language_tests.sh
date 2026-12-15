@@ -50,6 +50,20 @@ if [[ ${PHP_MAJOR_MINOR} == 8.* ]]; then
   if ! patch -p1 --reverse --force --dry-run --fuzz=0 < "$curl_patch" > /dev/null; then
     patch -p1 --forward --fuzz=0 < "$curl_patch"
   fi
+  # php -S localhost:0 binds only [::1] on bookworm, so the kernel can hand out
+  # a port already held by an IPv4-only pod sidecar (e.g. Envoy) on 127.0.0.1,
+  # which libcurl then hits first. Backport https://github.com/php/php-src/commit/174df2785f.
+  if [[ -f ext/curl/tests/server.inc ]]; then
+    sed -i "s/'localhost:0'/'127.0.0.1:0'/" ext/curl/tests/server.inc
+  fi
+  if [[ -f ext/curl/tests/bug79033.phpt ]]; then
+    sed -i 's/Host: localhost:%d/Host: 127.0.0.1:%d/' ext/curl/tests/bug79033.phpt
+  fi
+  # PHP 8.0 has no ext/curl/tests/CONFLICTS (added in 8.1); keep curl tests
+  # ordered relative to each other without blocking other suites.
+  if [[ -d ext/curl/tests && ! -f ext/curl/tests/CONFLICTS ]]; then
+    printf 'curl\n' > ext/curl/tests/CONFLICTS
+  fi
 fi
 
 # replace all hardcoded object ids in tests by %d as ddtrace creates its own objects
@@ -78,11 +92,10 @@ if (PHP_VERSION_ID >= 80300 && is_file($hard_timeout_test)) {
 // The tracing JIT (PHP 8.4+) can lose a register-allocated loop variable when
 // EG(vm_interrupt) is set mid-iteration, which the profiler does from its
 // sampling thread: https://github.com/php/php-src/pull/24610
-// Fixed in 8.4.28, 8.5.13, and 8.6.0RC5.
+// Fixed in 8.4.28 and 8.5.13.
 $jit_interrupt_test = 'ext/opcache/tests/jit/gh20838.phpt';
 $jit_interrupt_affected = (PHP_VERSION_ID >= 80400 && PHP_VERSION_ID < 80428)
-    || (PHP_VERSION_ID >= 80500 && PHP_VERSION_ID < 80513)
-    || (PHP_VERSION_ID === 80600 && version_compare(PHP_VERSION, '8.6.0RC5', '<'));
+    || (PHP_VERSION_ID >= 80500 && PHP_VERSION_ID < 80513);
 if ($jit_interrupt_affected && is_file($jit_interrupt_test)) {
     $contents = file_get_contents($jit_interrupt_test);
     if (!preg_match('/^--FLAKY--\r?$/m', $contents)) {
@@ -110,6 +123,21 @@ $zlib_phpinfo_test = 'ext/zlib/tests/bug60761.phpt';
 if (is_file($zlib_phpinfo_test)) {
     $contents = file_get_contents($zlib_phpinfo_test);
     file_put_contents($zlib_phpinfo_test, str_replace('phpinfo();', 'phpinfo(INFO_ALL & ~INFO_MODULES);', $contents));
+}
+
+// readgzfile_basic and readgzfile_basic2 both create/remove 'readgzfile_temp'
+// on PHP < 8.6 (fixed in https://github.com/php/php-src/commit/1d2ea5ce22).
+$readgzfile_test = 'ext/zlib/tests/readgzfile_basic2.phpt';
+if (is_file($readgzfile_test)) {
+    $contents = file_get_contents($readgzfile_test);
+    file_put_contents($readgzfile_test, str_replace("'readgzfile_temp'", "'readgzfile_basic2_temp'", $contents));
+}
+
+// gzfile_basic and gzfile_basic2 both create/remove 'gzfile_temp' on PHP < 7.4.
+$gzfile_test = 'ext/zlib/tests/gzfile_basic2.phpt';
+if (PHP_VERSION_ID < 70400 && is_file($gzfile_test)) {
+    $contents = file_get_contents($gzfile_test);
+    file_put_contents($gzfile_test, str_replace("'gzfile_temp'", "'gzfile_temp2'", $contents));
 }
 
 // The old fixture finds an unused PID with ps, then sends SIGKILL: another
@@ -166,6 +194,10 @@ elif [[ ${PHP_MAJOR_MINOR} =~ ^7\.[0-3]$ && $(nproc) -gt 1 ]]; then
   # xmlwriter's 001, 004-006 and OO_ variants write and unlink the same 001.xml.
   if [[ -d ext/xmlwriter/tests ]]; then
     printf 'xmlwriter\n' > ext/xmlwriter/tests/CONFLICTS
+  fi
+  # oo_addglob globs *.{txt,baz} in ext/zip/tests/ while oo_addpattern creates bar.txt there.
+  if [[ -d ext/zip/tests ]]; then
+    printf 'zip\n' > ext/zip/tests/CONFLICTS
   fi
   # Match run-tests.php's default discovery: core tests and loaded extensions.
   mapfile -t test_paths < <(php -r '

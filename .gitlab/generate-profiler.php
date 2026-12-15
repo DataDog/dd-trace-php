@@ -36,7 +36,7 @@ foreach ($profiler_minor_major_targets as $version) {
 "prof-correctness":
   stage: test
   tags: [ "arch:amd64" ]
-  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-15
+  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-17
   retry: 1
   needs:
     - job: "prof-correctness-analyzer"
@@ -93,7 +93,7 @@ foreach ($profiler_minor_major_targets as $version) {
         # Exercise the shipped self-contained tracer+profiler product.
         export PROFILER_SO="${CI_PROJECT_DIR}/tmp/build_combined/modules/ddtrace.so"
         profiler_ri=ddtrace
-        make compile_combined
+        .gitlab/run-with-retryable-download.sh make compile_combined || exit $?
       else
         profiler_ri=datadog-profiling
         make compile_profiler PROFILER_FEATURES=trigger_time_sample
@@ -180,7 +180,7 @@ foreach ($profiler_minor_major_targets as $version) {
     - |
       if [ "${PHP_MAJOR_MINOR}" = "8.4" ] && [ "${FLAVOUR}" = "nts" ]; then
         mkdir -p /tmp/otel-sdk
-        .gitlab/run-with-retryable-download.sh composer require --working-dir=/tmp/otel-sdk --no-interaction --no-progress open-telemetry/sdk:^1.0
+        .gitlab/run-with-retryable-download.sh composer require --working-dir=/tmp/otel-sdk --no-interaction --no-progress open-telemetry/sdk:^1.0 || exit $?
         php -d "extension=${PROFILER_SO}" -r '
           require "/tmp/otel-sdk/vendor/autoload.php";
           $provider = new OpenTelemetry\SDK\Trace\TracerProvider();
@@ -335,19 +335,19 @@ foreach ($profiler_minor_major_targets as $version) {
       - PHP_MAJOR_MINOR: *all_profiler_targets
         ARCH: amd64
         IMAGE_PREFIX: php-compile-extension-alpine-
-        IMAGE_SUFFIX: [""]
+        IMAGE_SUFFIX: ["-3"]
       - PHP_MAJOR_MINOR: *arm64_latest_targets
         ARCH: arm64
         IMAGE_PREFIX: php-compile-extension-alpine-
-        IMAGE_SUFFIX: [""]
+        IMAGE_SUFFIX: ["-3"]
       - PHP_MAJOR_MINOR: *all_profiler_targets
         ARCH: amd64
         IMAGE_PREFIX: php-
-        IMAGE_SUFFIX: _centos-7-4
+        IMAGE_SUFFIX: _centos-7-6
       - PHP_MAJOR_MINOR: *arm64_latest_targets
         ARCH: arm64
         IMAGE_PREFIX: php-
-        IMAGE_SUFFIX: _centos-7-4
+        IMAGE_SUFFIX: _centos-7-6
   script:
     - if [ -d '/opt/rh/devtoolset-7' ]; then set +eo pipefail; source scl_source enable devtoolset-7; set -eo pipefail; fi
     - if [ -d '/opt/rh/devtoolset-7' ] && [ "$(uname -m)" = "aarch64" ]; then export BINDGEN_EXTRA_CLANG_ARGS="-I$(clang --print-resource-dir)/include"; fi
@@ -374,7 +374,7 @@ foreach ($profiler_minor_major_targets as $version) {
     - switch-php "${PHP_MAJOR_MINOR}"
     - echo nts > /tmp/profiler-test-flavour
     - php -r 'exit((int) PHP_ZTS);' || { echo 'ERROR expected NTS PHP'; exit 1; }
-    - (cd ..; phpize && DDTRACE_PROFILING_FEATURES="debug_stats,test,tracing,tracing-subscriber,trigger_time_sample" ./configure --enable-ddtrace-tracer --enable-ddtrace-profiling --enable-ddtrace-rust-build-std && make -j$(nproc))
+    - (cd ..; phpize && DDTRACE_PROFILING_FEATURES="debug_stats,test,tracing,tracing-subscriber,trigger_time_sample" ./configure --enable-ddtrace-tracer --enable-ddtrace-profiling --enable-ddtrace-rust-build-std && "${CI_PROJECT_DIR}/.gitlab/run-with-retryable-download.sh" make -j$(nproc)) || exit $?
     - test -f "${CI_PROJECT_DIR}/modules/ddtrace.so" || { echo "ERROR combined build did not produce modules/ddtrace.so"; find "${CI_PROJECT_DIR}/modules" -maxdepth 1 -type f -print; exit 1; }
     - php -d "extension=${CI_PROJECT_DIR}/modules/ddtrace.so" -r 'if (!extension_loaded("ddtrace") || ini_get("datadog.profiling.enabled") === false) { exit(1); }'
     - (cd ../; TEST_PHP_JUNIT="${CI_PROJECT_DIR}/artifacts/profiler-tests/nts-combined-results.xml" php profiling/tests/run-tests.php -P ${run_tests_jobs} -d "extension=${CI_PROJECT_DIR}/modules/ddtrace.so" --show-diff -g "FAIL,XFAIL,BORK,WARN,LEAK,XLEAK,SKIP" "profiling/tests/phpt")
@@ -398,11 +398,11 @@ foreach ($profiler_minor_major_targets as $version) {
       (cd ..;
         # PHP's distclean recursively removes native archives and proc-macro DSOs.
         cache_keep="${CI_PROJECT_DIR}/../profiler-target-${CI_JOB_ID}"
-        mv "${CARGO_TARGET_DIR}" "${cache_keep}"
+        mv "${CARGO_TARGET_DIR}" "${cache_keep}" || exit $?
         make distclean || true
-        mv "${cache_keep}" "${CARGO_TARGET_DIR}"
-        phpize && DDTRACE_PROFILING_FEATURES="debug_stats,test,tracing,tracing-subscriber,trigger_time_sample" ./configure --enable-ddtrace-tracer --enable-ddtrace-profiling --enable-ddtrace-rust-build-std && make -j$(nproc)
-      )
+        mv "${cache_keep}" "${CARGO_TARGET_DIR}" || exit $?
+        phpize && DDTRACE_PROFILING_FEATURES="debug_stats,test,tracing,tracing-subscriber,trigger_time_sample" ./configure --enable-ddtrace-tracer --enable-ddtrace-profiling --enable-ddtrace-rust-build-std && "${CI_PROJECT_DIR}/.gitlab/run-with-retryable-download.sh" make -j$(nproc)
+      ) || exit $?
     - test -f "${CI_PROJECT_DIR}/modules/ddtrace.so" || { echo "ERROR combined ZTS build did not produce modules/ddtrace.so"; find "${CI_PROJECT_DIR}/modules" -maxdepth 1 -type f -print; exit 1; }
     - php -d "extension=${CI_PROJECT_DIR}/modules/ddtrace.so" -r 'if (!extension_loaded("ddtrace") || ini_get("datadog.profiling.enabled") === false) { exit(1); }'
     - (cd ../; TEST_PHP_JUNIT="${CI_PROJECT_DIR}/artifacts/profiler-tests/zts-combined-results.xml" php profiling/tests/run-tests.php -P ${run_tests_jobs} -d "extension=${CI_PROJECT_DIR}/modules/ddtrace.so" --show-diff -g "FAIL,XFAIL,BORK,WARN,LEAK,XLEAK,SKIP" "profiling/tests/phpt")
@@ -430,7 +430,7 @@ foreach ($profiler_minor_major_targets as $version) {
 "Clippy":
   stage: test
   tags: [ "arch:${ARCH}" ]
-  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-15
+  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-17
   interruptible: true
   rules:
     - if: $CI_COMMIT_BRANCH == "master"
@@ -462,21 +462,21 @@ foreach ($profiler_minor_major_targets as $version) {
     # Start with combined: its larger feature set warms more of the shared dependencies.
     - export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg php_shared_build" # matches SHARED=1 for loadable artifacts
     - export DDTRACE_PHP_INCLUDES="$(php-config --includes)"
-    - cargo clippy --package datadog-php --lib --no-deps --no-default-features --features tracer,tracer-runtime,profiling-embedded,profiling-runtime -- -D warnings -Aunknown-lints # non-SSI combined
-    - cargo clippy --package datadog-php --package datadog-php-common --lib --no-deps --no-default-features --features datadog-php/profiling-embedded,datadog-php-common/tracer-runtime,datadog-php-common/profiling-runtime,datadog-php-common/profiling-dependencies -- -D warnings -Aunknown-lints # paired SSI targets
-    - cargo clippy --package datadog-php --lib --no-deps --no-default-features --features profiling-standalone -- -D warnings -Aunknown-lints # standalone profiler
+    - .gitlab/run-with-retryable-download.sh cargo clippy --package datadog-php --lib --no-deps --no-default-features --features tracer,tracer-runtime,profiling-embedded,profiling-runtime -- -D warnings -Aunknown-lints || exit $? # non-SSI combined
+    - .gitlab/run-with-retryable-download.sh cargo clippy --package datadog-php --package datadog-php-common --lib --no-deps --no-default-features --features datadog-php/profiling-embedded,datadog-php-common/tracer-runtime,datadog-php-common/profiling-runtime,datadog-php-common/profiling-dependencies -- -D warnings -Aunknown-lints || exit $? # paired SSI targets
+    - .gitlab/run-with-retryable-download.sh cargo clippy --package datadog-php --lib --no-deps --no-default-features --features profiling-standalone -- -D warnings -Aunknown-lints || exit $? # standalone profiler
     - switch-php zts # not compatible with debug
     - php -r 'exit((int) !PHP_ZTS);' || { echo 'ERROR expected ZTS PHP'; exit 1; }
     - touch profiling/build.rs # make sure the build helper runs after switch-php
     - export DDTRACE_PHP_INCLUDES="$(php-config --includes)"
-    - cargo clippy --package datadog-php --lib --no-deps --no-default-features --features tracer,tracer-runtime,profiling-embedded,profiling-runtime -- -D warnings -Aunknown-lints # non-SSI combined
-    - cargo clippy --package datadog-php --package datadog-php-common --lib --no-deps --no-default-features --features datadog-php/profiling-embedded,datadog-php-common/tracer-runtime,datadog-php-common/profiling-runtime,datadog-php-common/profiling-dependencies -- -D warnings -Aunknown-lints # paired SSI targets
-    - cargo clippy --package datadog-php --lib --no-deps --no-default-features --features profiling-standalone -- -D warnings -Aunknown-lints # standalone profiler
+    - .gitlab/run-with-retryable-download.sh cargo clippy --package datadog-php --lib --no-deps --no-default-features --features tracer,tracer-runtime,profiling-embedded,profiling-runtime -- -D warnings -Aunknown-lints || exit $? # non-SSI combined
+    - .gitlab/run-with-retryable-download.sh cargo clippy --package datadog-php --package datadog-php-common --lib --no-deps --no-default-features --features datadog-php/profiling-embedded,datadog-php-common/tracer-runtime,datadog-php-common/profiling-runtime,datadog-php-common/profiling-dependencies -- -D warnings -Aunknown-lints || exit $? # paired SSI targets
+    - .gitlab/run-with-retryable-download.sh cargo clippy --package datadog-php --lib --no-deps --no-default-features --features profiling-standalone -- -D warnings -Aunknown-lints || exit $? # standalone profiler
 
 "Cargo test":
   stage: test
   tags: [ "arch:${ARCH}" ]
-  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-8.5_bookworm-15
+  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-8.5_bookworm-17
   interruptible: true
   rules:
     - if: $CI_COMMIT_BRANCH == "master"
@@ -508,7 +508,7 @@ foreach ($profiler_minor_major_targets as $version) {
 "PHP language tests":
   stage: test
   tags: [ "arch:${ARCH}" ]
-  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-15
+  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-17
   interruptible: true
   rules:
     - if: $CI_COMMIT_BRANCH == "master"
@@ -602,9 +602,9 @@ foreach ($profiler_minor_major_targets as $version) {
     matrix:
       - ARCH: *arch_targets
         IMAGE:
-          - php-8.5_bookworm-15
-          - php-compile-extension-alpine-8.5
-          - php-8.5_centos-7-4
+          - php-8.5_bookworm-17
+          - php-compile-extension-alpine-8.5-3
+          - php-8.5_centos-7-6
   script:
     - if [ -d '/opt/rh/devtoolset-7' ]; then set +eo pipefail; source scl_source enable devtoolset-7; set -eo pipefail; fi
     - if command -v switch-php >/dev/null 2>&1; then switch-php nts 2>/dev/null || switch-php 8.5; fi

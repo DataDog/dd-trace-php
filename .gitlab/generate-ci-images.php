@@ -108,9 +108,8 @@ foreach ($dirs as $os => $dir) {
 }
 
 // Windows is single-arch (no multi-arch manifest) and uses a different build
-// runner/script, so it is emitted separately from the Linux loop below. It has
-// no .env, so tags resolve with an empty env map.
-$winServices = parse_compose(compose_file("$root/dockerfiles/ci/windows"), []);
+// runner/script, so it is emitted separately from the Linux loop below.
+$winServices = parse_compose(compose_file("$root/dockerfiles/ci/windows"), parse_env("$root/dockerfiles/ci/windows/.env"));
 if (!$winServices) {
     fwrite(STDERR, "ERROR: no services parsed for Windows\n");
     exit(1);

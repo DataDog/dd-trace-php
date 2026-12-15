@@ -46,7 +46,7 @@ echo "Markdown table generated successfully"
 ls -la aggregated_tested_versions.json integration_versions.md
 cat integration_versions.md
 
-if [[ -z "$(git status --porcelain)" ]]; then
+if [[ -z "$(git status --porcelain -- aggregated_tested_versions.json integration_versions.md)" ]]; then
   echo "No changes detected, exiting."
   exit 0
 fi
@@ -62,16 +62,20 @@ if [[ "${CI_COMMIT_REF_NAME}" == "master" ]]; then
   git remote remove origin || true
   git remote add origin https://x-access-token:$GITHUB_TOKEN@github.com/DataDog/dd-trace-php.git
 
-  # Check if branch exists and switch to it
+  # Rebuild the branch as one commit on the current master tip: appending to it, or basing it on this
+  # pipeline's (possibly older) commit, makes the PR conflict with master.
+  git fetch origin "$CURRENT_BRANCH"
+  BASE_SHA=$(git rev-parse FETCH_HEAD)
+  REMOTE_SHA=""
   if git ls-remote --heads origin $TARGET_BRANCH | grep $TARGET_BRANCH; then
-    echo "Branch exists, updating it..."
-    git fetch -f -u origin $TARGET_BRANCH:$TARGET_BRANCH
-    git symbolic-ref HEAD refs/heads/$TARGET_BRANCH
-    git reset
+    echo "Branch exists, rebuilding it..."
+    git fetch origin $TARGET_BRANCH
+    REMOTE_SHA=$(git rev-parse FETCH_HEAD)
   else
     echo "Branch does not exist, creating it..."
-    git checkout -b $TARGET_BRANCH
   fi
+  git symbolic-ref HEAD refs/heads/$TARGET_BRANCH
+  git reset $BASE_SHA
 
   # Add and commit changes
   git add aggregated_tested_versions.json integration_versions.md
@@ -79,7 +83,12 @@ if [[ "${CI_COMMIT_REF_NAME}" == "master" ]]; then
     echo "No changes detected, exiting."
     exit 0
   }
-  git push origin $TARGET_BRANCH
+  if [[ -n "$REMOTE_SHA" && "$(git rev-parse -q --verify "$REMOTE_SHA^")" == "$BASE_SHA" ]] && git diff --quiet "$REMOTE_SHA" HEAD; then
+    echo "Branch is already up to date, exiting."
+    exit 0
+  fi
+  # An empty lease (branch absent at fetch time) requires the branch to still not exist.
+  git push "--force-with-lease=$TARGET_BRANCH:$REMOTE_SHA" origin "$TARGET_BRANCH"
 
   # Create or update PR
   PR_NUMBER=$(gh pr list --repo DataDog/dd-trace-php --head $TARGET_BRANCH --json number --jq '.[0].number' || echo "")
