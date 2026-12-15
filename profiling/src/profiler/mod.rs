@@ -44,7 +44,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uploader::*;
 
 #[cfg(php_has_fibers)]
-use crate::profiling::bindings::ddog_php_prof_get_active_fiber;
+use crate::profiling::bindings::{ddog_php_prof_get_active_fiber, ZendFunction};
 
 #[cfg(not(target_os = "linux"))]
 use crate::profiling::bindings::datadog_php_profiling_get_profiling_context;
@@ -1887,7 +1887,7 @@ impl Profiler {
                     // SAFETY: `function_handler` may be NULL; PHP 8.1-8.6 clears
                     // it for trampoline callables (__call / __callStatic) and in
                     // zend_fiber_release_callable() before destroying the object.
-                    unsafe { fiber.fci_cache.function_handler.as_ref() }
+                    unsafe { ZendFunction::from_ptr(fiber.fci_cache.function_handler) }
                 })
                 .and_then(extract_function_name);
 
