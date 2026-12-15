@@ -1,7 +1,7 @@
 // Copyright 2026-Present Datadog, Inc. https://www.datadoghq.com/
 // SPDX-License-Identifier: Apache-2.0
 
-use libdd_common::tag::{parse_tags, Tag, TagParser, TagValidationError};
+use libdd_types::tag::{parse_tags, Tag, TagParser, TagValidationError};
 use std::collections::TryReserveError;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;

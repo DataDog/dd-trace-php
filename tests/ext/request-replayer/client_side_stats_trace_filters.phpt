@@ -7,6 +7,10 @@ if (PHP_VERSION_ID < 70400) die("skip: Before PHP 7.4, the skip-task would cause
 if (PHP_VERSION_ID >= 80100) {
     echo "nocache\n";
 }
+// Clear before seeding, not in FILE: /clear-dumped-data also deletes the /info seed.
+@file_get_contents('http://request-replayer/clear-dumped-data', false, stream_context_create([
+    'http' => ['header' => 'X-Datadog-Test-Session-Token: client_side_stats_trace_filters'],
+]));
 // Configure the request-replayer to return these filter rules from the /info endpoint.
 // The test waits for the sidecar to receive these rules before creating spans.
 //
@@ -63,11 +67,6 @@ $rr = new RequestReplayer();
 
 // Block until the sidecar has received the agent's /info response before stats are computed.
 dd_trace_internal_fn('await_agent_info');
-
-// SKIPIF configures the response through instrumented file_get_contents(), which can
-// produce a trace under this test's session token. Remove that setup traffic before
-// recording the traces whose filtering is asserted below.
-$rr->clearDumpedData();
 
 // Each test case is a separate root span (= separate trace), because trace filters are
 // evaluated per trace (root span properties / tags).
@@ -194,36 +193,26 @@ foreach (array_keys($namesInTraces) as $n) {
     echo "in traces: $n\n";
 }
 
-// Wait for a stats payload that contains our service.
-// Trace and stats requests can arrive independently.
-$statsRequest = $rr->waitForStats(function ($request) {
-    $payload = json_decode($request['body'], true);
-    foreach ($payload['Stats'] ?? [] as $bucket) {
+// A trace's stats can be split across payloads, and /replay-stats drops what it
+// returns: read every payload until each span in the traces has its stats.
+$ops = [];
+$rr->waitForStats(function ($request) use (&$ops, $namesInTraces) {
+    foreach (json_decode($request['body'], true)['Stats'] ?? [] as $bucket) {
         foreach ($bucket['Stats'] ?? [] as $group) {
             if ($group['Service'] === 'filter-test-service') {
-                return true;
+                $ops[] = $group['Name'];
             }
         }
     }
-    return false;
+    return !array_diff(array_keys($namesInTraces), $ops);
 });
 
 // Print which operation names appear in stats (sorted for determinism).
-// Only op.pass should survive all filters.
-$payload = json_decode($statsRequest['body'], true);
-$ops = [];
-foreach ($payload['Stats'] as $bucket) {
-    foreach ($bucket['Stats'] as $group) {
-        if ($group['Service'] === 'filter-test-service') {
-            $ops[] = $group['Name'];
-        }
-    }
-}
+// Only op.pass and its child should survive all filters.
 sort($ops);
 
 if (empty($ops)) {
     echo "ERROR: no filter-test-service stats groups found\n";
-    var_dump($payload);
 } else {
     foreach ($ops as $op) {
         echo "in stats: $op\n";

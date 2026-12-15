@@ -202,9 +202,15 @@ static ddog_Endpoint *dd_agentless_endpoint(void) {
     return endpoint;
 }
 
+static bool dd_sidecar_telemetry_debug;
+
 // Set the globals that stay unchanged in case of fork
 static void dd_set_non_resettable_sidecar_globals(void) {
     datadog_endpoint = datadog_sidecar_agent_endpoint();
+
+    // libdatadog no longer reads it itself (libdatadog#2989); parse it like its env_bool.
+    const char *shared_lib_debug = getenv("_DD_SHARED_LIB_DEBUG");
+    dd_sidecar_telemetry_debug = shared_lib_debug && (strcmp(shared_lib_debug, "1") == 0 || strcasecmp(shared_lib_debug, "true") == 0);
 
     if (get_global_DD_TRACE_AGENTLESS() && ZSTR_LEN(get_global_DD_API_KEY())) {
         dogstatsd_endpoint = dd_agentless_endpoint();
@@ -430,7 +436,8 @@ static void dd_sidecar_configure(ddog_SidecarTransport **transport) {
                                     dd_zend_string_to_CharSlice(get_global_DD_SERVICE()),
                                     root_session_id,
                                     parent_session_id,
-                                    get_global_DD_TRACE_AGENT_PROTOCOL_VERSION() == DD_TRACE_AGENT_PROTOCOL_VERSION_V04
+                                    get_global_DD_TRACE_AGENT_PROTOCOL_VERSION() == DD_TRACE_AGENT_PROTOCOL_VERSION_V04,
+                                    dd_sidecar_telemetry_debug
                                 );
     if (normalized_service_name) {
         ddog_free_normalized_tag_value(normalized_service_name);

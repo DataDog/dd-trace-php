@@ -26,6 +26,7 @@ class Tag
     const ERROR_STACK = 'error.stack'; // human readable version of the stack
     const HTTP_METHOD = 'http.method';
     const HTTP_ROUTE = 'http.route';
+    const APPSEC_NORMALIZED_ROUTE = '_dd.appsec.normalized_route';
     const HTTP_STATUS_CODE = 'http.status_code';
     const HTTP_URL = 'http.url';
     const HTTP_VERSION = 'http.version';
@@ -64,6 +65,7 @@ class Tag
 
     // Kafka
     const KAFKA_CLIENT_ID = 'messaging.kafka.client_id';
+    const KAFKA_CLUSTER_ID = 'messaging.kafka.cluster_id';
     const KAFKA_GROUP_ID = 'messaging.kafka.group_id';
     const KAFKA_HOST_LIST = 'messaging.kafka.bootstrap.servers';
     const KAFKA_MESSAGE_KEY = 'messaging.kafka.message_key';

@@ -7,6 +7,10 @@ if (PHP_VERSION_ID < 70400) die("skip: Before PHP 7.4, the skip-task would cause
 if (PHP_VERSION_ID >= 80100) {
     echo "nocache\n";
 }
+// Clear before seeding, not in FILE: /clear-dumped-data also deletes the /info seed.
+@file_get_contents('http://request-replayer/clear-dumped-data', false, stream_context_create([
+    'http' => ['header' => 'X-Datadog-Test-Session-Token: client_side_stats_inferred_root'],
+]));
 $ctx = stream_context_create([
     'http' => [
         'method' => 'PUT',
@@ -46,7 +50,6 @@ $rr = new RequestReplayer();
 
 // Block until the sidecar has received the agent's /info response before stats are computed
 dd_trace_internal_fn('await_agent_info');
-$rr->clearDumpedData();
 
 $priority = 1;
 $root = \DDTrace\start_trace_span();
@@ -67,18 +70,21 @@ $headers = [
 \DDTrace\close_span();
 \DDTrace\flush();
 dd_trace_internal_fn('synchronous_flush', 5000);
-$statsRequest = $rr->waitForStats();
-$payload = json_decode($statsRequest['body'], true);
+// A trace's stats can be split across payloads, and /replay-stats drops what it
+// returns: read every payload until both spans have their stats.
 $hits = 0;
 $traceRoots = [];
-foreach ($payload['Stats'] as $bucket) {
-    foreach ($bucket['Stats'] as $group) {
-        if ($group['Name'] === 'aws.apigateway') $hits += $group['Hits'];
-        if (in_array($group['Name'], ['aws.apigateway', 'web.request'])) {
-            $traceRoots[$group['Name']] = $group['IsTraceRoot'];
+$rr->waitForStats(function ($request) use (&$hits, &$traceRoots) {
+    foreach (json_decode($request['body'], true)['Stats'] ?? [] as $bucket) {
+        foreach ($bucket['Stats'] ?? [] as $group) {
+            if ($group['Name'] === 'aws.apigateway') $hits += $group['Hits'];
+            if (in_array($group['Name'], ['aws.apigateway', 'web.request'])) {
+                $traceRoots[$group['Name']] = $group['IsTraceRoot'];
+            }
         }
     }
-}
+    return isset($traceRoots['aws.apigateway'], $traceRoots['web.request']);
+});
 echo "inferred root hits: $hits\n";
 ksort($traceRoots);
 foreach ($traceRoots as $name => $isTraceRoot) {

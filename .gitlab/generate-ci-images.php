@@ -108,9 +108,8 @@ foreach ($dirs as $os => $dir) {
 }
 
 // Windows is single-arch (no multi-arch manifest) and uses a different build
-// runner/script, so it is emitted separately from the Linux loop below. It has
-// no .env, so tags resolve with an empty env map.
-$winServices = parse_compose(compose_file("$root/dockerfiles/ci/windows"), []);
+// runner/script, so it is emitted separately from the Linux loop below.
+$winServices = parse_compose(compose_file("$root/dockerfiles/ci/windows"), parse_env("$root/dockerfiles/ci/windows/.env"));
 if (!$winServices) {
     fwrite(STDERR, "ERROR: no services parsed for Windows\n");
     exit(1);
@@ -160,7 +159,7 @@ variables:
   # No deps: a publish just mirrors whatever already exists in
   # registry.ddbuild.io, so it can run without (re)building.
   needs: []
-  image: registry.ddbuild.io/agent-delivery/dd-pkg@sha256:d17807b4184af571f80b2fe48b0b84b550d39a88fe27dd518a4015ff774867c9
+  image: registry.ddbuild.io/agent-delivery/dd-pkg:v0.10.0@sha256:8be3aa0cf72ceebe98f1683af84b943fec34d3ca410530f6301f13b6b6894eb1
   tags: ["arch:arm64"]
   # $TAG is supplied per matrix entry by the generated publish jobs.
   variables:

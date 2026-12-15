@@ -136,6 +136,15 @@ static zend_object *dd_hook_data_create(zend_class_entry *class_type) {
     return &hook_data->std;
 }
 
+static void dd_hook_data_free(zend_object *object) {
+    dd_hook_data *hook_data = dd_hook_data_from_obj(object);
+    // Set after the end hook consumed it, or never consumed
+    if (hook_data->exception_override && hook_data->exception_override != EXCEPTION_OVERRIDE_CLEAR) {
+        OBJ_RELEASE(hook_data->exception_override);
+    }
+    zend_object_std_dtor(object);
+}
+
 bool dd_uhook_frame_is_live(zend_execute_data *frame) {
     if (!frame || !frame->func) {
         return false;
@@ -528,6 +537,17 @@ static void dd_uhook_end(zend_ulong invocation, zend_execute_data *execute_data,
     }
 
     zend_object *exception_override = dyn->hook_data->exception_override;
+    // Consumed here: userland may keep the HookData and call overrideException() again
+    dyn->hook_data->exception_override = NULL;
+#if PHP_VERSION_ID >= 80200
+    // The OOM must keep unwinding
+    if (exception_override && zai_sandbox_has_oom() && EG(exception) && zend_is_unwind_exit(EG(exception))) {
+        if (exception_override != EXCEPTION_OVERRIDE_CLEAR) {
+            OBJ_RELEASE(exception_override);
+        }
+        exception_override = NULL;
+    }
+#endif
     if (exception_override) {
         zend_clear_exception();
         if (exception_override != EXCEPTION_OVERRIDE_CLEAR) {
@@ -575,9 +595,9 @@ static void dd_uhook_dtor(void *data) {
 // Unused by php-src 8.6 (fn_flags2 bits 1-31 are free): the declaration of this closure no longer caches it
 #define DD_ACC2_UNCACHED_LAMBDA (1u << 31)
 
-// PHP 8.6 caches static closures without captured state, so later evaluations would share the instance hook: disable it at
-// the declaration. Since the php-src#23911 fix (8.6.0RC5) the cache is keyed by called scope, and -1 still disables it. With opcache, workers share it: on debug and -fno-strict-aliasing builds,
-// ZEND_DECLARE_LAMBDA_FUNCTION re-reads extended_value, so a racing worker may use -1 as its cache slot and crash (php-src should read it once).
+// PHP 8.6 caches static closures without captured state, so later evaluations would share the instance hook: disable it at the declaration. Since
+// the php-src#23911 fix (8.6.0RC5) the cache is keyed by called scope, and -1 still disables it. With opcache, workers share it:
+// ZEND_DECLARE_LAMBDA_FUNCTION reads extended_value once since php-src#24598 (8.6.0RC5), so a racing worker never uses -1 as its cache slot.
 static void dd_uhook_uncache_closure(zend_object *closure) {
     zend_op_array *op_array = &((zend_function *)zend_get_closure_method_def(closure))->op_array;
     if (op_array->type != ZEND_USER_FUNCTION || !(op_array->fn_flags & ZEND_ACC_STATIC) || (op_array->fn_flags & ZEND_ACC_FAKE_CLOSURE)
@@ -1316,6 +1336,9 @@ void zai_uhook_minit(int module_number) {
     ddtrace_hook_data_ce->create_object = dd_hook_data_create;
     dd_hook_data_handlers = *zend_get_std_object_handlers();
     dd_hook_data_handlers.offset = offsetof(dd_hook_data, std);
+    dd_hook_data_handlers.free_obj = dd_hook_data_free;
+    // Bound to one call; std cloning also drops the private fields that dd_hook_data_from_obj() reads
+    dd_hook_data_handlers.clone_obj = NULL;
 #if PHP_VERSION_ID >= 80000
     ddtrace_hook_data_returned_prop_info = zend_hash_str_find_ptr(&ddtrace_hook_data_ce->properties_info, ZEND_STRL("returned"));
 #endif

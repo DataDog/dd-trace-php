@@ -60,14 +60,19 @@ stages:
 
       mkdir -p tmp/artifacts/traces
 
-      # collect failed jobs from a child pipeline (up to 3 pages)
+      # The API calls below fail the job on errors, so give transient ones a few retries
+      GITLAB_CURL_OPTS=(--retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 10 --max-time 60)
+
+      # collect failed jobs from a child pipeline (up to 3 pages); scope=failed, as
+      # some children have 1000+ jobs and a cap on all jobs misses later failures
       collect_failures() {
         local child_id="$1" trigger_name="$2"
         local failed_jobs="[]"
         for page in 1 2 3; do
-          page_data=$(curl -sf -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
-            "${GITLAB_API}/projects/${CI_PROJECT_ID}/pipelines/${child_id}/jobs?per_page=100&page=${page}" \
-            || echo "[]")
+          page_data=$(curl -sf "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+            "${GITLAB_API}/projects/${CI_PROJECT_ID}/pipelines/${child_id}/jobs?scope=failed&per_page=100&page=${page}" \
+            | jq -ec 'if type == "array" then . else error("not a list") end') \
+            || { echo "ERROR: could not list failed jobs of pipeline ${child_id}" >&2; return 1; }
           page_failed=$(echo "${page_data}" | jq '[.[] | select(.status == "failed")]')
           failed_jobs=$(jq -n --slurpfile a <(printf '%s' "${failed_jobs}") --slurpfile b <(printf '%s' "${page_failed}") '$a[0] + $b[0]')
           [ "$(echo "${page_data}" | jq 'length')" -lt 100 ] && break
@@ -79,9 +84,10 @@ stages:
       wait_for_job() {
         local job_id="$1" label="$2"
         while true; do
-          status=$(curl -sf -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+          status=$(curl -sf "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
             "${GITLAB_API}/projects/${CI_PROJECT_ID}/jobs/${job_id}" \
-            | jq -r '.status')
+            | jq -er '.status') \
+            || { echo "ERROR: could not get job ${job_id}" >&2; exit 1; }
           case "${status}" in
             running|pending|created|waiting_for_resource|preparing)
               sleep 20 ;;
@@ -94,19 +100,36 @@ stages:
 
       echo "Collecting CI results from parent pipeline ${PARENT_PIPELINE_ID}..."
 
-      curl -sf -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+      curl -sf "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
         "${GITLAB_API}/projects/${CI_PROJECT_ID}/pipelines/${PARENT_PIPELINE_ID}/bridges?per_page=100" \
-        -o tmp/artifacts/bridges.json
+        -o tmp/artifacts/bridges.json \
+        && jq -e 'type == "array"' tmp/artifacts/bridges.json > /dev/null \
+        || { echo "ERROR: could not list bridges of pipeline ${PARENT_PIPELINE_ID}" >&2; exit 1; }
 
       echo "[]" > tmp/artifacts/all_failures.json
+      : > tmp/artifacts/failed_pipelines.tsv
 
       while IFS=$'\t' read -r child_id child_status trigger_name; do
         echo ""
         echo "=== ${trigger_name} (pipeline ${child_id}) status: ${child_status} ==="
-        failures=$(collect_failures "${child_id}" "${trigger_name}")
+        failures=$(collect_failures "${child_id}" "${trigger_name}") || exit 1
         count=$(echo "${failures}" | jq 'length')
+        # /jobs omits bridges, so a failed grandchild pipeline (e.g. system_tests) only shows here
+        failed_bridges=$(curl -sf "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+          "${GITLAB_API}/projects/${CI_PROJECT_ID}/pipelines/${child_id}/bridges?scope=failed&per_page=100" \
+          | jq -ec 'if type == "array" then map(select(.status == "failed" and .allow_failure != true)) else error("not a list") end') \
+          || { echo "ERROR: could not list failed bridges of pipeline ${child_id}" >&2; exit 1; }
+        echo "${failed_bridges}" | jq -r --arg t "${trigger_name}" \
+          '.[] | [$t + "/" + .name, (.downstream_pipeline.web_url // "no downstream pipeline")] | @tsv' \
+          | tee -a tmp/artifacts/failed_pipelines.tsv | sed 's/^/  Failed bridge: /'
+        # A canceled child, or a failed one with no failed job or bridge (e.g. a config error)
+        if [ "${child_status}" = "canceled" ] \
+          || { [ "${child_status}" = "failed" ] && [ "${count}" = "0" ] && [ "${failed_bridges}" = "[]" ]; }; then
+          printf '%s\tpipeline %s\n' "${trigger_name}" "${child_status}" \
+            | tee -a tmp/artifacts/failed_pipelines.tsv | sed 's/^/  Counted as failed: /'
+        fi
         if [ "${count}" = "0" ]; then
-          echo "  No failures."
+          echo "  No failed jobs."
           continue
         fi
         echo "  Failed jobs (${count}):"
@@ -128,12 +151,13 @@ stages:
       if [ "${TOTAL_FAILURES}" -gt 0 ] && [ "${TOTAL_FAILURES}" -lt 10 ]; then
         echo "Retrying ${TOTAL_FAILURES} failed job(s) to filter flakiness..."
         echo "" > tmp/artifacts/retried_jobs.tsv
+        : > tmp/artifacts/unretried_jobs.jsonl
 
         while IFS= read -r job_json; do
           orig_id=$(echo "${job_json}" | jq -r '.id')
           trigger=$(echo "${job_json}" | jq -r '.trigger')
           name=$(echo "${job_json}"   | jq -r '.name')
-          new_job=$(curl -sf -X POST -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+          new_job=$(curl -sf -X POST "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
             "${GITLAB_API}/projects/${CI_PROJECT_ID}/jobs/${orig_id}/retry" || echo "{}")
           new_id=$(echo "${new_job}" | jq -r '.id // empty')
           if [ -n "${new_id}" ]; then
@@ -141,7 +165,8 @@ stages:
               >> tmp/artifacts/retried_jobs.tsv
             echo "  Retried: ${name} → job ${new_id}"
           else
-            echo "  Could not retry: ${name} (skipping)"
+            echo "  Could not retry: ${name} (counted as failed)"
+            echo "${job_json}" >> tmp/artifacts/unretried_jobs.jsonl
           fi
         done < <(jq -c '.[]' tmp/artifacts/all_failures.json)
 
@@ -151,12 +176,13 @@ stages:
           wait_for_job "${retried_id}" "${name}"
         done < tmp/artifacts/retried_jobs.tsv
 
-        # Rebuild failure list from jobs that still failed after retry
-        echo "[]" > tmp/artifacts/all_failures.json
+        # Rebuild failure list: jobs that could not be retried, and retried jobs that failed again
+        jq -s '.' tmp/artifacts/unretried_jobs.jsonl > tmp/artifacts/all_failures.json
         while IFS=$'\t' read -r retried_id trigger name; do
           [ -z "${retried_id}" ] && continue
-          job_data=$(curl -sf -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
-            "${GITLAB_API}/projects/${CI_PROJECT_ID}/jobs/${retried_id}" || echo "{}")
+          job_data=$(curl -sf "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
+            "${GITLAB_API}/projects/${CI_PROJECT_ID}/jobs/${retried_id}" | jq -ec 'select(.status)') \
+            || { echo "ERROR: could not get job ${retried_id}" >&2; exit 1; }
           status=$(echo "${job_data}" | jq -r '.status')
           if [ "${status}" = "failed" ]; then
             entry=$(echo "${job_data}" | jq --arg t "${trigger}" '. + {trigger: $t}')
@@ -174,16 +200,22 @@ stages:
         echo "Total persistent failures: ${TOTAL_FAILURES}"
         echo ""
         jq -r '.[] | "[\(.trigger)] \(.name)"' tmp/artifacts/all_failures.json
+        [ ! -s tmp/artifacts/failed_pipelines.tsv ] || { echo ""; echo "Failed or canceled pipelines:"; cat tmp/artifacts/failed_pipelines.tsv; }
       } > tmp/artifacts/ci_summary.txt
 
-      BUILD_STATUS="$([ "${TOTAL_FAILURES}" = "0" ] \
-        && echo "✅ all passed" || echo "❌ ${TOTAL_FAILURES} job(s) failed")"
+      if [ "${TOTAL_FAILURES}" != "0" ]; then
+        BUILD_STATUS="❌ ${TOTAL_FAILURES} job(s) failed"
+      elif [ -s tmp/artifacts/failed_pipelines.tsv ]; then
+        BUILD_STATUS="❌ pipeline(s) failed or canceled: $(cut -f1 tmp/artifacts/failed_pipelines.tsv | paste -sd ' ')"
+      else
+        BUILD_STATUS="✅ all passed"
+      fi
 
       # Clone libdatadog at the tested SHA
       git -C libdatadog checkout "${LIBDATADOG_SHA}"
       (git -C libdatadog log --oneline "${LIBDATADOG_PINNED}..HEAD" 2>/dev/null | head -200 || git -C libdatadog log --oneline -100) > tmp/artifacts/libdatadog_changelog.txt
 
-      if [ "${TOTAL_FAILURES}" = "0" ]; then
+      if [ "${BUILD_STATUS}" = "✅ all passed" ]; then
         # Clean update: write a brief report and skip Claude
         echo "All CI jobs passed — skipping Claude analysis."
         printf '# libdatadog Integration Report\n\n## Overall status\n\n✅ Clean update — all CI jobs passed.\n\n## Build & test summary\n\nAll sub-pipelines (tracer, appsec, profiler, shared, package) passed.\nNo code changes required.\n\n## Non-trivial changes made\n\nNone.\n\n## Identified libdatadog issues\n\nNone.\n\n## Flaky / ignored failures\n\nNone.\n' > tmp/REPORT.md

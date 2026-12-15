@@ -8,6 +8,10 @@ if (PHP_VERSION_ID < 70400) die("skip: Before PHP 7.4, the skip-task would cause
 if (PHP_VERSION_ID >= 80100) {
     echo "nocache\n";
 }
+// Clear before seeding, not in FILE: /clear-dumped-data also deletes the /info seed.
+@file_get_contents('http://request-replayer/clear-dumped-data', false, stream_context_create([
+    'http' => ['header' => 'X-Datadog-Test-Session-Token: client_side_stats_legacy_headers'],
+]));
 $ctx = stream_context_create([
     'http' => [
         'method' => 'PUT',
@@ -44,7 +48,6 @@ $rr = new RequestReplayer();
 // Load the stats-capable agent's configuration so CSS is skipped because of the sender choice.
 dd_trace_internal_fn('await_agent_info');
 
-$rr->clearDumpedData();
 // CSS stays inactive with the background sender, including when explicitly enabled.
 // The agent filter would reject these spans if local filtering were active.
 foreach ([1, 0, 1, 0] as $i => $enabled) {

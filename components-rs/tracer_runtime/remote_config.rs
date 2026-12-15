@@ -9,10 +9,6 @@ use datadog_sidecar::shm_remote_config::{
 };
 use datadog_sidecar_ffi::ddog_sidecar_send_debugger_diagnostics;
 use itertools::Itertools;
-use libdd_common::tag::Tag;
-use libdd_common::Endpoint;
-use libdd_common_ffi::slice::AsBytes;
-use libdd_common_ffi::{CharSlice, MaybeError};
 use libdd_live_debugger::debugger_defs::{DebuggerData, DebuggerPayload};
 use libdd_live_debugger::{FilterList, LiveDebuggingData, ServiceConfiguration};
 use libdd_live_debugger_ffi::data::Probe;
@@ -27,6 +23,10 @@ use libdd_remote_config::fetch::ConfigInvariants;
 use libdd_remote_config::{
     default_registry, RemoteConfigCapabilities, RemoteConfigParsed, RemoteConfigProduct, Target,
 };
+use libdd_types::tag::Tag;
+use libdd_types::Endpoint;
+use libdd_types_ffi::slice::AsBytes;
+use libdd_types_ffi::{CharSlice, MaybeError};
 use regex_automata::dfa::regex::Regex;
 use serde::Serialize;
 use std::borrow::Cow;
@@ -59,15 +59,14 @@ pub type DynamicConfigUpdate = for<'a> extern "C" fn(
 static mut LIVE_DEBUGGER_CALLBACKS: Option<LiveDebuggerCallbacks> = None;
 static mut DYNAMIC_CONFIG_UPDATE: Option<DynamicConfigUpdate> = None;
 
-type VecRemoteConfigProduct = libdd_common_ffi::Vec<RemoteConfigProduct>;
+type VecRemoteConfigProduct = libdd_types_ffi::Vec<RemoteConfigProduct>;
 #[no_mangle]
-pub static mut DATADOG_REMOTE_CONFIG_PRODUCTS: VecRemoteConfigProduct =
-    libdd_common_ffi::Vec::new();
+pub static mut DATADOG_REMOTE_CONFIG_PRODUCTS: VecRemoteConfigProduct = libdd_types_ffi::Vec::new();
 
-type VecRemoteConfigCapabilities = libdd_common_ffi::Vec<RemoteConfigCapabilities>;
+type VecRemoteConfigCapabilities = libdd_types_ffi::Vec<RemoteConfigCapabilities>;
 #[no_mangle]
 pub static mut DATADOG_REMOTE_CONFIG_CAPABILITIES: VecRemoteConfigCapabilities =
-    libdd_common_ffi::Vec::new();
+    libdd_types_ffi::Vec::new();
 
 struct ActiveDynamicConfig {
     priority: u8,
@@ -173,6 +172,8 @@ pub unsafe extern "C" fn ddog_init_remote_config(flags: RemoteConfigFlags) {
         DATADOG_REMOTE_CONFIG_PRODUCTS.push(RemoteConfigProduct::FfeFlags);
         DATADOG_REMOTE_CONFIG_CAPABILITIES
             .push(RemoteConfigCapabilities::FfeFlagConfigurationRules);
+        DATADOG_REMOTE_CONFIG_CAPABILITIES
+            .push(RemoteConfigCapabilities::FfeFlagDependentFlagVariantKeyV1);
     }
 
     if live_debugging_enabled {
@@ -785,8 +786,8 @@ pub extern "C" fn ddog_remote_configs_service_env_change(
     service: CharSlice,
     env: CharSlice,
     version: CharSlice,
-    tags: &libdd_common_ffi::Vec<Tag>,
-    process_tags: &libdd_common_ffi::Vec<Tag>,
+    tags: &libdd_types_ffi::Vec<Tag>,
+    process_tags: &libdd_types_ffi::Vec<Tag>,
 ) -> bool {
     let new_target = Target::new(
         service.to_utf8_lossy().to_string(),
@@ -836,7 +837,7 @@ pub unsafe extern "C" fn ddog_remote_config_register_cdn(
     };
     match blocking::set_cdn_configuration(transport, Some(registration)) {
         Ok(()) => MaybeError::None,
-        Err(e) => MaybeError::Some(libdd_common_ffi::Error::from(e.to_string())),
+        Err(e) => MaybeError::Some(libdd_types_ffi::Error::from(e.to_string())),
     }
 }
 
@@ -1024,4 +1025,36 @@ pub unsafe extern "C" fn ddog_send_debugger_diagnostics<'a>(
     );
 
     ddog_sidecar_send_debugger_diagnostics(transport, payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dependent_flag_capability_follows_ffe_subscription() {
+        const DEPENDENT_FLAGS_CAPABILITY_BIT: u32 = 50;
+        // This is the only unit test mutating the process-wide RC subscription.
+        // Assert the configured capabilities, rather than a support helper.
+        for enabled in [false, true, false] {
+            unsafe {
+                ddog_init_remote_config(RemoteConfigFlags {
+                    live_debugging_enabled: false,
+                    appsec_activation: false,
+                    appsec_config: false,
+                    ffe_enabled: enabled,
+                });
+                assert_eq!(
+                    DATADOG_REMOTE_CONFIG_PRODUCTS.contains(&RemoteConfigProduct::FfeFlags),
+                    enabled
+                );
+                assert_eq!(
+                    DATADOG_REMOTE_CONFIG_CAPABILITIES
+                        .iter()
+                        .any(|capability| { *capability as u32 == DEPENDENT_FLAGS_CAPABILITY_BIT }),
+                    enabled
+                );
+            }
+        }
+    }
 }

@@ -118,7 +118,18 @@ pub extern "C" fn ddog_php_prof_interrupt_function(execute_data: *mut zend_execu
      * interrupt_count serves dual purposes:
      *  1. Track how many interrupts there were.
      *  2. Ensure we don't collect on someone else's interrupt.
+     *
+     * Through the zend_execute_internal hook, this runs on every internal
+     * call, even with profiling disabled. Check with a plain load before
+     * swapping: on x86 the swap is a locked xchg, a full barrier, which
+     * made each internal call several nanoseconds slower. Only our own
+     * interrupts make the count non-zero, and one raised right after the
+     * load is collected at the next check, at the latest by the VM
+     * interrupt itself.
      */
+    if atomic_count.load(Ordering::Relaxed) == 0 {
+        return;
+    }
     let interrupt_count = atomic_count.swap(0, Ordering::Relaxed);
     if interrupt_count == 0 {
         return;
@@ -140,13 +151,14 @@ mod frameless {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     mod trampoline {
         use crate::profiling::bindings::{
-            zend_flf_functions, zend_flf_handlers, zend_frameless_function_info,
+            ddog_php_prof_has_disabled_functions, zend_flf_functions, zend_flf_handlers,
+            zend_frameless_function_info,
         };
         use crate::profiling::module_globals;
         use crate::profiling::wall_time::collect_time_if_enabled;
         use crate::profiling::zend;
         use dynasmrt::{dynasm, DynasmApi, ExecutableBuffer};
-        use log::error;
+        use log::{error, warn};
         use std::ffi::c_void;
         use std::sync::atomic::Ordering;
 
@@ -163,6 +175,12 @@ mod frameless {
         static mut BUFFER: Option<ExecutableBuffer> = None;
 
         pub unsafe fn install() {
+            if ddog_php_prof_has_disabled_functions() {
+                warn!(
+                    "`disable_functions` is set. Disabling a PHP frameless function will crash due to an upstream PHP bug. If you experience a crash, please open an issue at https://github.com/DataDog/dd-trace-php/issues"
+                );
+            }
+
             // Collect frameless functions ahead of time to batch-process them.
             // Otherwise we get a new memory page per function.
             let mut originals = Vec::new();
@@ -232,10 +250,10 @@ mod frameless {
             for (i, offset) in offsets.iter().enumerate() {
                 let wrapper = buffer.as_ptr().add(offset.0) as *mut c_void;
                 *zend_flf_handlers.add(i) = wrapper;
-                let func = &mut **zend_flf_functions.add(i);
+                let func = &mut (**zend_flf_functions.add(i)).internal_function;
 
                 // We need to do copies of frameless_function_infos as they may be readonly memory
-                let original_info = func.internal_function.frameless_function_infos;
+                let original_info = func.frameless_function_infos;
                 if original_info != last_infos {
                     let info_size = infos.len();
                     let mut ptr = original_info;
@@ -248,7 +266,7 @@ mod frameless {
                         ptr = ptr.add(1);
                     }
                     last_infos = infos.as_ptr().add(info_size) as *mut _;
-                    func.internal_function.frameless_function_infos = last_infos;
+                    func.frameless_function_infos = last_infos;
                 }
                 let mut ptr = last_infos;
                 loop {
@@ -275,6 +293,9 @@ mod frameless {
             let atomic_count =
                 unsafe { &(*module_globals::get_profiler_globals()).interrupt_count };
 
+            if atomic_count.load(Ordering::Relaxed) == 0 {
+                return;
+            }
             let interrupt_count = atomic_count.swap(0, Ordering::Relaxed);
             if interrupt_count == 0 {
                 return;

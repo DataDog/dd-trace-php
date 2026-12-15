@@ -941,9 +941,6 @@ static PHP_RINIT_FUNCTION(datadog) {
         if (ddog_php_prof_rinit(type, module_number) != SUCCESS) {
             return FAILURE;
         }
-#ifdef TRACER
-        ddtrace_set_profiling_notify_enabled(ddog_php_prof_is_enabled());
-#endif
     }
 #endif
 #ifdef APPSEC
@@ -1006,12 +1003,6 @@ static int datadog_rshutdown_products(int type, int module_number) {
 
 #ifdef TRACER
     ddtrace_rshutdown(fast_shutdown);
-#ifdef PROFILING
-    // Keep Endpoint Profiling notification available while tracer RSHUTDOWN
-    // closes the request's automatic root span. Profiler request locals remain
-    // valid until post-deactivate.
-    ddtrace_set_profiling_notify_enabled(false);
-#endif
 #endif
 
     if (!datadog_disable) {
@@ -1101,20 +1092,38 @@ zend_result datadog_post_deactivate(void) {
 }
 
 static PHP_MINFO_FUNCTION(datadog) {
-    UNUSED(zend_module);
-
-    datadog_phpinfo();
-
-    DISPLAY_INI_ENTRIES();
+    // One section per component, each followed by its own INI entries
+    unsigned tracer_groups = DATADOG_PHPINFO_INI_TRACER;
+    bool appsec_loaded = false, profiler_loaded = false;
 #ifdef APPSEC
+    appsec_loaded = datadog_appsec_initialized;
+#else
+    tracer_groups |= DATADOG_PHPINFO_INI_APPSEC; // no dedicated section, don't hide the entries
+#endif
+#ifdef PROFILING
+    profiler_loaded = datadog_profiling_initialized;
+#else
+    tracer_groups |= DATADOG_PHPINFO_INI_PROFILER;
+#endif
+
+    datadog_phpinfo(appsec_loaded, profiler_loaded);
+
+    datadog_phpinfo_tracer();
+    datadog_phpinfo_ini_entries(zend_module, tracer_groups);
+
+#ifdef APPSEC
+    datadog_phpinfo_section("Datadog Application Security");
     if (datadog_appsec_initialized) {
         dd_appsec_minfo();
     }
+    datadog_phpinfo_ini_entries(zend_module, DATADOG_PHPINFO_INI_APPSEC);
 #endif
 #ifdef PROFILING
+    datadog_phpinfo_section("Datadog Profiler");
     if (datadog_profiling_initialized) {
         ddog_php_prof_minfo(zend_module);
     }
+    datadog_phpinfo_ini_entries(zend_module, DATADOG_PHPINFO_INI_PROFILER);
 #endif
 }
 
