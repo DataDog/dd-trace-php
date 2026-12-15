@@ -41,6 +41,14 @@ static const size_t GRPC_META_KEY_LENS[] = {
 // agent, which is larger and must be scanned in full.
 #define DDTRACE_MAX_PEER_TAGS 32
 
+// Above this attribute count, probe attributes by key instead of scanning the array linearly.
+#define DDTRACE_ATTR_SCAN_THRESHOLD 32
+// Above this attribute count, probe peer_tag_keys in the hash table rather than scanning peer_tag_keys per attribute.
+#define DDTRACE_PEER_TAG_SCAN_THRESHOLD 16
+
+#define DD_STR_EQ(ptr, len, lit) \
+    ((len) == sizeof(lit) - 1 && memcmp((ptr), (lit), sizeof(lit) - 1) == 0)
+
 #define DD_STATS_ADDITIONAL_TAGS_DEFAULT_CARDINALITY_LIMIT 100
 #define DD_STATS_ADDITIONAL_TAGS_MAX_CARDINALITY_LIMIT 1000000
 
@@ -221,7 +229,9 @@ void ddtrace_precompute_span(ddtrace_span_data *span, ddtrace_span_precomputed *
         : span->std.ce == ddtrace_ce_root_span_data ? ddtrace_get_inferred_span(ROOTSPANDATA(&span->std)) : NULL;
     pre->has_top_level = parent ? ddtrace_span_service_differs_from_parent(parent, pre->service)
         : span->std.ce == ddtrace_ce_inferred_span_data || ddtrace_span_is_entrypoint_root(span) || (span->std.ce == ddtrace_ce_root_span_data && ROOTSPANDATA(&span->std)->parent_id == 0);
-    zval *is_measured = zend_hash_str_find(pre->attributes, ZEND_STRL("_dd.measured"));
+    zval *is_measured = zend_hash_num_elements(pre->attributes) > 0
+        ? zend_hash_str_find(pre->attributes, ZEND_STRL("_dd.measured"))
+        : NULL;
     pre->is_measured = is_measured && zval_get_double(is_measured) != 0.0;
     pre->is_partial_snapshot = false;
     pre->span_kind = zval_get_long(&span->property_span_kind);
@@ -243,7 +253,9 @@ bool dd_compute_span_is_error(const ddtrace_span_precomputed *pre) {
     if (pre->ignore_error) {
         return false;
     }
-    if (pre->attributes && (zend_hash_str_find(pre->attributes, ZEND_STRL("error.message")) || zend_hash_str_find(pre->attributes, ZEND_STRL("error.type")))) {
+    if (pre->attributes && zend_hash_num_elements(pre->attributes) > 0 &&
+        (zend_hash_str_find(pre->attributes, ZEND_STRL("error.message")) ||
+         zend_hash_str_find(pre->attributes, ZEND_STRL("error.type")))) {
         return true;
     }
     return pre->has_exception;
@@ -275,13 +287,241 @@ typedef struct {
     const ddtrace_span_precomputed *pre;
 } ddtrace_concentrator_cb_data;
 
-// Build the stats fields for a span (all except peer_tags).
+static inline void ddtrace_peer_tag_insert_sorted(
+    ddog_PhpPeerTag *peer_tags,
+    size_t *matched_idx,
+    size_t *actual_peer_tags,
+    size_t key_index,
+    ddog_CharSlice key,
+    ddog_CharSlice value
+) {
+    size_t pos = *actual_peer_tags;
+    if (pos == DDTRACE_MAX_PEER_TAGS) {
+        if (key_index >= matched_idx[DDTRACE_MAX_PEER_TAGS - 1]) {
+            return;
+        }
+        pos = DDTRACE_MAX_PEER_TAGS - 1;
+    } else {
+        (*actual_peer_tags)++;
+    }
+    while (pos > 0 && matched_idx[pos - 1] > key_index) {
+        matched_idx[pos] = matched_idx[pos - 1];
+        peer_tags[pos]   = peer_tags[pos - 1];
+        pos--;
+    }
+    matched_idx[pos]     = key_index;
+    peer_tags[pos].key   = key;
+    peer_tags[pos].value = value;
+}
+
+// Single-pass scan over pre->attributes for typical spans (<= DDTRACE_ATTR_SCAN_THRESHOLD entries).
+// Extracts error, HTTP, gRPC, _dd.svc_src, and peer tags in one sequential walk, preserving
+// peer_tag_keys ordering and DDTRACE_MAX_PEER_TAGS truncation.
+static size_t ddtrace_extract_stats_attributes_scan(
+    const ddtrace_span_precomputed *pre,
+    const ddog_CharSlice *peer_tag_keys,
+    size_t peer_tag_keys_count,
+    bool want_base_service,
+    ddog_PhpSpanStats *stats,
+    ddog_PhpPeerTag *peer_tags
+) {
+    static const ddog_CharSlice BASE_SERVICE_KEY = DDOG_CHARSLICE_C_BARE("_dd.base_service");
+
+    bool has_error_tag = false;
+    size_t actual_peer_tags = 0;
+    size_t matched_idx[DDTRACE_MAX_PEER_TAGS];
+
+    zend_string *key;
+    zval *val;
+    ZEND_HASH_FOREACH_STR_KEY_VAL_IND(pre->attributes, key, val) {
+        if (!key) {
+            continue;
+        }
+        const char *kptr = ZSTR_VAL(key);
+        size_t klen = ZSTR_LEN(key);
+        zval *dval = val;
+        ZVAL_DEREF(dval);
+
+        if (klen > 0) {
+            switch (kptr[0]) {
+                case 'e':
+                    if (!has_error_tag &&
+                        (DD_STR_EQ(kptr, klen, "error.message") || DD_STR_EQ(kptr, klen, "error.type"))) {
+                        has_error_tag = true;
+                    }
+                    break;
+                case 'h':
+                    if (Z_TYPE_P(dval) == IS_STRING) {
+                        if (DD_STR_EQ(kptr, klen, "http.status_code")) {
+                            stats->http_status_code = dd_zend_string_to_CharSlice(Z_STR_P(dval));
+                        } else if (DD_STR_EQ(kptr, klen, "http.method")) {
+                            stats->http_method = dd_zend_string_to_CharSlice(Z_STR_P(dval));
+                        } else if (DD_STR_EQ(kptr, klen, "http.endpoint")) {
+                            stats->http_endpoint = dd_zend_string_to_CharSlice(Z_STR_P(dval));
+                        } else if (DD_STR_EQ(kptr, klen, "http.route")) {
+                            stats->http_route = dd_zend_string_to_CharSlice(Z_STR_P(dval));
+                        }
+                    }
+                    break;
+                case '_':
+                    if (Z_TYPE_P(dval) == IS_STRING) {
+                        if (DD_STR_EQ(kptr, klen, "_dd.svc_src")) {
+                            stats->service_source = dd_zend_string_to_CharSlice(Z_STR_P(dval));
+                        } else if (want_base_service && DD_STR_EQ(kptr, klen, "_dd.base_service")) {
+                            peer_tags[0].key   = BASE_SERVICE_KEY;
+                            peer_tags[0].value = dd_zend_string_to_CharSlice(Z_STR_P(dval));
+                            actual_peer_tags   = 1;
+                        }
+                    }
+                    break;
+                case 'g': {
+                    int grpc_idx = -1;
+                    if (DD_STR_EQ(kptr, klen, "grpc.code")) {
+                        grpc_idx = 1;
+                    } else if (DD_STR_EQ(kptr, klen, "grpc.status.code")) {
+                        grpc_idx = 3;
+                    }
+                    if (grpc_idx >= 0) {
+                        if (Z_TYPE_P(dval) == IS_STRING) {
+                            stats->grpc_meta[grpc_idx] = dd_zend_string_to_CharSlice(Z_STR_P(dval));
+                        } else {
+                            stats->grpc_metrics[grpc_idx] = zval_get_double(dval);
+                        }
+                    }
+                    break;
+                }
+                case 'r': {
+                    int grpc_idx = -1;
+                    if (DD_STR_EQ(kptr, klen, "rpc.grpc.status_code")) {
+                        grpc_idx = 0;
+                    } else if (DD_STR_EQ(kptr, klen, "rpc.grpc.status.code")) {
+                        grpc_idx = 2;
+                    }
+                    if (grpc_idx >= 0) {
+                        if (Z_TYPE_P(dval) == IS_STRING) {
+                            stats->grpc_meta[grpc_idx] = dd_zend_string_to_CharSlice(Z_STR_P(dval));
+                        } else {
+                            stats->grpc_metrics[grpc_idx] = zval_get_double(dval);
+                        }
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        if (peer_tag_keys_count > 0 && Z_TYPE_P(dval) == IS_STRING) {
+            ddog_CharSlice val_slice = dd_zend_string_to_CharSlice(Z_STR_P(dval));
+            for (size_t i = 0; i < peer_tag_keys_count; i++) {
+                const ddog_CharSlice *k = &peer_tag_keys[i];
+                if (k->len == klen && (klen == 0 || (k->ptr[0] == kptr[0] && memcmp(k->ptr, kptr, klen) == 0))) {
+                    ddtrace_peer_tag_insert_sorted(peer_tags, matched_idx, &actual_peer_tags, i, *k, val_slice);
+                }
+            }
+        }
+    } ZEND_HASH_FOREACH_END();
+
+    if (has_error_tag && !pre->ignore_error) {
+        stats->is_error = true;
+    }
+    return actual_peer_tags;
+}
+
+// Direct hash lookups for peer_tag_keys when probing pre->attributes is cheaper than scanning
+// peer_tag_keys per attribute.
+static size_t ddtrace_extract_peer_tags_lookup(
+    const ddtrace_span_precomputed *pre,
+    const ddog_CharSlice *peer_tag_keys,
+    size_t peer_tag_keys_count,
+    ddog_PhpPeerTag *peer_tags
+) {
+    size_t actual_peer_tags = 0;
+    for (size_t i = 0; i < peer_tag_keys_count && actual_peer_tags < DDTRACE_MAX_PEER_TAGS; i++) {
+        const ddog_CharSlice *k = &peer_tag_keys[i];
+        zval *val = zend_hash_str_find_deref(pre->attributes, k->ptr, k->len);
+        if (val && Z_TYPE_P(val) == IS_STRING) {
+            peer_tags[actual_peer_tags].key   = *k;
+            peer_tags[actual_peer_tags].value = dd_zend_string_to_CharSlice(Z_STR_P(val));
+            actual_peer_tags++;
+        }
+    }
+    return actual_peer_tags;
+}
+
+// Direct hash lookups for spans with large attribute tables (> DDTRACE_ATTR_SCAN_THRESHOLD entries).
+static size_t ddtrace_extract_stats_attributes_lookup(
+    const ddtrace_span_precomputed *pre,
+    const ddog_CharSlice *peer_tag_keys,
+    size_t peer_tag_keys_count,
+    bool want_base_service,
+    ddog_PhpSpanStats *stats,
+    ddog_PhpPeerTag *peer_tags
+) {
+    static const ddog_CharSlice BASE_SERVICE_KEY = DDOG_CHARSLICE_C_BARE("_dd.base_service");
+
+    stats->is_error = dd_compute_span_is_error(pre);
+
+    // Attributes may hold references (by-ref uses of $attributes or the $meta/$metrics views): read through them.
+    zval *http_status_str_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.status_code"));
+    if (http_status_str_zv && Z_TYPE_P(http_status_str_zv) == IS_STRING) {
+        stats->http_status_code = dd_zend_string_to_CharSlice(Z_STR_P(http_status_str_zv));
+    }
+
+    zval *http_method_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.method"));
+    if (http_method_zv && Z_TYPE_P(http_method_zv) == IS_STRING) {
+        stats->http_method = dd_zend_string_to_CharSlice(Z_STR_P(http_method_zv));
+    }
+
+    zval *http_endpoint_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.endpoint"));
+    if (http_endpoint_zv && Z_TYPE_P(http_endpoint_zv) == IS_STRING) {
+        stats->http_endpoint = dd_zend_string_to_CharSlice(Z_STR_P(http_endpoint_zv));
+    }
+
+    zval *http_route_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.route"));
+    if (http_route_zv && Z_TYPE_P(http_route_zv) == IS_STRING) {
+        stats->http_route = dd_zend_string_to_CharSlice(Z_STR_P(http_route_zv));
+    }
+
+    zval *service_source_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("_dd.svc_src"));
+    if (service_source_zv && Z_TYPE_P(service_source_zv) == IS_STRING) {
+        stats->service_source = dd_zend_string_to_CharSlice(Z_STR_P(service_source_zv));
+    }
+
+    for (int i = 0; i < ddog_PHP_GRPC_KEY_COUNT; i++) {
+        // A string tag lands in the meta slot, a number in the metrics slot.
+        zval *ga = zend_hash_str_find_deref(pre->attributes, GRPC_META_KEYS[i], GRPC_META_KEY_LENS[i]);
+        if (ga && Z_TYPE_P(ga) == IS_STRING) {
+            stats->grpc_meta[i] = dd_zend_string_to_CharSlice(Z_STR_P(ga));
+        } else if (ga) {
+            stats->grpc_metrics[i] = zval_get_double(ga);
+        }
+    }
+
+    if (peer_tag_keys_count > 0) {
+        return ddtrace_extract_peer_tags_lookup(pre, peer_tag_keys, peer_tag_keys_count, peer_tags);
+    }
+    if (want_base_service) {
+        zval *base_svc_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("_dd.base_service"));
+        if (base_svc_zv && Z_TYPE_P(base_svc_zv) == IS_STRING) {
+            peer_tags[0].key   = BASE_SERVICE_KEY;
+            peer_tags[0].value = dd_zend_string_to_CharSlice(Z_STR_P(base_svc_zv));
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Build the stats fields for a span (including peer_tags).
 // All CharSlice fields in the returned struct borrow from PHP memory valid for this call.
-// peer_tags_count = 0 and peer_tags = NULL in the returned struct; fill them in separately.
 // span_kind_slice is passed in to avoid recomputing it when the caller already has it (e.g.
 // for the eligibility check that precedes this call).
 static ddog_PhpSpanStats ddtrace_build_span_stats_core(
-    ddtrace_span_data *span, const ddtrace_span_precomputed *pre, ddog_CharSlice span_kind_slice
+    const ddog_SpanConcentrator *c,
+    ddtrace_span_data *span,
+    const ddtrace_span_precomputed *pre,
+    ddog_CharSlice span_kind_slice,
+    ddog_PhpPeerTag *peer_tags
 ) {
     ddog_CharSlice service_slice  = dd_zend_string_to_CharSlice(pre->service);
     ddog_CharSlice name_slice     = dd_zend_string_to_CharSlice(pre->name);
@@ -292,55 +532,12 @@ static ddog_PhpSpanStats ddtrace_build_span_stats_core(
     bool is_trace_root = span->root->parent_id == 0
         && (span->std.ce == ddtrace_ce_inferred_span_data
             || (is_root_span && !ddtrace_get_inferred_span(span->root)));
-    bool is_error = dd_compute_span_is_error(pre);
-
-    // HTTP and gRPC fields only appear on service entry spans, which are always stats-eligible.
-    // They are fetched here (after the eligibility check) rather than in ddtrace_precompute_span.
-    // Attributes may hold references (by-ref uses of $attributes or the $meta/$metrics views): read through them.
-    zval *http_status_str_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.status_code"));
-    ddog_CharSlice http_status_str_slice = http_status_str_zv && Z_TYPE_P(http_status_str_zv) == IS_STRING
-        ? dd_zend_string_to_CharSlice(Z_STR_P(http_status_str_zv))
-        : DDOG_CHARSLICE_C("");
-
-    zval *http_method_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.method"));
-    ddog_CharSlice http_method_slice = http_method_zv && Z_TYPE_P(http_method_zv) == IS_STRING
-        ? dd_zend_string_to_CharSlice(Z_STR_P(http_method_zv))
-        : DDOG_CHARSLICE_C("");
-
-    zval *http_endpoint_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.endpoint"));
-    ddog_CharSlice http_endpoint_slice = http_endpoint_zv && Z_TYPE_P(http_endpoint_zv) == IS_STRING
-        ? dd_zend_string_to_CharSlice(Z_STR_P(http_endpoint_zv))
-        : DDOG_CHARSLICE_C("");
-
-    zval *http_route_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.route"));
-    ddog_CharSlice http_route_slice = http_route_zv && Z_TYPE_P(http_route_zv) == IS_STRING
-        ? dd_zend_string_to_CharSlice(Z_STR_P(http_route_zv))
-        : DDOG_CHARSLICE_C("");
 
     zval *origin_zv = &span->root->property_origin;
     ZVAL_DEREF(origin_zv);
     ddog_CharSlice origin_slice = Z_TYPE_P(origin_zv) == IS_STRING && ZSTR_LEN(Z_STR_P(origin_zv)) > 0
         ? dd_zend_string_to_CharSlice(Z_STR_P(origin_zv))
         : DDOG_CHARSLICE_C("");
-
-    zval *service_source_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("_dd.svc_src"));
-    ddog_CharSlice service_source_slice = service_source_zv && Z_TYPE_P(service_source_zv) == IS_STRING
-        ? dd_zend_string_to_CharSlice(Z_STR_P(service_source_zv))
-        : DDOG_CHARSLICE_C("");
-
-    ddog_CharSlice grpc_meta[ddog_PHP_GRPC_KEY_COUNT];
-    double         grpc_metrics[ddog_PHP_GRPC_KEY_COUNT];
-    for (int i = 0; i < ddog_PHP_GRPC_KEY_COUNT; i++) {
-        grpc_meta[i]    = DDOG_CHARSLICE_C("");
-        grpc_metrics[i] = NAN;
-        // A string tag lands in the meta slot, a number in the metrics slot.
-        zval *ga = zend_hash_str_find_deref(pre->attributes, GRPC_META_KEYS[i], GRPC_META_KEY_LENS[i]);
-        if (ga && Z_TYPE_P(ga) == IS_STRING) {
-            grpc_meta[i] = dd_zend_string_to_CharSlice(Z_STR_P(ga));
-        } else if (ga) {
-            grpc_metrics[i] = zval_get_double(ga);
-        }
-    }
 
     ddog_PhpSpanStats stats = {
         .service  = service_slice,
@@ -351,26 +548,76 @@ static ddog_PhpSpanStats ddtrace_build_span_stats_core(
         .start    = (int64_t)span->start,
         .duration = (int64_t)span->duration,
 
-        .is_error            = is_error,
+        .is_error            = !pre->ignore_error && pre->has_exception,
         .is_trace_root       = is_trace_root,
         .is_measured         = pre->is_measured,
         .has_top_level       = pre->has_top_level,
         .is_partial_snapshot = pre->is_partial_snapshot,
 
         .span_kind        = span_kind_slice,
-        .http_status_code = http_status_str_slice,
-        .http_method      = http_method_slice,
-        .http_endpoint    = http_endpoint_slice,
-        .http_route       = http_route_slice,
+        .http_status_code = DDOG_CHARSLICE_C_BARE(""),
+        .http_method      = DDOG_CHARSLICE_C_BARE(""),
+        .http_endpoint    = DDOG_CHARSLICE_C_BARE(""),
+        .http_route       = DDOG_CHARSLICE_C_BARE(""),
         .origin           = origin_slice,
-        .service_source   = service_source_slice,
+        .service_source   = DDOG_CHARSLICE_C_BARE(""),
 
-        .grpc_meta    = {grpc_meta[0], grpc_meta[1], grpc_meta[2], grpc_meta[3]},
-        .grpc_metrics = {grpc_metrics[0], grpc_metrics[1], grpc_metrics[2], grpc_metrics[3]},
+        .grpc_meta    = {
+            DDOG_CHARSLICE_C_BARE(""),
+            DDOG_CHARSLICE_C_BARE(""),
+            DDOG_CHARSLICE_C_BARE(""),
+            DDOG_CHARSLICE_C_BARE(""),
+        },
+        .grpc_metrics = {NAN, NAN, NAN, NAN},
 
         .peer_tags_count = 0,
         .peer_tags       = NULL,
     };
+
+    uint32_t num_attrs = pre->attributes ? zend_hash_num_elements(pre->attributes) : 0;
+    if (num_attrs == 0) {
+        return stats;
+    }
+
+    // Peer tag extraction rules by span kind (spec: Peer Tags in Aggregation):
+    //   client/producer/consumer → all configured peer tag keys
+    //   server                   → no peer tags
+    //   internal / no span.kind  → only _dd.base_service if a service override is present
+    const ddog_CharSlice *peer_tag_keys = NULL;
+    size_t peer_tag_keys_count = 0;
+    bool want_base_service = false;
+    if (pre->span_kind == DDTRACE_SPAN_KIND_CLIENT || pre->span_kind == DDTRACE_SPAN_KIND_PRODUCER || pre->span_kind == DDTRACE_SPAN_KIND_CONSUMER) {
+        peer_tag_keys = ddog_span_concentrator_peer_tag_keys(c, &peer_tag_keys_count);
+        if (!peer_tag_keys) {
+            peer_tag_keys_count = 0;
+        }
+    } else if (pre->span_kind != DDTRACE_SPAN_KIND_SERVER) {
+        want_base_service = true;
+    }
+
+    size_t actual_peer_tags;
+    if (num_attrs <= DDTRACE_ATTR_SCAN_THRESHOLD) {
+        bool scan_peer_tags = peer_tag_keys_count > 0 &&
+            num_attrs <= DDTRACE_PEER_TAG_SCAN_THRESHOLD &&
+            (size_t)num_attrs * 2 <= peer_tag_keys_count;
+        actual_peer_tags = ddtrace_extract_stats_attributes_scan(
+            pre,
+            scan_peer_tags ? peer_tag_keys : NULL,
+            scan_peer_tags ? peer_tag_keys_count : 0,
+            want_base_service,
+            &stats,
+            peer_tags);
+        if (peer_tag_keys_count > 0 && !scan_peer_tags) {
+            actual_peer_tags = ddtrace_extract_peer_tags_lookup(
+                pre, peer_tag_keys, peer_tag_keys_count, peer_tags);
+        }
+    } else {
+        actual_peer_tags = ddtrace_extract_stats_attributes_lookup(
+            pre, peer_tag_keys, peer_tag_keys_count, want_base_service, &stats, peer_tags);
+    }
+
+    stats.peer_tags_count = actual_peer_tags;
+    stats.peer_tags = actual_peer_tags > 0 ? peer_tags : NULL;
     return stats;
 }
 
@@ -390,42 +637,8 @@ static ddog_OwnedShmSpanInput *ddtrace_span_concentrator_feed_cb(const ddog_Span
         return NULL;
     }
 
-    ddog_PhpSpanStats stats = ddtrace_build_span_stats_core(span, pre, span_kind_slice);
-
-    // Peer tag extraction rules by span kind (spec: Peer Tags in Aggregation):
-    //   client/producer/consumer → all configured peer tag keys
-    //   server                   → no peer tags
-    //   internal / no span.kind  → only _dd.base_service if a service override is present
     ddog_PhpPeerTag peer_tags[DDTRACE_MAX_PEER_TAGS];
-    size_t actual_peer_tags = 0;
-
-    if (pre->span_kind == DDTRACE_SPAN_KIND_CLIENT || pre->span_kind == DDTRACE_SPAN_KIND_PRODUCER || pre->span_kind == DDTRACE_SPAN_KIND_CONSUMER) {
-        size_t peer_tag_keys_count = 0;
-        const ddog_CharSlice *peer_tag_keys = ddog_span_concentrator_peer_tag_keys(c, &peer_tag_keys_count);
-        if (peer_tag_keys_count > 0 && peer_tag_keys) {
-            for (size_t i = 0; i < peer_tag_keys_count && actual_peer_tags < DDTRACE_MAX_PEER_TAGS; i++) {
-                const ddog_CharSlice *k = &peer_tag_keys[i];
-                zval *val = zend_hash_str_find_deref(pre->attributes, k->ptr, k->len);
-                if (val && Z_TYPE_P(val) == IS_STRING) {
-                    peer_tags[actual_peer_tags].key   = *k;
-                    peer_tags[actual_peer_tags].value = dd_zend_string_to_CharSlice(Z_STR_P(val));
-                    actual_peer_tags++;
-                }
-            }
-        }
-    } else if (pre->span_kind != DDTRACE_SPAN_KIND_SERVER) {
-        // internal or no span.kind: use _dd.base_service only if it marks a service override
-        static const ddog_CharSlice BASE_SERVICE_KEY = DDOG_CHARSLICE_C_BARE("_dd.base_service");
-        zval *base_svc_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("_dd.base_service"));
-        if (base_svc_zv && Z_TYPE_P(base_svc_zv) == IS_STRING) {
-            peer_tags[0].key   = BASE_SERVICE_KEY;
-            peer_tags[0].value = dd_zend_string_to_CharSlice(Z_STR_P(base_svc_zv));
-            actual_peer_tags   = 1;
-        }
-    }
-    // "server" spans have no special handling
-    stats.peer_tags_count = actual_peer_tags;
-    stats.peer_tags = actual_peer_tags > 0 ? peer_tags : NULL;
+    ddog_PhpSpanStats stats = ddtrace_build_span_stats_core(c, span, pre, span_kind_slice, peer_tags);
 
     // Additional metric tags: the configured keys present in the $meta view (incl. aliased properties
     // like component and span.kind), stringified. Arrays and objects have no scalar value of the key itself.
