@@ -84,7 +84,7 @@ class AwsSdkTest extends IntegrationTestCase
 
     private function assertProduceCheckpointWithoutContext(callable $send)
     {
-        $probe = ['direction:in', 'topic:probe', 'type:sqs'];
+        $probe = ['type:probe'];
         $actual = null;
         $this->withFreshPathway(function () use ($send, $probe, &$actual) {
             $send();
