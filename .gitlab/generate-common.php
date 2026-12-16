@@ -315,10 +315,6 @@ foreach ($arch_targets as $arch_target) {
   zookeeper:
     name: registry.ddbuild.io/images/mirror/confluentinc/cp-zookeeper:7.8.0
     alias: zookeeper
-    # Kubelet starts zookeeper last, after pulling the images ahead of it; start it as late as a cold node does
-    # (112 s after kafka-integration in job 2361722636), so every kafka job covers that ordering.
-    entrypoint: ["/bin/bash"]
-    command: ["-c", "sleep 130; exec /etc/confluent/docker/run"]
     variables:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
