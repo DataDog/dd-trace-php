@@ -10,11 +10,7 @@ pub extern "C" fn datadog_profiling_notify_trace_finished(
     span_type: ZaiStr,
     resource: ZaiStr,
 ) {
-    crate::profiling::notify_trace_finished(
-        local_root_span_id,
-        span_type.to_string_lossy(),
-        resource.to_string_lossy(),
-    );
+    crate::profiling::notify_trace_finished(local_root_span_id, span_type, resource);
 }
 
 /// Alignment to 16 bytes was done by the C version of the profiler. It's not
