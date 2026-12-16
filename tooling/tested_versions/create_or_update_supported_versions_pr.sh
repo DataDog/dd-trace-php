@@ -60,7 +60,9 @@ if [[ "${CI_COMMIT_REF_NAME}" == "master" ]]; then
 
   # Setup git remote with token
   git remote remove origin || true
+  set +x
   git remote add origin https://x-access-token:$GITHUB_TOKEN@github.com/DataDog/dd-trace-php.git
+  set -x
 
   # Rebuild the branch as one commit on the current master tip: appending to it, or basing it on this
   # pipeline's (possibly older) commit, makes the PR conflict with master.
@@ -79,7 +81,7 @@ if [[ "${CI_COMMIT_REF_NAME}" == "master" ]]; then
 
   # Add and commit changes
   git add aggregated_tested_versions.json integration_versions.md
-  git commit -m "chore: Update supported versions" --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>" || {
+  git commit -m "chore: Update supported versions" || {
     echo "No changes detected, exiting."
     exit 0
   }
@@ -87,6 +89,7 @@ if [[ "${CI_COMMIT_REF_NAME}" == "master" ]]; then
     echo "Branch is already up to date, exiting."
     exit 0
   fi
+  .gitlab/github-sign-head-commit.sh DataDog/dd-trace-php
   # An empty lease (branch absent at fetch time) requires the branch to still not exist.
   git push "--force-with-lease=$TARGET_BRANCH:$REMOTE_SHA" origin "$TARGET_BRANCH"
 
