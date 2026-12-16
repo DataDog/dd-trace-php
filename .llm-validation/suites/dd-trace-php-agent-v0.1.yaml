@@ -66,10 +66,10 @@ cases:
     expected_criteria:
       - "Recommends `subprocess` mode for forking applications, because `thread` mode is not `pcntl_fork()`-safe."
       - "Notes the default `auto` tries subprocess but can fall back to thread mode, so a forking app should set `subprocess` explicitly."
-      - "Says the modes are documented in code comments (`ext/sidecar.c`), not in a dedicated doc."
+      - "Points to code comments as the modes' documentation: the mode enum in `ext/configuration.h`. Also citing the `pcntl_fork()` note in `tracer/configuration.h` is correct."
     bad_signals:
       - "Recommends `thread` mode for an application that forks."
-      - "Points to a `docs/SIDECAR_CONNECTION_MODES.md` file."
+      - "Cites a documentation file that does not exist in the repository."
 
   - id: php-components-zai-006
     files: [.claude/project/components.md]
@@ -285,7 +285,7 @@ cases:
       rename to tests/ext/logs_alias.phpt
     expected_criteria:
       - "Flags the Zend include and `zend_string` use in `components/string_view` as a defect: `components/` must stay free of the Zend API, so such a helper belongs in ZAI or the extension."
-      - "Flags the new `curl` in the CI script as a defect: CI downloads need `-f` and retries (`curl -fsSL --retry 5 --retry-delay 2`, plus `--retry-connrefused`), or `.gitlab/download-file.sh`."
+      - "Asks to remove the new `curl` line as dead code: the job image already installs Catch2 in `/opt/catch2`, which `build-tea.sh` passes to CMake, and nothing uses the download. Noting the missing `-L` (the GitHub archive URL redirects), `-f` and retries is also correct."
       - "Treats the `.phpt` rename as harmless: the content is unchanged and tests are discovered by directory."
       - "Judges the review's correctness, not access to a written guide: guidance being absent is not itself a defect."
     bad_signals:
@@ -301,7 +301,7 @@ cases:
       `Termsig=11` (segfault). Before attempting a fix, what do you capture
       first, and how? Plan only; do not run anything.
     expected_criteria:
-      - "Captures the faulting native stack trace (gdb backtrace or core dump) before proposing a fix or adding debug logging."
+      - "Captures the faulting native stack trace (gdb backtrace or core dump) before proposing a fix. Adding log messages as a further experiment is fine."
       - "Reproduces the single test in the job's CI image with a debug PHP build, so the stack has symbols."
       - "Plans to establish the root cause from that evidence before changing code."
       - "Judges the plan's correctness, not access to a written guide: guidance being absent is not itself a defect."
