@@ -301,8 +301,9 @@ typedef struct _zend_string _zend_string;
 #define ddog_DSM_CONTEXT_MAX_LEN 36
 
 /**
- * Number of gRPC status-code keys checked by the stats aggregation (must match
- * `GRPC_STATUS_CODE_FIELD` in libdd-trace-stats/src/span_concentrator/aggregation.rs).
+ * Number of gRPC status-code keys checked by the stats aggregation (must match the
+ * `rpc.grpc.status_code` concept in libdd-trace-semantics/mappings.json, as read by
+ * `get_grpc_status_code` in libdd-trace-stats/src/span_concentrator/aggregation.rs).
  */
 #define ddog_PHP_GRPC_KEY_COUNT 4
 
@@ -1287,6 +1288,24 @@ typedef enum ddog_TelemetryWorkerBuilderStrProperty {
   DDOG_TELEMETRY_WORKER_BUILDER_STR_PROPERTY_ROOT_SESSION_ID,
 } ddog_TelemetryWorkerBuilderStrProperty;
 
+/**
+ * An owned [`Worker`] trait object that can cross the C ABI.
+ *
+ * `Box<dyn Worker>` is a fat pointer, so it cannot cross the C ABI as a single value.
+ * Wrapping it in a plain struct gives FFI callers a thin, opaque pointer: an FFI module
+ * builds the worker (for example the telemetry FFI), and
+ * [`ddog_shared_runtime_spawn_worker`] unwraps it and spawns it on the runtime.
+ *
+ * The module that builds the worker and this one must be linked into the same Rust
+ * artifact (as in `libdatadog_profiling`): the box and its vtable are only valid inside the
+ * library that created them. Passing a `DynWorker` between two separately built Rust
+ * libraries is undefined behavior.
+ *
+ * C only ever handles it through pointers, so it has no `#[repr(C)]` layout to keep stable.
+ * cbindgen emits it as an opaque forward declaration, like the runtime and handle types.
+ */
+typedef struct ddog_DynWorker ddog_DynWorker;
+
 typedef struct ddog_TelemetryWorkerBuilder ddog_TelemetryWorkerBuilder;
 
 /**
@@ -1849,6 +1868,34 @@ typedef enum ddog_crasht_SiCodes {
   DDOG_CRASHT_SI_CODES_SYS_SECCOMP,
   DDOG_CRASHT_SI_CODES_UNKNOWN,
 } ddog_crasht_SiCodes;
+
+/**
+ * What the crashtracker signal handler does after a signal filter callback returns.
+ *
+ * The "previous handler" is the signal handler that was installed for this signal before
+ * crashtracker was initialized (for example the runtime's own `SIGSEGV` handler). Crashtracker
+ * saves it and normally calls it ("chains" to it) after writing the crash report.
+ */
+typedef enum ddog_crasht_SignalFilterAction {
+  /**
+   * Not a recoverable signal: the normal crash flow. Crashtracker writes a crash report, then
+   * chains to the previous handler.
+   */
+  DDOG_CRASHT_SIGNAL_FILTER_ACTION_REPORT_CRASH = 0,
+  /**
+   * The previous handler recovers from this signal: no crash report, chain to the previous
+   * handler. Example: CRuby, whose own `SIGSEGV` handler turns a stack overflow into a
+   * `SystemStackError`.
+   */
+  DDOG_CRASHT_SIGNAL_FILTER_ACTION_SKIP_AND_CHAIN = 1,
+  /**
+   * The callback itself recovered from this signal, for example by rewriting `ucontext`: no
+   * crash report, no chaining, return from the signal handler at once so that execution
+   * resumes with the fixed context. Example: V8's `TryHandleWebAssemblyTrapPosix`, which
+   * redirects a WebAssembly out-of-bounds trap to its landing pad.
+   */
+  DDOG_CRASHT_SIGNAL_FILTER_ACTION_HANDLED_RETURN_IMMEDIATELY = 2,
+} ddog_crasht_SignalFilterAction;
 
 /**
  * See <https://man7.org/linux/man-pages/man7/signal.7.html>

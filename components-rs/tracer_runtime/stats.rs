@@ -9,20 +9,21 @@
 
 use crate::trace_filter;
 use datadog_sidecar::service::blocking::{add_span_to_concentrator, SidecarTransport};
-use libdd_common_ffi::slice::{AsBytes, CharSlice};
 use libdd_ipc::shm_stats::{
     OwnedShmSpanInput, ShmSpanConcentrator, ShmSpanInput, MAX_ADDITIONAL_TAGS, MAX_PEER_TAGS,
 };
 use libdd_trace_protobuf::pb::Trilean;
 use libdd_trace_stats::span_concentrator::FixedAggregationKey;
+use libdd_types_ffi::slice::{AsBytes, CharSlice};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock, RwLock};
 use tracing::trace;
 
-/// Number of gRPC status-code keys checked by the stats aggregation (must match
-/// `GRPC_STATUS_CODE_FIELD` in libdd-trace-stats/src/span_concentrator/aggregation.rs).
+/// Number of gRPC status-code keys checked by the stats aggregation (must match the
+/// `rpc.grpc.status_code` concept in libdd-trace-semantics/mappings.json, as read by
+/// `get_grpc_status_code` in libdd-trace-stats/src/span_concentrator/aggregation.rs).
 pub const PHP_GRPC_KEY_COUNT: usize = 4;
 
 /// Maximum number of additional metric tag keys, excess keys are dropped (must match

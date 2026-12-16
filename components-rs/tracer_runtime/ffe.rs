@@ -3,7 +3,7 @@ use datadog_ffe::rules_based::{
     self as ffe, AssignmentReason, AssignmentValue, Attribute, Configuration, EvaluationContext,
     EvaluationError, ExpectedFlagType, Feature, FeatureValue, Str, UniversalFlagConfig,
 };
-use libdd_common_ffi::slice::{AsBytes, CharSlice};
+use libdd_types_ffi::slice::{AsBytes, CharSlice};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -245,7 +245,7 @@ pub extern "C" fn ddog_ffe_cdn_config_drop(_: Box<FfeCdnConfig>) {}
 pub extern "C" fn ddog_ffe_evp_endpoint_new(
     site: CharSlice,
     api_key: CharSlice,
-) -> Option<Box<libdd_common::Endpoint>> {
+) -> Option<Box<libdd_types::Endpoint>> {
     let site = site.try_to_utf8().ok()?.trim();
     let site = if site.is_empty() {
         "datadoghq.com"
@@ -259,18 +259,17 @@ pub extern "C" fn ddog_ffe_evp_endpoint_new(
     {
         return None;
     }
-    let endpoint = libdd_common::Endpoint {
-        url: format!(
+    let endpoint = libdd_types::Endpoint::from_url(
+        format!(
             "https://event-platform-intake.{}/",
             site.to_ascii_lowercase()
         )
         .parse()
         .ok()?,
-        api_key: Some(api_key.try_to_utf8().ok()?.to_owned().into()),
-        ..Default::default()
-    };
+    )
+    .with_api_key(api_key.try_to_utf8().ok()?.to_owned());
     datadog_sidecar::service::EvpTransportConfig::prefer_local_then_direct(
-        libdd_common::Endpoint::default(),
+        libdd_types::Endpoint::default(),
         Some(endpoint.clone()),
         "event-platform-intake",
     )
@@ -736,10 +735,10 @@ mod tests {
             ("", "event-platform-intake.datadoghq.com"),
         ] {
             let endpoint = ddog_ffe_evp_endpoint_new(site.into(), "test-key".into()).unwrap();
-            assert_eq!(endpoint.url.scheme_str(), Some("https"));
-            assert_eq!(endpoint.url.host(), Some(host));
-            assert_eq!(endpoint.url.path(), "/");
-            assert_eq!(endpoint.api_key.as_deref(), Some("test-key"));
+            assert_eq!(endpoint.url().scheme_str(), Some("https"));
+            assert_eq!(endpoint.url().host(), Some(host));
+            assert_eq!(endpoint.url().path(), "/");
+            assert_eq!(endpoint.api_key(), Some("test-key"));
         }
     }
 

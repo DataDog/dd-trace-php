@@ -175,7 +175,10 @@ impl bindgen::callbacks::ParseCallbacks for IgnoreMacros {
             | "IS_STRING" | "IS_ARRAY" | "IS_OBJECT" | "IS_RESOURCE" | "IS_REFERENCE"
             | "_IS_BOOL" => Some(IntKind::U8),
 
-            "ZEND_INTERNAL_FUNCTION" | "ZEND_USER_FUNCTION" => Some(IntKind::U8),
+            "ZEND_INTERNAL_FUNCTION"
+            | "ZEND_USER_FUNCTION"
+            | "ZEND_OVERLOADED_FUNCTION"
+            | "ZEND_OVERLOADED_FUNCTION_TEMPORARY" => Some(IntKind::U8),
 
             // None means whatever it would have been without this hook
             // (likely u32).

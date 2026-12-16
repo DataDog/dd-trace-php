@@ -43,7 +43,7 @@ use datadog_sidecar::service::data_streams_flusher::{
     dsm_backlog_shm_path, dsm_checkpoint_shm_path, DsmTableKey,
 };
 use datadog_sidecar::service::kafka_cluster_ids::KafkaClusterIdReader;
-use libdd_common_ffi::slice::{AsBytes, CharSlice};
+use libdd_types_ffi::slice::{AsBytes, CharSlice};
 use libdd_ipc::shm_dsm_checkpoint::{
     DsmCheckpointInput, OwnedDsmCheckpoint, ShmDsmCheckpointTable, MAX_EDGE_TAGS,
 };
