@@ -546,16 +546,19 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
         ptr
     };
 
-    // ZendMM allocation failures raise a fatal error and bail out instead of
-    // returning NULL. If realloc returns, prev_ptr has been consumed: untrack it
-    // before any userland-only early return, then let the new allocation be
-    // re-sampled at the reported size.
-    if UNTRACK && !prev_ptr.is_null() {
-        untrack_allocation(prev_ptr);
+    if ptr.is_null() {
+        // Under custom libc-backed allocators (e.g. USE_ZEND_ALLOC=0 on glibc),
+        // realloc(prev_ptr, 0) frees prev_ptr and returns NULL. Otherwise a NULL
+        // return means realloc failed (e.g. fallible _ferealloc) and left
+        // prev_ptr live.
+        if UNTRACK && CUSTOM && len == 0 && !prev_ptr.is_null() {
+            untrack_allocation(prev_ptr);
+        }
+        return ptr;
     }
 
-    if ptr.is_null() {
-        return ptr;
+    if UNTRACK && !prev_ptr.is_null() {
+        untrack_allocation(prev_ptr);
     }
 
     let Some(len) = allocation_size_class(len) else {
