@@ -9,6 +9,7 @@ use Aws\Result;
 use Aws\Sqs\SqsClient;
 use DDTrace\Integrations\AwsSdk\AwsSdkIntegration;
 use DDTrace\Tests\Common\IntegrationTestCase;
+use GuzzleHttp\Psr7\Utils;
 
 class AwsSdkTest extends IntegrationTestCase
 {
@@ -81,6 +82,26 @@ class AwsSdkTest extends IntegrationTestCase
         }
     }
 
+    private function assertProduceCheckpointWithoutContext(callable $send)
+    {
+        $probe = ['direction:in', 'topic:probe', 'type:sqs'];
+        $actual = null;
+        $this->withFreshPathway(function () use ($send, $probe, &$actual) {
+            $send();
+            $actual = self::dsmHash(\DDTrace\Internal\dsm_set_checkpoint($probe));
+        });
+
+        \DDTrace\Internal\dsm_push_pathway();
+        try {
+            \DDTrace\Internal\dsm_set_checkpoint(['direction:out', 'topic:orders', 'type:sqs']);
+            $expected = self::dsmHash(\DDTrace\Internal\dsm_set_checkpoint($probe));
+        } finally {
+            \DDTrace\Internal\dsm_pop_pathway();
+        }
+
+        $this->assertSame($expected, $actual);
+    }
+
     public function testSendMessageSetsProduceCheckpoint()
     {
         $this->withFreshPathway(function () {
@@ -142,7 +163,7 @@ class AwsSdkTest extends IntegrationTestCase
             $attributes["a$i"] = ['DataType' => 'String', 'StringValue' => (string)$i];
         }
 
-        $this->withFreshPathway(function () use ($attributes) {
+        $this->assertProduceCheckpointWithoutContext(function () use ($attributes) {
             $this->client()->sendMessage([
                 'QueueUrl' => self::QUEUE_URL,
                 'MessageBody' => 'order',
@@ -151,6 +172,58 @@ class AwsSdkTest extends IntegrationTestCase
         });
 
         $this->assertSame($attributes, $this->sent[0]['MessageAttributes']);
+    }
+
+    public function testBinaryDatadogAttributeIsSentUnchanged()
+    {
+        $attributes = ['_datadog' => ['DataType' => 'Binary', 'BinaryValue' => 'app-data']];
+
+        $this->assertProduceCheckpointWithoutContext(function () use ($attributes) {
+            $this->client()->sendMessage([
+                'QueueUrl' => self::QUEUE_URL,
+                'MessageBody' => 'order',
+                'MessageAttributes' => $attributes,
+            ]);
+        });
+
+        $this->assertSame($attributes, $this->sent[0]['MessageAttributes']);
+    }
+
+    public function testMessageWithAStreamAttributeIsSentUnchanged()
+    {
+        $attributes = ['blob' => ['DataType' => 'Binary', 'BinaryValue' => Utils::streamFor('bytes')]];
+
+        $this->assertProduceCheckpointWithoutContext(function () use ($attributes) {
+            $this->client()->sendMessage([
+                'QueueUrl' => self::QUEUE_URL,
+                'MessageBody' => 'order',
+                'MessageAttributes' => $attributes,
+            ]);
+        });
+
+        $this->assertSame(['blob'], array_keys($this->sent[0]['MessageAttributes']));
+    }
+
+    public function testBatchIsSentUnchangedWhenAnEntryHasAStreamAttribute()
+    {
+        $this->withFreshPathway(function () {
+            $this->client()->sendMessageBatch([
+                'QueueUrl' => self::QUEUE_URL,
+                'Entries' => [
+                    [
+                        'Id' => 'stream',
+                        'MessageBody' => 'first',
+                        'MessageAttributes' => [
+                            'blob' => ['DataType' => 'Binary', 'BinaryValue' => Utils::streamFor('bytes')],
+                        ],
+                    ],
+                    ['Id' => 'plain', 'MessageBody' => 'second'],
+                ],
+            ]);
+        });
+
+        $this->assertSame(['blob'], array_keys($this->sent[0]['Entries'][0]['MessageAttributes']));
+        $this->assertArrayNotHasKey('MessageAttributes', $this->sent[0]['Entries'][1]);
     }
 
     public function testExistingDatadogAttributeKeepsItsOtherKeys()

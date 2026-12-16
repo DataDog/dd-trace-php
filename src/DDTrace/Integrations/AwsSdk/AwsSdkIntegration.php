@@ -58,9 +58,11 @@ class AwsSdkIntegration extends Integration
                         break;
                     }
                     $batchSize = 0;
+                    $batchSizeKnown = true;
                     foreach ($entries as $entry) {
                         if (is_array($entry)) {
                             $batchSize += self::sqsSize($entry);
+                            $batchSizeKnown = $batchSizeKnown && self::sizeIsKnown($entry);
                         }
                     }
                     foreach ($entries as $i => $entry) {
@@ -68,7 +70,9 @@ class AwsSdkIntegration extends Integration
                             continue;
                         }
                         $entrySize = self::sqsSize($entry);
-                        $budget = min(self::SQS_MAX_PAYLOAD_BYTES, self::SQS_MAX_PAYLOAD_BYTES - $batchSize + $entrySize);
+                        $budget = $batchSizeKnown
+                            ? min(self::SQS_MAX_PAYLOAD_BYTES, self::SQS_MAX_PAYLOAD_BYTES - $batchSize + $entrySize)
+                            : 0;
                         $attributes = self::produceAttributes($queue, $entry, $budget);
                         if ($attributes !== null) {
                             $entries[$i]['MessageAttributes'] = $attributes;
@@ -144,6 +148,25 @@ class AwsSdkIntegration extends Integration
         );
     }
 
+    private static function sizeIsKnown(array $message): bool
+    {
+        $attributes = $message['MessageAttributes'] ?? [];
+        if (!is_array($attributes)) {
+            return false;
+        }
+        foreach ($attributes as $attribute) {
+            if (!is_array($attribute)) {
+                return false;
+            }
+            foreach (['StringValue', 'BinaryValue'] as $key) {
+                if (isset($attribute[$key]) && !is_scalar($attribute[$key])) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     private static function produceAttributes(string $queue, array $message, int $budget)
     {
         $attributes = $message['MessageAttributes'] ?? [];
@@ -151,15 +174,22 @@ class AwsSdkIntegration extends Integration
             return null;
         }
 
-        $carrier = [];
         $existing = $attributes[self::DSM_ATTRIBUTE] ?? null;
-        if (is_array($existing) && strncmp((string)($existing['DataType'] ?? ''), 'String', 6) === 0) {
+        $existingIsString = is_array($existing) && strncmp((string)($existing['DataType'] ?? ''), 'String', 6) === 0;
+        $hasRoom = $existing === null ? count($attributes) < self::SQS_MAX_MESSAGE_ATTRIBUTES : $existingIsString;
+        if (!$hasRoom || !self::sizeIsKnown($message)) {
+            \DDTrace\Internal\dsm_set_checkpoint(
+                ['direction:out', 'topic:' . $queue, 'type:sqs'],
+                null,
+                self::sqsSize($message)
+            );
+            return null;
+        }
+
+        $carrier = [];
+        if ($existingIsString) {
             $decoded = json_decode((string)($existing['StringValue'] ?? ''), true);
             $carrier = is_array($decoded) ? $decoded : [];
-        } elseif ($existing !== null) {
-            return null;
-        } elseif (count($attributes) >= self::SQS_MAX_MESSAGE_ATTRIBUTES) {
-            return null;
         }
 
         $attributes[self::DSM_ATTRIBUTE] = ['DataType' => 'String'];
