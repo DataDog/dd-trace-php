@@ -44,6 +44,8 @@ checkout; a platform fix has been requested.
      manual pipeline on `master` does not run the job.
 - **One-case smoke:** set `LLMVAL_SETUP_CASE=<id>` together with
   `LLMVAL_SETUP_PRESET=""`; a preset and a case cannot both be set.
-- **Budget:** the first complete `setup-full` run (pipeline 157338632: 21
-  cases × 3 runs, concurrency 2, no confirmation trials) cost $23.10 and took
-  55 min. A phase-1 run costs ~$1.70 and takes ~6 min for 2 cases.
+- **Budget:** a complete `setup-full` run (every case × 3 runs, concurrency
+  2) costs ~$23–27 and takes 55–65 min: $23.10 and 55 min at v0.1.7
+  (pipeline 157338632, no confirmation trials), $27.21 and 65 min at v0.1.8
+  (pipeline 160128802, confirmation trials for one case). A phase-1 run
+  costs ~$1.70 and takes ~6 min for 2 cases.

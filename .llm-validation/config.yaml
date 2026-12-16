@@ -12,7 +12,6 @@ instruction_files:
   - .claude/project/sidecar.md
   - .claude/project/appsec.md
   - .claude/project/profiling.md
-  - .claude/skills/check-ci/SKILL.md
   - .claude/skills/crash-analysis/SKILL.md
   - .claude/skills/php-lint/SKILL.md
   - .claude/skills/release-notes/SKILL.md
@@ -50,7 +49,6 @@ presets:
       - php-profiling-so-009
       - php-helper-rust-010
       - php-skill-php-lint-011
-      - php-skill-check-ci-012
       - php-skill-crash-analysis-013
       - php-skill-release-notes-014
       - php-control-php-015
