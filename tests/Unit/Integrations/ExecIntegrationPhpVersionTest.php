@@ -7,8 +7,7 @@ use DDTrace\Tests\Common\BaseTestCase;
 
 /**
  * The exec integration is not loaded on the PHP releases affected by
- * https://github.com/DataDog/dd-trace-php/issues/4650. CI does not run those
- * exact patch releases, so the version check is tested with arbitrary IDs.
+ * https://github.com/DataDog/dd-trace-php/issues/4650.
  */
 final class ExecIntegrationPhpVersionTest extends BaseTestCase
 {
