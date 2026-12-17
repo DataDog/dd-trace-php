@@ -778,6 +778,7 @@ TEST_INTEGRATIONS_72 := \
 	test_integrations_deferred_loading \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
 	test_integrations_curl \
 	test_integrations_kafka \
 	test_integrations_memcache \
@@ -842,6 +843,7 @@ TEST_INTEGRATIONS_73 :=\
 	test_integrations_deferred_loading \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
 	test_integrations_curl \
 	test_integrations_kafka \
 	test_integrations_memcache \
@@ -905,6 +907,7 @@ TEST_INTEGRATIONS_74 := \
 	test_integrations_deferred_loading \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
 	test_integrations_curl \
 	test_integrations_kafka \
 	test_integrations_memcache \
@@ -976,6 +979,7 @@ TEST_INTEGRATIONS_80 := \
 	test_integrations_deferred_loading \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
 	test_integrations_curl \
 	test_integrations_kafka \
 	test_integrations_laminaslog2 \
@@ -1032,6 +1036,7 @@ TEST_WEB_80 := \
 TEST_INTEGRATIONS_81 := \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
 	test_integrations_curl \
 	test_integrations_deferred_loading \
 	test_integrations_kafka \

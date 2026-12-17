@@ -28,6 +28,7 @@ class BrefIntegration extends Integration
             static function (HookData $hook) {
                 if (!empty($hook->data['dsm_pathway_pushed'])) {
                     \DDTrace\Internal\dsm_pop_pathway();
+                    \dd_trace_synchronous_flush();
                 }
             }
         );

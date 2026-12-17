@@ -12,7 +12,8 @@ class AwsSdkIntegration extends Integration
     const DSM_ATTRIBUTE = '_datadog';
     const DSM_CONTEXT_KEY = 'dd-pathway-ctx-base64';
     const SQS_MAX_MESSAGE_ATTRIBUTES = 10;
-    const SQS_MAX_PAYLOAD_BYTES = 262144;
+    // Queues created before Aug 2025 keep 256 KiB even though SQS now allows up to 1 MiB.
+    const SQS_LEGACY_QUEUE_MAX_PAYLOAD_BYTES = 262144;
 
     public static function init(): int
     {
@@ -47,7 +48,11 @@ class AwsSdkIntegration extends Integration
 
             switch ($command->getName()) {
                 case 'SendMessage':
-                    $attributes = self::produceAttributes($queue, $command->toArray(), self::SQS_MAX_PAYLOAD_BYTES);
+                    $attributes = self::produceAttributes(
+                        $queue,
+                        $command->toArray(),
+                        self::SQS_LEGACY_QUEUE_MAX_PAYLOAD_BYTES
+                    );
                     if ($attributes !== null) {
                         $command['MessageAttributes'] = $attributes;
                     }
@@ -71,7 +76,10 @@ class AwsSdkIntegration extends Integration
                         }
                         $entrySize = self::sqsSize($entry);
                         $budget = $batchSizeKnown
-                            ? min(self::SQS_MAX_PAYLOAD_BYTES, self::SQS_MAX_PAYLOAD_BYTES - $batchSize + $entrySize)
+                            ? min(
+                                self::SQS_LEGACY_QUEUE_MAX_PAYLOAD_BYTES,
+                                self::SQS_LEGACY_QUEUE_MAX_PAYLOAD_BYTES - $batchSize + $entrySize
+                            )
                             : 0;
                         $attributes = self::produceAttributes($queue, $entry, $budget);
                         if ($attributes !== null) {
@@ -198,13 +206,13 @@ class AwsSdkIntegration extends Integration
             $attributes,
             [$message['MessageGroupId'] ?? null, $message['MessageDeduplicationId'] ?? null]
         );
-        $carrier[self::DSM_CONTEXT_KEY] = '';
-        $placeholder = strlen('StringValue') + strlen(json_encode($carrier));
+        $carrier[self::DSM_CONTEXT_KEY] = self::pathwayContextPlaceholder();
+        $carrierSize = strlen('StringValue') + strlen(json_encode($carrier));
 
         $context = \DDTrace\Internal\dsm_set_checkpoint(
             ['direction:out', 'topic:' . $queue, 'type:sqs'],
             null,
-            $sizeWithoutContext + $placeholder
+            $sizeWithoutContext + $carrierSize
         );
         if ($context === null) {
             return null;
@@ -217,5 +225,21 @@ class AwsSdkIntegration extends Integration
             return null;
         }
         return $attributes;
+    }
+
+    private static function pathwayContextPlaceholder(): string
+    {
+        $zigzagNowMs = self::varint(2 * (int)(microtime(true) * 1000));
+        return base64_encode(str_repeat("\0", 8) . $zigzagNowMs . $zigzagNowMs);
+    }
+
+    private static function varint(int $value): string
+    {
+        $bytes = '';
+        while ($value >= 0x80) {
+            $bytes .= chr(($value & 0x7f) | 0x80);
+            $value >>= 7;
+        }
+        return $bytes . chr($value);
     }
 }

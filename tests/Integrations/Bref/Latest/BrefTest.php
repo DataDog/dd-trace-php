@@ -208,4 +208,55 @@ class BrefTest extends IntegrationTestCase
 
         $this->assertSame(['batchItemFailures' => []], $result);
     }
+
+    private static function recordFlushes(callable $fn): array
+    {
+        $events = [];
+        $hook = \DDTrace\install_hook('dd_trace_synchronous_flush', static function () use (&$events) {
+            $events[] = 'flush';
+        });
+        try {
+            $fn(function () use (&$events) {
+                $events[] = 'handler';
+            });
+        } finally {
+            \DDTrace\remove_hook($hook);
+        }
+        return $events;
+    }
+
+    public function testEachInvocationIsFlushedAfterTheHandler()
+    {
+        $events = self::recordFlushes(function (callable $handler) {
+            self::invoke(['Records' => [self::record('orders', [])]], $handler);
+            self::invoke(['source' => 'aws.events'], $handler);
+        });
+
+        $this->assertSame(['handler', 'flush', 'handler', 'flush'], $events);
+    }
+
+    public function testInvocationIsFlushedWhenTheHandlerThrows()
+    {
+        $events = self::recordFlushes(function (callable $handler) {
+            try {
+                self::invoke(['Records' => [self::record('orders', [])]], function () use ($handler) {
+                    $handler();
+                    throw new \RuntimeException('handler failed');
+                });
+            } catch (\RuntimeException $e) {
+            }
+        });
+
+        $this->assertSame(['handler', 'flush'], $events);
+    }
+
+    public function testNothingIsFlushedWhenDataStreamsIsDisabled()
+    {
+        self::putEnvAndReloadConfig(['DD_DATA_STREAMS_ENABLED=false']);
+        $events = self::recordFlushes(function (callable $handler) {
+            self::invoke(['Records' => [self::record('orders', [])]], $handler);
+        });
+
+        $this->assertSame(['handler'], $events);
+    }
 }

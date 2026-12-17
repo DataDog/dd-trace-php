@@ -8,6 +8,7 @@ use Aws\MockHandler;
 use Aws\Result;
 use Aws\Sqs\SqsClient;
 use DDTrace\Integrations\AwsSdk\AwsSdkIntegration;
+use DDTrace\Integrations\Bref\BrefIntegration;
 use DDTrace\Tests\Common\IntegrationTestCase;
 use GuzzleHttp\Psr7\Utils;
 
@@ -272,7 +273,7 @@ class AwsSdkTest extends IntegrationTestCase
 
     public function testMessageThatWouldExceedThePayloadLimitIsSentUnchanged()
     {
-        $body = str_repeat('x', AwsSdkIntegration::SQS_MAX_PAYLOAD_BYTES - 10);
+        $body = str_repeat('x', AwsSdkIntegration::SQS_LEGACY_QUEUE_MAX_PAYLOAD_BYTES - 10);
 
         $this->withFreshPathway(function () use ($body) {
             $this->client()->sendMessage([
@@ -291,7 +292,7 @@ class AwsSdkTest extends IntegrationTestCase
                 'QueueUrl' => self::QUEUE_URL,
                 'Entries' => [
                     ['Id' => 'a', 'MessageBody' => 'first'],
-                    ['Id' => 'b', 'MessageBody' => str_repeat('x', AwsSdkIntegration::SQS_MAX_PAYLOAD_BYTES - 20)],
+                    ['Id' => 'b', 'MessageBody' => str_repeat('x', AwsSdkIntegration::SQS_LEGACY_QUEUE_MAX_PAYLOAD_BYTES - 20)],
                 ],
             ]);
         });
@@ -358,5 +359,97 @@ class AwsSdkTest extends IntegrationTestCase
 
         $this->assertSame(['QueueName' => 'orders'], array_intersect_key($this->sent[0], ['QueueName' => 1]));
         $this->assertArrayNotHasKey('MessageAttributes', $this->sent[0]);
+    }
+
+    private static function checkpointSizes(callable $fn): array
+    {
+        $sizes = [];
+        $hook = \DDTrace\install_hook(
+            'DDTrace\Internal\dsm_set_checkpoint',
+            static function (\DDTrace\HookData $hook) use (&$sizes) {
+                $sizes[] = [$hook->args[0][0], $hook->args[2]];
+            }
+        );
+        try {
+            \DDTrace\Internal\dsm_push_pathway();
+            try {
+                $fn();
+            } finally {
+                \DDTrace\Internal\dsm_pop_pathway();
+            }
+        } finally {
+            \DDTrace\remove_hook($hook);
+        }
+        return $sizes;
+    }
+
+    private static function lambdaRecord(array $message): array
+    {
+        $attributes = [];
+        foreach ($message['MessageAttributes'] ?? [] as $name => $attribute) {
+            $attributes[$name] = ['dataType' => $attribute['DataType']];
+            if (isset($attribute['StringValue'])) {
+                $attributes[$name]['stringValue'] = $attribute['StringValue'];
+            }
+            if (isset($attribute['BinaryValue'])) {
+                $attributes[$name]['binaryValue'] = base64_encode($attribute['BinaryValue']);
+            }
+        }
+        return [
+            'body' => $message['MessageBody'],
+            'messageAttributes' => $attributes,
+            'attributes' => array_intersect_key($message, ['MessageGroupId' => 1, 'MessageDeduplicationId' => 1]),
+            'eventSource' => 'aws:sqs',
+            'eventSourceARN' => 'arn:aws:sqs:us-east-1:123456789012:orders',
+        ];
+    }
+
+    private function assertConsumeSizeMatches(array $producedSizes, array $sentMessages)
+    {
+        $consumedSizes = self::checkpointSizes(function () use ($sentMessages) {
+            BrefIntegration::setSqsConsumeCheckpoints(['Records' => array_map([self::class, 'lambdaRecord'], $sentMessages)]);
+        });
+
+        $this->assertCount(count($sentMessages), $producedSizes);
+        $this->assertSame(
+            array_column($producedSizes, 1),
+            array_column($consumedSizes, 1)
+        );
+    }
+
+    public function testProduceAndConsumeReportTheSameSize()
+    {
+        $produced = self::checkpointSizes(function () {
+            $this->client()->sendMessage([
+                'QueueUrl' => 'https://sqs.us-east-1.amazonaws.com/123456789012/orders.fifo',
+                'MessageBody' => 'order',
+                'MessageGroupId' => 'g',
+                'MessageDeduplicationId' => 'd',
+                'MessageAttributes' => [
+                    'tenant' => ['DataType' => 'String', 'StringValue' => 'acme'],
+                    'blob' => ['DataType' => 'Binary', 'BinaryValue' => 'bytes'],
+                    '_datadog' => ['DataType' => 'String', 'StringValue' => '{"x-datadog-trace-id":"1"}'],
+                ],
+            ]);
+        });
+
+        $this->assertConsumeSizeMatches($produced, [$this->sent[0]]);
+    }
+
+    public function testProduceAndConsumeReportTheSameSizeForABatch()
+    {
+        $produced = self::checkpointSizes(function () {
+            $this->client()->sendMessageBatch([
+                'QueueUrl' => self::QUEUE_URL,
+                'Entries' => [
+                    ['Id' => 'a', 'MessageBody' => 'first'],
+                    ['Id' => 'b', 'MessageBody' => 'second', 'MessageAttributes' => [
+                        'tenant' => ['DataType' => 'String', 'StringValue' => 'acme'],
+                    ]],
+                ],
+            ]);
+        });
+
+        $this->assertConsumeSizeMatches($produced, $this->sent[0]['Entries']);
     }
 }
