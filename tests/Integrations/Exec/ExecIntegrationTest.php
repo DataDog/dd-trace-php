@@ -260,6 +260,36 @@ class ExecIntegrationTest extends IntegrationTestCase
         $this->assertSpans($traces, [$spanAssertion]);
     }
 
+    public function testProcOpenDoesNotExposeSpansAsStreams()
+    {
+        $streams = get_resources('stream');
+        $first = proc_open('exit 33', [], $pipes);
+        $second = proc_open('exit 42', [], $pipes);
+        $firstSpan = \DDTrace\Integrations\Exec\proc_get_span($first);
+        $secondSpan = \DDTrace\Integrations\Exec\proc_get_span($second);
+
+        $this->assertSame($streams, get_resources('stream'));
+        $this->assertSame(42, proc_close($second));
+        $this->assertSame(33, proc_close($first));
+        $this->assertSame(33, $firstSpan->attributes['cmd.exit_code']);
+        $this->assertSame(42, $secondSpan->attributes['cmd.exit_code']);
+    }
+
+    public function testProcCloseAfterClosingOutputPipes()
+    {
+        $descriptors = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        foreach ([0, 33] as $exitCode) {
+            $process = proc_open("echo hello; exit $exitCode", $descriptors, $pipes);
+            $span = \DDTrace\Integrations\Exec\proc_get_span($process);
+            $this->assertSame("hello\n", stream_get_contents($pipes[1]));
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+
+            $this->assertSame($exitCode, proc_close($process));
+            $this->assertSame($exitCode, $span->attributes['cmd.exit_code']);
+        }
+    }
+
     public function testProcGetStatus()
     {
         $traces = $this->isolateTracer(function () use (&$pipe) {

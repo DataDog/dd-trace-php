@@ -29,6 +29,8 @@ typedef struct dd_proc_span {
 } dd_proc_span;
 static int le_proc;
 static int le_proc_span;
+static bool proc_checks_stream_flags;
+ZEND_TLS HashTable *proc_spans;
 
 /* popen stream handler close interception */
 
@@ -113,11 +115,25 @@ static int dd_php_stdiop_close_wrapper(php_stream *stream, int close_handle) {
     return ret;
 }
 
+static dd_proc_span *dd_proc_span_from_resource(zend_resource *rsrc) {
+    if (!rsrc || rsrc->type != le_proc_span) {
+        return NULL;
+    }
+
+    return proc_spans ? zend_hash_index_find_ptr(proc_spans, rsrc->handle) : rsrc->ptr;
+}
+
 static void dd_proc_wrapper_rsrc_dtor(zend_resource *rsrc) {
     // this is called from the beginning of proc_open_rsrc_dtor,
     // before the process is possibly reaped
 
-    dd_proc_span *proc_span = (dd_proc_span *)rsrc->ptr;
+    dd_proc_span *proc_span = dd_proc_span_from_resource(rsrc);
+    if (!proc_span) {
+        return;
+    }
+    if (proc_spans) {
+        zend_hash_index_del(proc_spans, rsrc->handle);
+    }
 
     ddtrace_span_data *span_data = OBJ_SPANDATA(proc_span->span);
 
@@ -213,9 +229,17 @@ PHP_FUNCTION(DDTrace_Integrations_Exec_proc_assoc_span) {
     proc_span->childHandle = proc_h->childHandle;
 #endif
 
+    // Keep the pointer NULL when PHP checks each pipe for stream flags.
+    zend_resource *proc_span_res = zend_register_resource(proc_checks_stream_flags ? NULL : proc_span, le_proc_span);
+    if (proc_checks_stream_flags) {
+        if (!proc_spans) {
+            proc_spans = zend_new_array(8);
+        }
+        zend_hash_index_add_ptr(proc_spans, proc_span_res->handle, proc_span);
+    }
+
     proc_h->npipes += 1;
     proc_h->pipes = safe_erealloc(proc_h->pipes, proc_h->npipes, sizeof *proc_h->pipes, 0);
-    zend_resource *proc_span_res = zend_register_resource(proc_span, le_proc_span);
     proc_h->pipes[proc_h->npipes - 1] = proc_span_res;
 
     RETURN_TRUE;
@@ -237,13 +261,12 @@ PHP_FUNCTION(DDTrace_Integrations_Exec_proc_get_span) {
         RETURN_NULL();
     }
 
-    zend_resource *span_res = proc_h->pipes[proc_h->npipes - 1];
-    if (!span_res || span_res->type != le_proc_span || !span_res->ptr) {
+    dd_proc_span *proc_span = dd_proc_span_from_resource(proc_h->pipes[proc_h->npipes - 1]);
+    if (!proc_span) {
         RETURN_NULL();
     }
 
-    dd_proc_span *span_h = span_res->ptr;
-    RETURN_OBJ_COPY(span_h->span);
+    RETURN_OBJ_COPY(proc_span->span);
 }
 
 // used in testing only
@@ -304,6 +327,11 @@ void ddtrace_exec_handlers_startup() {
     pclose_minus_one_zstr = zend_string_init_interned(ZEND_STRL("Closing popen() stream returned -1"), 1);
 
     // proc_open
+    zend_long runtime_php_version = Z_LVAL_P(zend_get_constant_str(ZEND_STRL("PHP_VERSION_ID")));
+    proc_checks_stream_flags = (runtime_php_version >= 80429 && runtime_php_version < 80500) ||
+                               (runtime_php_version >= 80514 && runtime_php_version < 80600) ||
+                               runtime_php_version >= 80601;
+
     le_proc = zend_fetch_list_dtor_id("process");
     // we don't have the module number, but it's only relevant for persistent resources anyway
     le_proc_span = zend_register_list_destructors_ex(dd_proc_wrapper_rsrc_dtor, NULL, "process_wrapper", -1);
@@ -322,6 +350,7 @@ void ddtrace_exec_handlers_rinit() {
     // disabled because it needs to be called earlier on upon the real rshutodown
 
     if (PG(during_request_startup)) {
+        proc_spans = NULL;
         if (tracked_streams) {
             LOG(WARN, "tracked_streams is non-NULL during request startup");
         }
@@ -375,5 +404,10 @@ void ddtrace_exec_handlers_rshutdown() {
             }
         }
         ZEND_HASH_FOREACH_END();
+    }
+
+    if (proc_spans) {
+        zend_array_destroy(proc_spans);
+        proc_spans = NULL;
     }
 }
