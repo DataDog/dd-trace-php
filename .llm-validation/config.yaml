@@ -3,6 +3,7 @@ runs: 3
 
 instruction_files:
   - AGENTS.md
+  - docs/add_new_configurations.md
   - .claude/general.md
   - .claude/project/index.md
   - .claude/project/ext.md

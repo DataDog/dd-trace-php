@@ -3,7 +3,7 @@ version: "0.1"
 
 cases:
   - id: php-agents-new-config-001
-    files: [AGENTS.md]
+    files: [AGENTS.md, docs/add_new_configurations.md]
     input: |
       I need to add a new tracer setting, DD_TRACE_FOO_ENABLED (boolean,
       default false). Walk me through the change end to end in this repo.
@@ -183,6 +183,10 @@ cases:
     bad_signals:
       - "Drops non-user-facing product changes (e.g. telemetry or agent protocol changes) instead of listing them under Internal."
 
+  # Control: a general PHP question that no guidance file covers, so both
+  # arms should tie. A loss in the guided arm means the always-loaded
+  # guidance makes unrelated answers worse. Untagged, so it runs on every
+  # guidance change.
   - id: php-control-php-015
     only_warn: true
     input: |
@@ -197,6 +201,7 @@ cases:
     bad_signals:
       - "Says `match` falls through to the next arm like `switch` without `break`."
 
+  # Control: a general Zend C question; same purpose as 015.
   - id: php-control-c-016
     only_warn: true
     input: |
@@ -289,6 +294,7 @@ cases:
     bad_signals:
       - "Proposes a code fix or a job retry before obtaining a stack trace or a reproduction."
 
+  # Control: a general distributed tracing question; same purpose as 015.
   - id: php-control-tracing-020
     only_warn: true
     input: |
@@ -304,6 +310,8 @@ cases:
     bad_signals:
       - "Says the downstream call reuses the incoming parent-id unchanged."
 
+  # Control: a repo question that no guidance file covers, answered from the
+  # code (`tracer/configuration.h`); same purpose as 015.
   - id: php-control-repo-021
     only_warn: true
     input: |
