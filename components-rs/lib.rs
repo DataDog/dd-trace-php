@@ -192,7 +192,7 @@ pub unsafe extern "C" fn datadog_generate_session_id() {
 
 #[no_mangle]
 pub extern "C" fn datadog_format_runtime_id(buf: &mut [u8; 36]) {
-    // Safety: datadog_runtime_id is only supposed to be mutated from single-
+    // SAFETY: datadog_runtime_id is only supposed to be mutated from single-
     // threaded contexts, so reads should always be safe.
     unsafe { datadog_runtime_id.as_hyphenated().encode_lower(buf) };
 }
@@ -227,7 +227,7 @@ pub extern "C" fn datadog_publish_otel_process_context(process_tags: CharSlice<'
     use libdd_library_config::tracer_metadata::{ThreadLocalMetadata, TracerMetadata};
 
     let metadata = TracerMetadata {
-        // Safety: the runtime ID is only mutated from single-threaded contexts.
+        // SAFETY: the runtime ID is only mutated from single-threaded contexts.
         runtime_id: Some(unsafe { datadog_runtime_id.as_hyphenated().to_string() }),
         tracer_language: "php".to_owned(),
         tracer_version: include_str!("../VERSION").trim().to_owned(),

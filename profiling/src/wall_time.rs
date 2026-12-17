@@ -141,7 +141,7 @@ pub extern "C" fn ddog_php_prof_interrupt_function(execute_data: *mut zend_execu
 #[export_name = "ddog_php_prof_collect_time_if_enabled"]
 extern "C" fn collect_time_if_enabled(execute_data: *mut zend_execute_data, interrupt_count: u32) {
     if let Some(profiler) = Profiler::get() {
-        // Safety: execute_data was provided by the engine, and the profiler doesn't mutate it.
+        // SAFETY: execute_data was provided by the engine, and the profiler doesn't mutate it.
         profiler.collect_time(execute_data, interrupt_count);
     }
 }

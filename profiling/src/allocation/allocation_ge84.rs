@@ -34,12 +34,14 @@ pub struct ZendMMState {
     prev_custom_mm_gc: Option<zend::VmMmCustomGcFn>,
     /// The engine's previous custom shutdown function, if there is one.
     prev_custom_mm_shutdown: Option<zend::VmMmCustomShutdownFn>,
-    /// Safety: this function pointer is only allowed to point to
+    /// # Safety
+    /// This function pointer is only allowed to point to
     /// `alloc_prof_prev_gc()` when at the same time the
     /// `ZEND_MM_STATE.prev_custom_mm_gc` is initialised to a valid function
     /// pointer, otherwise there will be dragons.
     gc: unsafe fn() -> size_t,
-    /// Safety: this function pointer is only allowed to point to
+    /// # Safety
+    /// This function pointer is only allowed to point to
     /// `alloc_prof_prev_shutdown()` when at the same time the
     /// `ZEND_MM_STATE.prev_custom_mm_shutdown` is initialised to a valid function
     /// pointer, otherwise there will be dragons.
@@ -94,7 +96,7 @@ pub fn first_rinit_should_disable_due_to_jit() -> bool {
 
 pub fn alloc_prof_rinit(heap_live_enabled: bool) {
     let zend_mm_state_init = |mut zend_mm_state: ZendMMState| -> ZendMMState {
-        // Safety: `zend_mm_get_heap()` always returns a non-null pointer to a valid heap structure
+        // SAFETY: `zend_mm_get_heap()` always returns a non-null pointer to a valid heap structure
         let heap = unsafe { zend::zend_mm_get_heap() };
 
         zend_mm_state.heap = NonNull::new(heap);
@@ -231,7 +233,7 @@ pub(super) unsafe fn deactivate() {
             let zend_extension =
                 unsafe { zend::zend_get_extension(PROFILER_NAME.as_ptr() as *const c_char) };
             if !zend_extension.is_null() {
-                // Safety: Checked for null pointer above.
+                // SAFETY: Checked for null pointer above.
                 unsafe { ptr::addr_of_mut!((*zend_extension).handle).write(ptr::null_mut()) };
             }
             warn!("Allocation handlers could not be restored on the current heap; keeping the extension loaded.");
@@ -592,7 +594,7 @@ unsafe fn alloc_prof_prev_gc() -> size_t {
 }
 
 unsafe fn alloc_prof_orig_gc() -> size_t {
-    // Safety: `ZEND_MM_STATE.heap` will be initialised in `alloc_prof_rinit()` and custom ZendMM
+    // SAFETY: `ZEND_MM_STATE.heap` will be initialised in `alloc_prof_rinit()` and custom ZendMM
     // handlers only point to this function after successful init. Using `unwrap_unchecked()` is
     // safe here as we have full control over ZendMM with no neighboring extensions.
     let heap = tls_zend_mm_state_get!(heap).unwrap_unchecked().as_ptr();
@@ -613,7 +615,7 @@ unsafe fn alloc_prof_prev_shutdown(full: bool, silent: bool) {
 }
 
 unsafe fn alloc_prof_orig_shutdown(full: bool, silent: bool) {
-    // Safety: `ZEND_MM_STATE.heap` will be initialised in `alloc_prof_rinit()` and custom ZendMM
+    // SAFETY: `ZEND_MM_STATE.heap` will be initialised in `alloc_prof_rinit()` and custom ZendMM
     // handlers only point to this function after successful init. Using `unwrap_unchecked()` is
     // safe here as we have full control over ZendMM with no neighboring extensions.
     let heap = tls_zend_mm_state_get!(heap).unwrap_unchecked().as_ptr();

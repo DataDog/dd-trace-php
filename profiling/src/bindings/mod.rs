@@ -137,7 +137,7 @@ impl<'a> ZendFunction<'a> {
     ///
     /// Returns `None` if `ptr` is null, or on PHP 7 for overloaded functions.
     ///
-    /// # SAFETY
+    /// # Safety
     /// If non-null, `ptr` must point to a valid `zend_function` whose active
     /// union variant matches `type_`:
     /// - `ZEND_INTERNAL_FUNCTION`: valid `zend_internal_function` for `'a`.
@@ -176,7 +176,7 @@ impl<'a> ZendFunction<'a> {
     /// Returns a slice to the zend_string's data if it's present and not
     /// empty; otherwise returns None.
     fn zend_string_to_optional_bytes(zstr: Option<&mut zend_string>) -> Option<&[u8]> {
-        /* Safety: zai_str_from_zstr can be called with any valid zend_string
+        /* SAFETY: zai_str_from_zstr can be called with any valid zend_string
          * pointer, and the tailing .into_bytes() will be safe as the former
          * will always return a view with a non-null pointer.
          */
@@ -194,7 +194,7 @@ impl<'a> ZendFunction<'a> {
             Self::Internal(func) => func.function_name,
             Self::User(op_array) => op_array.function_name,
         };
-        // Safety: function name is a valid mutable reference if not null.
+        // SAFETY: function name is a valid mutable reference if not null.
         Self::zend_string_to_optional_bytes(unsafe { function_name.as_mut() })
     }
 
@@ -216,10 +216,10 @@ impl<'a> ZendFunction<'a> {
     pub fn module_name(self) -> Option<&'a [u8]> {
         match self {
             Self::Internal(func) => {
-                // Safety: assume module is valid if not null.
+                // SAFETY: assume module is valid if not null.
                 unsafe { func.module.as_ref() }
                     .filter(|module| !module.name.is_null())
-                    // Safety: assume module.name has a valid c string.
+                    // SAFETY: assume module.name has a valid c string.
                     .map(|module| {
                         unsafe { CStr::from_ptr(module.name as *const c_char) }.to_bytes()
                     })
@@ -243,7 +243,7 @@ impl<'a> ZendFunction<'a> {
     /// per-function (not per-frame), so multiple `ZendFunction` values can
     /// point to the same slots.
     ///
-    /// # SAFETY
+    /// # Safety
     /// Must be called on the active PHP thread during a request. If a cache is
     /// returned, its slots must remain allocated and writable for `'a`, and
     /// must not be mutated outside Rust `Cell` accesses while the returned
@@ -748,7 +748,7 @@ impl<'a> ZaiStr<'a> {
     pub fn as_bytes(&self) -> &'a [u8] {
         debug_assert!(!self.ptr.is_null());
         let len = self.len;
-        // Safety: the ZaiStr is supposed to uphold all the invariants, and
+        // SAFETY: the ZaiStr is supposed to uphold all the invariants, and
         // the pointer has been debug_asserted to not be null, so 🤞🏻.
         unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), len) }
     }
