@@ -66,7 +66,6 @@ presets:
       - php-control-php-015
       - php-control-c-016
       - php-setup-ci-repro-017
-      - php-setup-review-diff-018
     runs: 3
   setup-full:
     runs: 3
