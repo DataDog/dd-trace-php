@@ -447,3 +447,12 @@ void ddtrace_exec_handlers_rshutdown() {
         } zend_end_try();
     }
 }
+
+void ddtrace_exec_handlers_post_deactivate() {
+    // tracked_procs lives on the request heap, which PHP resets right after
+    // post_deactivate. ddtrace_exec_handlers_rshutdown() normally destroys it,
+    // but PHP skips all RSHUTDOWNs when a later module's RINIT bails out, and
+    // ddtrace_exec_handlers_rinit() keeps a non-NULL table. Don't let it dangle
+    // into the next request.
+    tracked_procs = NULL;
+}
