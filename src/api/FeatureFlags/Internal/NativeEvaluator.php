@@ -88,7 +88,7 @@ final class NativeEvaluator implements Evaluator
             }
         }
 
-        $details = $this->mapper->map($rawResult, $expectedType, $defaultValue);
+        $details = $this->mapper->map($rawResult, $expectedType, $defaultValue, SpanEnrichmentRegistry::gateEnabled());
 
         if ($this->exposureRecorder !== null && is_object($rawResult)
             && !empty($rawResult->exposureCandidates) && !$details->isError()) {
@@ -132,7 +132,9 @@ final class NativeEvaluator implements Evaluator
                 $consent,
                 $evaluationTimestampMs,
                 $targetingKeyInvalid,
-                SplitFeatures::withPrefix($details->getFlagMetadata(), SplitFeatures::EVALUATION_PREFIX)
+                $details->isError()
+                    ? array()
+                    : SplitFeatures::withPrefix($details->getFlagMetadata(), SplitFeatures::EVALUATION_PREFIX)
             );
             if ($this->flagEvaluationRecorder !== null) {
                 // Keep only the native inspection budget plus one overflow
