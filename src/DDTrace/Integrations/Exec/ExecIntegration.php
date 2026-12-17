@@ -24,8 +24,36 @@ class ExecIntegration extends Integration
     const REDACTED_BINARIES = array('md5' => null);
     const UNREDACTED_ENV_VARS = array('LD_PRELOAD' => null, 'LD_LIBRARY_PATH' => null, 'PATH' => null);
 
+    /**
+     * PHP_VERSION_ID values on which this integration is not loaded.
+     *
+     * php/php-src@5da200e (PHP 8.4.29, 8.5.14 and 8.6.1) added
+     * proc_open_pipe_must_not_close(), which treats every entry of a process
+     * resource's pipes as a php_stream. proc_assoc_span() appends a resource
+     * that is not a stream there, so PHP reads past the end of it and
+     * proc_close() randomly fails with "Cannot close the process, as one of
+     * its pipes must not be manually closed". See
+     * https://github.com/DataDog/dd-trace-php/issues/4650.
+     *
+     * Only these exact versions are listed: the following PHP releases are
+     * expected to contain an upstream fix. Release candidates share the
+     * PHP_VERSION_ID of their release, so they are covered as well.
+     */
+    const UNSUPPORTED_PHP_VERSION_IDS = [80429, 80514, 80601];
+
+    public static function isSupportedPhpVersion(int $phpVersionId): bool
+    {
+        return !\in_array($phpVersionId, self::UNSUPPORTED_PHP_VERSION_IDS, true);
+    }
+
     public static function init(): int
     {
+        // Check the runtime version: the extension is built once per PHP minor
+        // version and runs on any of its patch releases.
+        if (!self::isSupportedPhpVersion(\PHP_VERSION_ID)) {
+            return Integration::NOT_LOADED;
+        }
+
         \DDTrace\install_hook(
             'exec',
             self::preHookShell('exec'),
