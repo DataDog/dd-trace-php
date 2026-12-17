@@ -25,7 +25,8 @@ class ExecIntegration extends Integration
     const UNREDACTED_ENV_VARS = array('LD_PRELOAD' => null, 'LD_LIBRARY_PATH' => null, 'PATH' => null);
 
     /**
-     * PHP_VERSION_ID values on which this integration is not loaded.
+     * The keys are the PHP_VERSION_ID values on which this integration is not
+     * loaded.
      *
      * php/php-src@5da200e (PHP 8.4.29, 8.5.14 and 8.6.1) added
      * proc_open_pipe_must_not_close(), which treats every entry of a process
@@ -39,11 +40,11 @@ class ExecIntegration extends Integration
      * expected to contain an upstream fix. Release candidates share the
      * PHP_VERSION_ID of their release, so they are covered as well.
      */
-    const UNSUPPORTED_PHP_VERSION_IDS = [80429, 80514, 80601];
+    const UNSUPPORTED_PHP_VERSION_IDS = [80429 => true, 80514 => true, 80601 => true];
 
     public static function isSupportedPhpVersion(int $phpVersionId): bool
     {
-        return !\in_array($phpVersionId, self::UNSUPPORTED_PHP_VERSION_IDS, true);
+        return !isset(self::UNSUPPORTED_PHP_VERSION_IDS[$phpVersionId]);
     }
 
     public static function init(): int
