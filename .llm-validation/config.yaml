@@ -14,6 +14,7 @@ instruction_files:
   - .claude/project/appsec.md
   - .claude/project/profiling.md
   - .claude/skills/crash-analysis/SKILL.md
+  - .claude/skills/php-lint/SKILL.md
   - .claude/skills/release-notes/SKILL.md
   - appsec/helper-rust/CLAUDE.md
 
@@ -48,6 +49,7 @@ presets:
       - php-appsec-mpack-008
       - php-profiling-so-009
       - php-helper-rust-010
+      - php-skill-php-lint-011
       - php-skill-crash-analysis-013
       - php-skill-release-notes-014
       - php-control-php-015
@@ -62,6 +64,7 @@ presets:
       - php-ext-sidecar-fork-005
       - php-components-zai-006
       - php-appsec-mpack-008
+      - php-skill-php-lint-011
       - php-skill-crash-analysis-013
       - php-control-php-015
       - php-control-c-016
