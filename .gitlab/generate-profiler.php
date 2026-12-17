@@ -583,20 +583,30 @@ foreach ($profiler_minor_major_targets as $version) {
     - .gitlab/run_php_language_tests.sh
   after_script:
     - .gitlab/collect-crashes.sh --search /usr/local/src/php
+    # Prefix suite names to separate profiler fingerprints from tracer runs and keep test.codeowners stable.
     - |
       if [ -s "${TEST_PHP_JUNIT}" ]; then
         php -n -r '
         $path = $argv[1];
         $xml = file_get_contents($path);
-        if ($xml !== false) {
-            $updated = preg_replace(
-                "/<!\\[CDATA\\[.*?\\]\\]>(*SKIP)(*FAIL)|(<testsuite\\b[^>]*\\bname=[\"\\x27])(?!profiling\\.)/s",
-                "\$1profiling.",
-                $xml
-            );
-            if ($updated !== null && $updated !== $xml) {
-                file_put_contents($path, $updated);
-            }
+        if ($xml === false) {
+            fwrite(STDERR, "WARNING: failed to read $path\n");
+            exit(0);
+        }
+        $updated = preg_replace(
+            "/(<testsuite\\b[^>]*\\bname=[\"\\x27])(?!profiling\\.)/",
+            "\$1profiling.",
+            $xml,
+            -1,
+            $count
+        );
+        if ($updated === null) {
+            $err = function_exists("preg_last_error_msg") ? preg_last_error_msg() : preg_last_error();
+            fwrite(STDERR, "WARNING: failed to prefix testsuite names in $path ($err)\n");
+        } elseif ($count > 0) {
+            file_put_contents($path, $updated);
+        } elseif (preg_match("/<testsuite\\b(?![^>]*\\bname=[\"\\x27]profiling\\.)/", $xml)) {
+            fwrite(STDERR, "WARNING: no testsuite names prefixed in $path\n");
         }
         ' -- "${TEST_PHP_JUNIT}"
       fi
