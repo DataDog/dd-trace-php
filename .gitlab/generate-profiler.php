@@ -583,6 +583,23 @@ foreach ($profiler_minor_major_targets as $version) {
     - .gitlab/run_php_language_tests.sh
   after_script:
     - .gitlab/collect-crashes.sh --search /usr/local/src/php
+    - |
+      if [ -s "${TEST_PHP_JUNIT}" ]; then
+        php -n -r '
+        $path = $argv[1];
+        $xml = file_get_contents($path);
+        if ($xml !== false) {
+            $updated = preg_replace(
+                "/<!\\[CDATA\\[.*?\\]\\]>(*SKIP)(*FAIL)|(<testsuite\\b[^>]*\\bname=[\"\\x27])(?!profiling\\.)/s",
+                "\$1profiling.",
+                $xml
+            );
+            if ($updated !== null && $updated !== $xml) {
+                file_put_contents($path, $updated);
+            }
+        }
+        ' -- "${TEST_PHP_JUNIT}"
+      fi
     - .gitlab/silent-upload-junit-to-datadog.sh "test.source.file:profiling/"
   artifacts:
     when: always
