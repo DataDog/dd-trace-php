@@ -308,10 +308,27 @@ final class ExposureHookTest extends TestCase
         );
 
         self::assertSame(
-            ['__dd_feature.holdout.key' => 'h1', '__dd_do_log' => true, '__dd_split_serial_id' => 3],
+            ['__dd_feature.holdout.key' => 'h1', '__dd_do_log' => true, '__dd_split_serial_id' => 3, 'allocationKey' => 'alloc'],
             $details->getMetadata()
         );
 
+    }
+
+    public function testMetadataHasNoAllocationKeyWithoutAnAllocation(): void
+    {
+        if (!method_exists(ResolutionDetails::class, 'getMetadata')) {
+            self::markTestSkipped('open-feature/sdk before 2.4.0 has no flag metadata');
+        }
+        $this->evaluator->exposure('unallocated', 'on', 1);
+        $this->evaluator->withoutAllocation('unallocated');
+        $this->evaluator->failure('failed');
+        $client = OpenFeatureAPI::getInstance()->getClient();
+
+        $unallocated = $client->getStringDetails('unallocated', 'default', new EvaluationContext('user-1'));
+        $failed = $client->getStringDetails('failed', 'default', new EvaluationContext('user-1'));
+
+        self::assertSame(['__dd_do_log' => true, '__dd_split_serial_id' => 1], $unallocated->getMetadata());
+        self::assertSame([], $failed->getMetadata());
     }
 
     public function testOtherProvidersSkipTheCallbackWithOneWarning(): void
