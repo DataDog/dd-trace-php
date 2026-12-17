@@ -186,11 +186,7 @@ class AwsSdkIntegration extends Integration
         $existingIsString = is_array($existing) && strncmp((string)($existing['DataType'] ?? ''), 'String', 6) === 0;
         $hasRoom = $existing === null ? count($attributes) < self::SQS_MAX_MESSAGE_ATTRIBUTES : $existingIsString;
         if (!$hasRoom || !self::sizeIsKnown($message)) {
-            \DDTrace\Internal\dsm_set_checkpoint(
-                ['direction:out', 'topic:' . $queue, 'type:sqs'],
-                null,
-                self::sqsSize($message)
-            );
+            self::setCheckpointWithoutContext($queue, $message);
             return null;
         }
 
@@ -207,12 +203,16 @@ class AwsSdkIntegration extends Integration
             [$message['MessageGroupId'] ?? null, $message['MessageDeduplicationId'] ?? null]
         );
         $carrier[self::DSM_CONTEXT_KEY] = self::pathwayContextPlaceholder();
-        $carrierSize = strlen('StringValue') + strlen(json_encode($carrier));
+        $sizeWithContext = $sizeWithoutContext + strlen('StringValue') + strlen(json_encode($carrier));
+        if ($sizeWithContext > $budget) {
+            self::setCheckpointWithoutContext($queue, $message);
+            return null;
+        }
 
         $context = \DDTrace\Internal\dsm_set_checkpoint(
             ['direction:out', 'topic:' . $queue, 'type:sqs'],
             null,
-            $sizeWithoutContext + $carrierSize
+            $sizeWithContext
         );
         if ($context === null) {
             return null;
@@ -225,6 +225,15 @@ class AwsSdkIntegration extends Integration
             return null;
         }
         return $attributes;
+    }
+
+    private static function setCheckpointWithoutContext(string $queue, array $message)
+    {
+        \DDTrace\Internal\dsm_set_checkpoint(
+            ['direction:out', 'topic:' . $queue, 'type:sqs'],
+            null,
+            self::sqsSize($message)
+        );
     }
 
     private static function pathwayContextPlaceholder(): string

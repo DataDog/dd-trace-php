@@ -452,4 +452,23 @@ class AwsSdkTest extends IntegrationTestCase
 
         $this->assertConsumeSizeMatches($produced, $this->sent[0]['Entries']);
     }
+
+    public function testMessagesSentWithoutContextReportTheirOwnSize()
+    {
+        $produced = self::checkpointSizes(function () {
+            $this->client()->sendMessageBatch([
+                'QueueUrl' => self::QUEUE_URL,
+                'Entries' => [
+                    ['Id' => 'a', 'MessageBody' => 'first'],
+                    [
+                        'Id' => 'b',
+                        'MessageBody' => str_repeat('x', AwsSdkIntegration::SQS_LEGACY_QUEUE_MAX_PAYLOAD_BYTES - 20),
+                    ],
+                ],
+            ]);
+        });
+
+        $this->assertArrayNotHasKey('MessageAttributes', $this->sent[0]['Entries'][0]);
+        $this->assertConsumeSizeMatches($produced, $this->sent[0]['Entries']);
+    }
 }
