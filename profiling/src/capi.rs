@@ -40,7 +40,7 @@ extern "C" fn ddog_php_prof_trigger_time_sample() {
     // SAFETY: This callback runs on the active PHP request thread with live globals.
     let result = unsafe { super::RequestLocals::from_module_globals() }.try_with_borrow(|locals| {
         if locals.system_settings().profiling_enabled {
-            // Safety: only vm interrupts are stored there, or possibly null (edges only).
+            // SAFETY: only vm interrupts are stored there, or possibly null (edges only).
             if let Some(vm_interrupt) = unsafe { locals.vm_interrupt_addr.as_ref() } {
                 // SAFETY: this callback runs on an initialized PHP request thread.
                 let globals = unsafe { crate::profiling::module_globals::get_profiler_globals() };

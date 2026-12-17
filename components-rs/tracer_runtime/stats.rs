@@ -193,7 +193,7 @@ fn php_span_to_shm_input<'a>(
     tag_buf: &'a mut [(&'a str, &'a str); MAX_PEER_TAGS],
 ) -> ShmSpanInput<'a> {
     const { assert!(PHP_STATS_ADDITIONAL_TAGS_MAX_KEYS == MAX_ADDITIONAL_TAGS) };
-    // Safety: caller guarantees PhpSpanStats validity (see ddog_span_concentrator_add_php_span).
+    // SAFETY: caller guarantees PhpSpanStats validity (see ddog_span_concentrator_add_php_span).
     let additional_tags = unsafe { tags_slice(span.additional_tags, span.additional_tags_count) };
     let additional_tags = &additional_tags[..additional_tags.len().min(MAX_ADDITIONAL_TAGS)];
     let peer_tags = unsafe { tags_slice(span.peer_tags, span.peer_tags_count) };

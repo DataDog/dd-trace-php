@@ -144,7 +144,7 @@ fn opline_in_bounds(op_array: &zend_op_array, opline: *const zend_op) -> bool {
 }
 
 unsafe fn extract_file(op_array: &zend_op_array) -> Cow<'static, str> {
-    // Safety: zai_str_from_zstr will return a valid ZaiStr.
+    // SAFETY: zai_str_from_zstr will return a valid ZaiStr.
     let bytes = zai_str_from_zstr(op_array.filename.as_mut()).as_bytes();
     if bytes.len() <= MAX_STR_LEN {
         Cow::Owned(String::from_utf8_lossy(bytes).into_owned())

@@ -77,7 +77,7 @@ pub fn first_rinit_should_disable_due_to_jit() -> bool {
 
 pub fn alloc_prof_rinit(heap_live_enabled: bool) {
     let zend_mm_state_init = |mut zend_mm_state: ZendMMState| -> ZendMMState {
-        // Safety: `zend_mm_get_heap()` always returns a non-null pointer to a valid heap structure
+        // SAFETY: `zend_mm_get_heap()` always returns a non-null pointer to a valid heap structure
         let heap = unsafe { zend::zend_mm_get_heap() };
 
         zend_mm_state.heap = NonNull::new(heap);
@@ -200,7 +200,7 @@ pub(super) unsafe fn deactivate() {
             let zend_extension =
                 unsafe { zend::zend_get_extension(PROFILER_NAME.as_ptr() as *const c_char) };
             if !zend_extension.is_null() {
-                // Safety: Checked for null pointer above.
+                // SAFETY: Checked for null pointer above.
                 unsafe { ptr::addr_of_mut!((*zend_extension).handle).write(ptr::null_mut()) };
             }
             warn!("Allocation handlers could not be restored on the current heap; keeping the extension loaded.");

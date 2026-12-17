@@ -147,7 +147,7 @@ fn sleeping_fn(
     }
 
     if let Some(profiler) = Profiler::get() {
-        // Safety: `unwrap` can be unchecked, as we checked for `is_err()`
+        // SAFETY: `unwrap` can be unchecked, as we checked for `is_err()`
         let now = unsafe { now.unwrap_unchecked().as_nanos() } as i64;
         let duration = duration.as_nanos() as i64;
         profiler.collect_idle(now, duration, state.as_str());
@@ -418,7 +418,7 @@ pub unsafe fn timeline_startup() {
     ];
 
     for handler in handlers.into_iter() {
-        // Safety: we've set all the parameters correctly for this C call.
+        // SAFETY: we've set all the parameters correctly for this C call.
         zend::datadog_php_install_handler(handler);
     }
 
@@ -447,7 +447,7 @@ pub unsafe fn timeline_startup() {
     ];
 
     for handler in handlers.into_iter() {
-        // Safety: we've set all the parameters correctly for this C call.
+        // SAFETY: we've set all the parameters correctly for this C call.
         zend::datadog_php_install_method_handler(handler);
     }
 }
@@ -470,7 +470,7 @@ fn timeline_idle_stop() {
 
         if let Some(profiler) = Profiler::get() {
             profiler.collect_idle(
-                // Safety: checked for `is_err()` above
+                // SAFETY: checked for `is_err()` above
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap()
@@ -621,7 +621,7 @@ unsafe extern "C" fn ddog_php_prof_compile_string(
 
         if let Some(profiler) = Profiler::get() {
             profiler.collect_compile_string(
-                // Safety: checked for `is_err()` above
+                // SAFETY: checked for `is_err()` above
                 now.unwrap().as_nanos() as i64,
                 duration.as_nanos() as i64,
                 filename,
@@ -684,7 +684,7 @@ unsafe extern "C" fn ddog_php_prof_compile_file(
 
         if let Some(profiler) = Profiler::get() {
             profiler.collect_compile_file(
-                // Safety: checked for `is_err()` above
+                // SAFETY: checked for `is_err()` above
                 now.unwrap().as_nanos() as i64,
                 duration.as_nanos() as i64,
                 filename,
@@ -752,7 +752,7 @@ unsafe extern "C" fn ddog_php_prof_gc_collect_cycles() -> i32 {
         if let Some(profiler) = Profiler::get() {
             #[cfg(php_gc_status)]
             profiler.collect_garbage_collection(
-                // Safety: checked for `is_err()` above
+                // SAFETY: checked for `is_err()` above
                 now.unwrap().as_nanos() as i64,
                 duration.as_nanos() as i64,
                 reason,
@@ -761,7 +761,7 @@ unsafe extern "C" fn ddog_php_prof_gc_collect_cycles() -> i32 {
             );
             #[cfg(not(php_gc_status))]
             profiler.collect_garbage_collection(
-                // Safety: checked for `is_err()` above
+                // SAFETY: checked for `is_err()` above
                 now.unwrap().as_nanos() as i64,
                 duration.as_nanos() as i64,
                 reason,
