@@ -137,7 +137,7 @@ impl<'a> ZendFunction<'a> {
     ///
     /// Returns `None` if `ptr` is null, or on PHP 7 for overloaded functions.
     ///
-    /// # SAFETY
+    /// # Safety
     /// If non-null, `ptr` must point to a valid `zend_function` whose active
     /// union variant matches `type_`:
     /// - `ZEND_INTERNAL_FUNCTION`: valid `zend_internal_function` for `'a`.
@@ -243,7 +243,7 @@ impl<'a> ZendFunction<'a> {
     /// per-function (not per-frame), so multiple `ZendFunction` values can
     /// point to the same slots.
     ///
-    /// # SAFETY
+    /// # Safety
     /// Must be called on the active PHP thread during a request. If a cache is
     /// returned, its slots must remain allocated and writable for `'a`, and
     /// must not be mutated outside Rust `Cell` accesses while the returned

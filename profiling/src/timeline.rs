@@ -491,7 +491,7 @@ fn timeline_idle_start() {
 
 /// This function is run during the RINIT phase and reports any `IDLE_SINCE` duration as an idle
 /// period for this PHP thread.
-/// # SAFETY
+/// # Safety
 /// Must be called only in rinit and after [crate::profiling::config::first_rinit].
 pub unsafe fn timeline_rinit() {
     // SAFETY: RINIT runs after GINIT on the owning PHP thread with live globals.

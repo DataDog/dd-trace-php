@@ -34,12 +34,12 @@ pub struct ZendMMState {
     prev_custom_mm_gc: Option<zend::VmMmCustomGcFn>,
     /// The engine's previous custom shutdown function, if there is one.
     prev_custom_mm_shutdown: Option<zend::VmMmCustomShutdownFn>,
-    /// SAFETY: this function pointer is only allowed to point to
+    /// Safety: this function pointer is only allowed to point to
     /// `alloc_prof_prev_gc()` when at the same time the
     /// `ZEND_MM_STATE.prev_custom_mm_gc` is initialised to a valid function
     /// pointer, otherwise there will be dragons.
     gc: unsafe fn() -> size_t,
-    /// SAFETY: this function pointer is only allowed to point to
+    /// Safety: this function pointer is only allowed to point to
     /// `alloc_prof_prev_shutdown()` when at the same time the
     /// `ZEND_MM_STATE.prev_custom_mm_shutdown` is initialised to a valid function
     /// pointer, otherwise there will be dragons.
