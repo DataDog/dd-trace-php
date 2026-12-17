@@ -24,30 +24,24 @@ impl ProfilerGlobals {
         stats.should_collect_allocation(len)
     }
 
-    /// Subtracts `len` from the bytes remaining until the next sample, without
-    /// refilling the sampling interval. Returns `true` once the budget is used
-    /// up; the caller must then call [`Self::refill_sampling_interval`] before
-    /// collecting the sample.
-    ///
-    /// This lets allocator hooks decide whether to sample before forwarding
-    /// the allocation, so the common path can end in a tail call.
+    /// Like [`Self::should_collect`], but leaves refilling the sampling
+    /// interval to the caller, see [`Self::refill_sampling_interval`].
     ///
     /// # Safety
     /// Same as [`Self::should_collect`].
     #[inline(always)]
     pub unsafe fn consume_sampling_budget(globals: *mut ProfilerGlobals, len: size_t) -> bool {
-        // SAFETY: see `should_collect`.
         let stats = unsafe { (*(*globals).allocation_profiling_stats.get()).assume_init_mut() };
-        stats.consume_sampling_budget(len)
+        stats.next_sample -= len as i64;
+        stats.next_sample <= 0
     }
 
-    /// Draws the distance to the next sample from the exponential distribution.
+    /// Draws the distance to the next sample.
     ///
     /// # Safety
     /// Same as [`Self::should_collect`].
     #[inline(always)]
     pub unsafe fn refill_sampling_interval(globals: *mut ProfilerGlobals) {
-        // SAFETY: see `should_collect`. The refill is outlined and cold.
         let stats = unsafe { (*(*globals).allocation_profiling_stats.get()).assume_init_mut() };
         stats.next_sampling_interval();
     }

@@ -167,17 +167,10 @@ impl AllocationProfilingStats {
         self.next_sample = sample_exponential_interval(&mut self.rng, self.mean) as i64;
     }
 
-    /// Subtracts `len` from the sampling budget and returns `true` once it is
-    /// used up. Does not refill the budget, see [`Self::next_sampling_interval`].
-    #[inline(always)]
-    fn consume_sampling_budget(&mut self, len: size_t) -> bool {
-        self.next_sample -= len as i64;
-        self.next_sample <= 0
-    }
-
     #[inline(always)]
     fn should_collect_allocation(&mut self, len: size_t) -> bool {
-        if !self.consume_sampling_budget(len) {
+        self.next_sample -= len as i64;
+        if self.next_sample > 0 {
             return false;
         }
 
