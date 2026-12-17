@@ -361,20 +361,14 @@ unsafe fn alloc_prof_malloc_impl<const CUSTOM: bool>(len: size_t) -> *mut c_void
         ptr
     };
 
-    // during startup, minit, rinit, ... current_execute_data is null
-    // we are only interested in allocations during userland operations
-    #[cfg(php_zts)]
-    let execute_data = current_execute_data_from_cache(ls_cache);
-    #[cfg(not(php_zts))]
-    let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
-    if execute_data.is_null() {
-        return ptr;
-    }
-
     let Some(len) = allocation_size_class(len) else {
         return ptr;
     };
     if ProfilerGlobals::should_collect(globals, len) {
+        #[cfg(php_zts)]
+        let execute_data = current_execute_data_from_cache(ls_cache);
+        #[cfg(not(php_zts))]
+        let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
         collect_allocation(
             unsafe { &(*globals).interrupt_count },
             execute_data,
@@ -552,29 +546,29 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
         ptr
     };
 
-    // ZendMM allocation failures raise a fatal error and bail out instead of
-    // returning NULL. If realloc returns, prev_ptr has been consumed: untrack it
-    // before any userland-only early return, then let the new allocation be
-    // re-sampled at the reported size.
-    if UNTRACK && !prev_ptr.is_null() {
-        untrack_allocation(prev_ptr);
+    if ptr.is_null() {
+        // Under custom libc-backed allocators (e.g. USE_ZEND_ALLOC=0 on glibc),
+        // realloc(prev_ptr, 0) frees prev_ptr and returns NULL. Otherwise a NULL
+        // return means realloc failed (e.g. fallible _ferealloc) and left
+        // prev_ptr live.
+        if UNTRACK && CUSTOM && len == 0 && !prev_ptr.is_null() {
+            untrack_allocation(prev_ptr);
+        }
+        return ptr;
     }
 
-    #[cfg(php_zts)]
-    let execute_data = current_execute_data_from_cache(ls_cache);
-    #[cfg(not(php_zts))]
-    let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
-
-    // during startup, minit, rinit, ... current_execute_data is null
-    // we are only interested in allocations during userland operations
-    if execute_data.is_null() || ptr.is_null() {
-        return ptr;
+    if UNTRACK && !prev_ptr.is_null() {
+        untrack_allocation(prev_ptr);
     }
 
     let Some(len) = allocation_size_class(len) else {
         return ptr;
     };
     if ProfilerGlobals::should_collect(globals, len) {
+        #[cfg(php_zts)]
+        let execute_data = current_execute_data_from_cache(ls_cache);
+        #[cfg(not(php_zts))]
+        let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
         collect_allocation(
             unsafe { &(*globals).interrupt_count },
             execute_data,

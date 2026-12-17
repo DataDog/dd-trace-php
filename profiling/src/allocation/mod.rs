@@ -195,6 +195,11 @@ pub unsafe fn collect_allocation(
     ptr: *mut c_void,
     len: size_t,
 ) {
+    // Skip samples without a PHP frame before consuming a pending time interrupt.
+    if execute_data.is_null() {
+        return;
+    }
+
     if let Some(profiler) = Profiler::get() {
         // Check if there's a pending time interrupt that we can handle now
         // instead of waiting for an interrupt handler. This is slightly more
