@@ -27,8 +27,8 @@ typedef struct php_process_handle php_process_handle;
  * of proc_open_rsrc_dtor(), which calls dd_proc_wrapper_rsrc_dtor().
  *
  * The sentinel resource must not carry any data in its ptr field, because PHP
- * assumes that every entry in proc->pipes is a stream. Since PHP 8.4.29 and
- * 8.5.14 (php/php-src@5da200e), proc_close() and proc_open_rsrc_dtor() read
+ * assumes that every entry in proc->pipes is a stream. Since PHP 8.4.29, 8.5.14
+ * and 8.6.1 (php/php-src@5da200e), proc_close() and proc_open_rsrc_dtor() read
  * ((php_stream *)pipe->ptr)->flags of every non-NULL ptr without checking the
  * resource type. If ptr pointed to our data, PHP would read past its end and,
  * depending on what is in memory there, proc_close() would fail with "Cannot

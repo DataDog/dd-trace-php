@@ -1,7 +1,7 @@
 --TEST--
 proc_close() succeeds for processes traced by the exec integration (#4650)
 --DESCRIPTION--
-Since PHP 8.4.29 / 8.5.14 (php/php-src@5da200e), proc_close() reads every
+Since PHP 8.4.29, 8.5.14 and 8.6.1 (php/php-src@5da200e), proc_close() reads every
 resource in the pipes array of a process handle as a php_stream. The exec
 integration adds a resource of its own to that array. When that resource
 pointed to data that is not a php_stream, PHP read past the end of it, and
