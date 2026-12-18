@@ -45,6 +45,12 @@ class Slim312Tests extends AbstractSlimAppsecTests {
     @Override
     boolean isAllowUnenumeratedRoutes() { false }
 
+    // GET /[{name}], with and without its optional parameter.
+    @Override
+    List<List<String>> getCatchAllRequests() {
+        [['GET', '/somename'], ['GET', '/']]
+    }
+
     // Mirrors tests/Frameworks/Slim/Version_3_12/src/routes.php.
     @Override
     List<List<String>> getExpectedEndpoints() {
