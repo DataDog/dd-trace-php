@@ -410,7 +410,7 @@ struct _writer_thread_variables_t {
     pthread_mutex_t state_mutex;
     pthread_cond_t state_condition;
     enum dd_writer_state state;
-    uint32_t cycles_started, cycles_finished;
+    uint32_t cycle_seq;  // incremented when a cycle starts and when it finishes: odd while one runs
     bool flush_requested;
 };
 
@@ -1119,8 +1119,8 @@ static void dd_request_flush_locked(struct _writer_thread_variables_t *thread) {
     pthread_cond_broadcast(&thread->state_condition);
 }
 
-// Sleeps until the flush interval elapses or a flush is requested, and returns the number of the cycle to run.
-static uint32_t dd_writer_begin_cycle(struct _writer_loop_data_t *writer, struct _writer_thread_variables_t *thread) {
+// Sleeps until the flush interval elapses or a flush is requested.
+static void dd_writer_begin_cycle(struct _writer_loop_data_t *writer, struct _writer_thread_variables_t *thread) {
     // pthread_cond_timedwait is a cancellation point and would be cancelled with the mutex held.
     // Cancellation only follows a shutdown, which requests a flush, so the writer does not sleep then anyway.
     int cancel_state;
@@ -1134,10 +1134,9 @@ static uint32_t dd_writer_begin_cycle(struct _writer_loop_data_t *writer, struct
         }
     }
     thread->flush_requested = false;
-    uint32_t cycle = ++thread->cycles_started;
+    ++thread->cycle_seq;
     pthread_mutex_unlock(&thread->state_mutex);
     pthread_setcancelstate(cancel_state, NULL);
-    return cycle;
 }
 
 // Returns the state in which the writer stopped running cycles, or its current state on timeout.
@@ -1150,9 +1149,9 @@ static enum dd_writer_state dd_wait_for_writer_stop_locked(struct _writer_thread
     return thread->state;
 }
 
-static void dd_writer_finish_cycle(struct _writer_thread_variables_t *thread, uint32_t cycle) {
+static void dd_writer_finish_cycle(struct _writer_thread_variables_t *thread) {
     pthread_mutex_lock(&thread->state_mutex);
-    thread->cycles_finished = cycle;
+    ++thread->cycle_seq;
     pthread_cond_broadcast(&thread->state_condition);
     pthread_mutex_unlock(&thread->state_mutex);
 }
@@ -1218,10 +1217,10 @@ static void *dd_writer_loop(void *_) {
     dd_writer_set_state(thread, DD_WRITER_RUNNING);
 
     do {
-        uint32_t cycle = dd_writer_begin_cycle(writer, thread);
+        dd_writer_begin_cycle(writer, thread);
 
         if (atomic_load(&writer->suspended)) {
-            dd_writer_finish_cycle(thread, cycle);
+            dd_writer_finish_cycle(thread);
             continue;
         }
 
@@ -1270,7 +1269,7 @@ static void *dd_writer_loop(void *_) {
         }
 
         ddtrace_telemetry_send_trace_api_metrics(metrics);
-        dd_writer_finish_cycle(thread, cycle);
+        dd_writer_finish_cycle(thread);
     } while (running);
 
     dd_curl_reset_headers(writer);
@@ -1492,13 +1491,14 @@ bool ddtrace_coms_synchronous_flush(uint32_t timeout) {
 
     struct timespec deadline = dd_deadline_in_ms(timeout);
     pthread_mutex_lock(&thread->state_mutex);
-    // Only a cycle starting after this point is sure to rotate the stack holding the data buffered so far.
-    uint32_t target_cycle = thread->cycles_started + 1;
+    // Only a cycle starting after this point is sure to rotate the stack holding the data buffered so far:
+    // wait for the end of the next cycle if the writer is idle (even), or of the one after if it is busy (odd).
+    uint32_t target_seq = (thread->cycle_seq + 3) & ~1u;
     dd_request_flush_locked(thread);
-    while (dd_cycle_before(thread->cycles_finished, target_cycle) && dd_writer_may_run_cycles(thread->state) &&
+    while (dd_cycle_before(thread->cycle_seq, target_seq) && dd_writer_may_run_cycles(thread->state) &&
            pthread_cond_timedwait(&thread->state_condition, &thread->state_mutex, &deadline) == 0) {
     }
-    bool flushed = !dd_cycle_before(thread->cycles_finished, target_cycle);
+    bool flushed = !dd_cycle_before(thread->cycle_seq, target_seq);
     pthread_mutex_unlock(&thread->state_mutex);
     return flushed;
 }
