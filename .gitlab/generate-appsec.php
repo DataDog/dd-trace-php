@@ -537,6 +537,37 @@ stages:
 <?php endforeach; ?>
 <?php endforeach; ?>
 
+# Publishing rewrites the multi-arch indexes, so their Docker Hub digests,
+# which tag_mappings.gradle pins, only exist there. Copy them back next to the
+# per-arch images they list, for environments that can't pull from Docker Hub.
+.appsec_image_dockerhub_index_copy:
+  extends: .docker_push_job
+  stage: docker-publish
+  tags: [ "arch:amd64" ]
+  variables:
+    KUBERNETES_CPU_REQUEST: 1
+    KUBERNETES_MEMORY_REQUEST: 2Gi
+    KUBERNETES_MEMORY_LIMIT: 4Gi
+    ARCH: amd64
+  before_script:
+<?php echo $ecrLoginSnippet, "\n"; ?>
+  script:
+    - |
+      read -r -a tags <<< "${TAGS}"
+      .gitlab/copy-appsec-dockerhub-indexes.sh "${APPSEC_IMAGE_REPO}" "${tags[@]}"
+
+<?php foreach ($appsecImageTagGroups as $group => $tags): ?>
+"copy appsec docker hub indexes: <?= $group ?>":
+  extends: .appsec_image_dockerhub_index_copy
+  needs:
+    - "publish appsec docker images: <?= $group ?>"
+  variables:
+    TAGS: >-
+<?php foreach ($tags as $tag): ?>
+      <?= $tag, "\n" ?>
+<?php endforeach; ?>
+<?php endforeach; ?>
+
 "appsec lint":
   stage: test
   extends: .appsec_test

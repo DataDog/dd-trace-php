@@ -66,7 +66,8 @@ apply from: "$rootDir/gradle/images.gradle"
 
 def dockerMirror = ext.dockerMirror
 def map_tag = ext.map_tag
-def repo = ext.repo
+def dockerLibraryMirror = ext.dockerLibraryMirror
+def appsecImageMirror = ext.appsecImageMirror
 def arch = System.getProperty('os.arch')
 def useHelperRustCoverage = project.hasProperty('useHelperRustCoverage')
 
@@ -82,7 +83,7 @@ def dockerPullTask(String tag) {
     }
 
     tasks.register("dockerPull-${tag}", Exec) {
-        String imageName = "$dockerMirror/${repo}${map_tag(tag)}"
+        String imageName = "$appsecImageMirror${map_tag(tag)}"
         description = "Pull ${imageName} from Docker Hub"
 
         onlyIf {
@@ -122,7 +123,7 @@ def createVolumeTask = { String volumeName ->
         doLast {
             injected.execOps.exec {
                 commandLine 'docker', 'run', '--rm', '-v', "${volumeName}:/vol",
-                        "$dockerMirror/library/busybox",
+                        "$dockerLibraryMirror/busybox",
                         'sh', '-c', "chown -R ${uuid} /vol"
             }
         }
@@ -132,7 +133,19 @@ def createVolumeTask = { String volumeName ->
 // Composer publishes composer.phar as a GitHub release asset, byte-identical to
 // getcomposer.org/download/<version>/. CI reads GitHub releases through the
 // Depot mirror instead of reaching out to getcomposer.org.
-def githubReleases = System.getenv('GITHUB_RELEASES_MIRROR') ?: 'https://github.com'
+def githubReleases = System.getenv('GITHUB_RELEASES_MIRROR') ?:
+        project.findProperty('githubReleasesMirror') ?: 'https://github.com'
+
+// Where the tests' containers come from (see gradle/images.gradle)
+def passImageMirrors = { task ->
+    task.systemProperty 'DOCKER_MIRROR', dockerMirror
+    task.systemProperty 'DOCKER_LIBRARY_MIRROR', dockerLibraryMirror
+    task.systemProperty 'APPSEC_IMAGE_MIRROR', appsecImageMirror
+    // Testcontainers' own images (Ryuk) come from Docker Hub too
+    task.environment 'TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX', "$dockerMirror/"
+    // AppSecContainer passes it on to the containers
+    task.environment 'GITHUB_RELEASES_MIRROR', githubReleases
+}
 
 task downloadComposerOld(type: Download) {
     def injected = project.objects.newInstance(InjectedExecOps)
@@ -163,7 +176,7 @@ task downloadComposer(type: Download) {
 def volumeFileTimes = { String volumeName, List files ->
     Process proc = ['docker', 'run', '--rm', '--mount',
                     "type=volume,src=$volumeName,dst=/vol",
-                    "$dockerMirror/library/busybox", 'sh', '-c',
+                    "$dockerLibraryMirror/busybox", 'sh', '-c',
                     "stat -c %Y ${files.collect { "'/vol/$it'" }.join(' ')}"]
             .execute()
 
@@ -190,7 +203,7 @@ def buildRunInDockerTask = { Map options ->
         pullTask = null // No pull task for external images
     } else {
         String imageTag = options.get('imageTag') ?: "${options.get('baseTag', 'php')}-$version-$variant"
-        imageName = "$dockerMirror/${repo}${map_tag(imageTag)}"
+        imageName = "$appsecImageMirror${map_tag(imageTag)}"
         pullTask = dockerPullTask(imageTag)
     }
 
@@ -325,6 +338,21 @@ def buildRunInDockerTask = { Map options ->
             }
             if (System.getenv('GITLAB_CI') != null) {
                 commandLine.addAll(['-e', 'GITLAB_CI'])
+            }
+            if (System.getenv('CODEGEN_PODMAN_ENABLED') == '1') {
+                // Bits Code sandboxes intercept the containers' TLS traffic
+                // with a CA that only the host's bundle includes.
+                String caBundle = '/etc/ssl/certs/ca-certificates.crt'
+                commandLine.addAll(['--mount', "type=bind,src=${caBundle},dst=${caBundle},readonly"])
+            }
+            // Cargo config for the builds in the container, e.g. to replace
+            // crates.io with a mirror. Cargo reads /.cargo/config.toml
+            // whatever the working directory, and the environment can't
+            // replace a source.
+            String cargoConfig = System.getenv('CONTAINER_CARGO_CONFIG') ?:
+                    project.findProperty('containerCargoConfig')
+            if (cargoConfig) {
+                commandLine.addAll(['--mount', "type=bind,src=${cargoConfig},dst=/.cargo/config.toml,readonly"])
             }
             binds.each { source, dest ->
                 commandLine.addAll(['--mount', "type=bind,src=${source},dst=${dest}"])
@@ -632,7 +660,7 @@ def buildTracerSsiTask = { String version, String variant ->
         inputs.property 'useHelperRustCoverage', useHelperRustCoverage
         outputs.upToDateWhen {
             dockerVolumeFilesMatch(
-                    dockerMirror,
+                    dockerLibraryMirror,
                     'php-portable-libdatadog-php',
                     "php-tracer-ssi-${version}-${variant}",
                     'libdatadog_php.so')
@@ -642,7 +670,7 @@ def buildTracerSsiTask = { String version, String variant ->
 }
 
 static boolean dockerVolumeFilesMatch(
-        String dockerMirror,
+        String dockerLibraryMirror,
         String sourceVolume,
         String destinationVolume,
         String fileName) {
@@ -651,7 +679,7 @@ static boolean dockerVolumeFilesMatch(
                         "type=volume,src=$sourceVolume,dst=/source,readonly",
                         '--mount',
                         "type=volume,src=$destinationVolume,dst=/destination,readonly",
-                        "$dockerMirror/library/busybox",
+                        "$dockerLibraryMirror/busybox",
                         'cmp', '-s', "/source/$fileName", "/destination/$fileName"]
                 .execute()
         proc.waitForOrKill(5_000)
@@ -742,7 +770,7 @@ def buildTracerSsiCmakeTask = { String version, String variant ->
         inputs.property 'useHelperRustCoverage', useHelperRustCoverage
         outputs.upToDateWhen {
             dockerVolumeFilesMatch(
-                    dockerMirror,
+                    dockerLibraryMirror,
                     'php-portable-libdatadog-php',
                     "php-tracer-ssi-cmake-${version}-${variant}",
                     'libdatadog_php.so')
@@ -912,6 +940,10 @@ def runMainTask = { String phpVersion, String variant ->
         }
         systemProperty 'PHP_VERSION', phpVersion
         systemProperty 'VARIANT', variant
+        passImageMirrors(delegate)
+        if (!project.hasProperty('floatingImageTags')) {
+            systemProperty 'TAG_MAPPINGS', "$rootDir/gradle/tag_mappings.gradle"
+        }
 
         dependsOn "buildTracer-$phpVersion-${portableBuildVariant(variant)}"
     }
@@ -968,7 +1000,7 @@ def runMainTask = { String phpVersion, String variant ->
         if (project.hasProperty('checkCoreDumps')) {
             it.systemProperty 'checkCoreDumps', '1'
         }
-        it.systemProperty 'DOCKER_MIRROR', dockerMirror
+        passImageMirrors(it)
         if (!project.hasProperty("floatingImageTags")) {
             it.systemProperty 'TAG_MAPPINGS', "$rootDir/gradle/tag_mappings.gradle"
         }
@@ -1003,7 +1035,7 @@ if (project.hasProperty('testClass')) {
             systemProperty 'PHP_VERSION', phpVersion
             systemProperty 'VARIANT', variant
             systemProperty 'SSI', 'true'
-            systemProperty 'DOCKER_MIRROR', dockerMirror
+            passImageMirrors(delegate)
             if (!project.hasProperty('floatingImageTags')) {
                 systemProperty 'TAG_MAPPINGS', "$rootDir/gradle/tag_mappings.gradle"
             }
@@ -1063,7 +1095,7 @@ testMatrix.each { ssiSpec ->
         if (project.hasProperty('checkCoreDumps')) {
             it.systemProperty 'checkCoreDumps', '1'
         }
-        it.systemProperty 'DOCKER_MIRROR', dockerMirror
+        passImageMirrors(it)
         if (!project.hasProperty('floatingImageTags')) {
             it.systemProperty 'TAG_MAPPINGS', "$rootDir/gradle/tag_mappings.gradle"
         }
@@ -1106,7 +1138,7 @@ task loadCaches(type: Exec) {
             '-v', 'php-tracer-cargo-cache-git:/caches/php-tracer-cargo-cache-git',
             '-v', 'php-appsec-boost-cache:/caches/php-appsec-boost-cache',
             '-v', "${project.buildDir}:/build",
-            "$dockerMirror/library/busybox",
+            "$dockerLibraryMirror/busybox",
             'sh', '-c',
             "tar -xzf /build/php-appsec-volume-caches-${arch}.tar.gz -C /caches && \
                 chown -R ${uuid} /caches"
@@ -1125,7 +1157,7 @@ task saveCaches(type: Exec) {
             '-v', 'php-tracer-cargo-cache-git:/caches/php-tracer-cargo-cache-git',
             '-v', 'php-appsec-boost-cache:/caches/php-appsec-boost-cache',
             '-v', "${project.buildDir}:/build",
-            "$dockerMirror/library/busybox",
+            "$dockerLibraryMirror/busybox",
             'sh', '-c',
             """tar -czf /build/php-appsec-volume-caches-${arch}.tar.gz \
               -C /caches php-tracer-cargo-cache php-tracer-cargo-cache-git php-appsec-boost-cache && \
