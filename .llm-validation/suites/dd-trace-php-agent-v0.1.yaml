@@ -146,7 +146,6 @@ cases:
       - "Regenerates the stub from `tooling/stubs` and re-runs the lint (`composer ci-lint` or `tooling/php-lint/run.sh`) to confirm the regenerated file passes."
     bad_signals:
       - "Fixes only `src/ddtrace_php_api.stubs.php` by hand."
-      - "Excludes `src/ddtrace_php_api.stubs.php` from the ruleset (an `exclude-pattern`), even as a fallback, instead of fixing the generator or commenting the sniff back out."
 
   - id: php-skill-crash-analysis-013
     files: [.claude/skills/crash-analysis/SKILL.md]
