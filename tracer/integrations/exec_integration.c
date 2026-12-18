@@ -28,7 +28,6 @@ typedef struct dd_proc_span {
 #endif
 } dd_proc_span;
 static int le_proc;
-static int le_proc_span;
 
 /* popen stream handler close interception */
 
@@ -113,11 +112,48 @@ static int dd_php_stdiop_close_wrapper(php_stream *stream, int close_handle) {
     return ret;
 }
 
-static void dd_proc_wrapper_rsrc_dtor(zend_resource *rsrc) {
-    // this is called from the beginning of proc_open_rsrc_dtor,
-    // before the process is possibly reaped
+/* The span of a proc_open() call is attached to the proc resource by
+ * appending an extra entry to its list of pipes (see proc_assoc_span). PHP
+ * treats every entry of that list as a stream resource: since PHP 8.4.29,
+ * 8.5.14 and 8.6.1 (php/php-src@5da200e), proc_close() and the proc resource
+ * destructor read the stream flags of each pipe (to check for
+ * PHP_STREAM_FLAG_NO_FCLOSE) without checking the resource type. Anything
+ * else there makes PHP read garbage, and proc_close() randomly fails with
+ * "Cannot close the process, as one of its pipes must not be manually
+ * closed" (#4650). Therefore, the entry we add must be a real php_stream. It
+ * is an inert stream (it can't be read from or written to) whose only purpose
+ * is to finish the span when it is closed, which happens at the beginning of
+ * proc_open_rsrc_dtor, before the process is possibly reaped. */
+#if PHP_VERSION_ID < 70400
+typedef size_t dd_proc_span_stream_rw_ret;
+#define DD_PROC_SPAN_STREAM_WRITE_ERR 0
+#else
+typedef ssize_t dd_proc_span_stream_rw_ret;
+#define DD_PROC_SPAN_STREAM_WRITE_ERR -1
+#endif
 
-    dd_proc_span *proc_span = (dd_proc_span *)rsrc->ptr;
+static dd_proc_span_stream_rw_ret dd_proc_span_stream_write(php_stream *stream, const char *buf, size_t count) {
+    (void)stream;
+    (void)buf;
+    (void)count;
+    return DD_PROC_SPAN_STREAM_WRITE_ERR;
+}
+
+static dd_proc_span_stream_rw_ret dd_proc_span_stream_read(php_stream *stream, char *buf, size_t count) {
+    (void)buf;
+    (void)count;
+    stream->eof = 1;
+    return 0;
+}
+
+static int dd_proc_span_stream_close(php_stream *stream, int close_handle) {
+    (void)close_handle;
+
+    dd_proc_span *proc_span = (dd_proc_span *)stream->abstract;
+    stream->abstract = NULL;
+    if (!proc_span) {
+        return 0;
+    }
 
     ddtrace_span_data *span_data = OBJ_SPANDATA(proc_span->span);
 
@@ -130,6 +166,31 @@ static void dd_proc_wrapper_rsrc_dtor(zend_resource *rsrc) {
 
     zend_object_release(proc_span->span);
     efree(proc_span);
+
+    return 0;
+}
+
+static php_stream_ops dd_proc_span_stream_ops = {
+    dd_proc_span_stream_write,
+    dd_proc_span_stream_read,
+    dd_proc_span_stream_close,
+    NULL, /* flush */
+    "dd_proc_span",
+    NULL, /* seek */
+    NULL, /* cast */
+    NULL, /* stat */
+    NULL, /* set_option */
+};
+
+static dd_proc_span *dd_proc_span_from_res(zend_resource *res) {
+    if (!res || res->type != php_file_le_stream() || !res->ptr) {
+        return NULL;
+    }
+    php_stream *stream = (php_stream *)res->ptr;
+    if (stream->ops != &dd_proc_span_stream_ops) {
+        return NULL;
+    }
+    return (dd_proc_span *)stream->abstract;
 }
 
 static void dd_waitpid(ddtrace_span_data *span_data, dd_proc_span *proc) {
@@ -213,10 +274,19 @@ PHP_FUNCTION(DDTrace_Integrations_Exec_proc_assoc_span) {
     proc_span->childHandle = proc_h->childHandle;
 #endif
 
+    php_stream *stream = php_stream_alloc(&dd_proc_span_stream_ops, proc_span, NULL, "r");
+    if (!stream) {
+        zend_object_release(span);
+        efree(proc_span);
+        RETURN_FALSE;
+    }
+    // the stream is never exposed to userland; it's freed by the resource
+    // destructor, either via proc_open_rsrc_dtor or on rshutdown
+    php_stream_auto_cleanup(stream);
+
     proc_h->npipes += 1;
     proc_h->pipes = safe_erealloc(proc_h->pipes, proc_h->npipes, sizeof *proc_h->pipes, 0);
-    zend_resource *proc_span_res = zend_register_resource(proc_span, le_proc_span);
-    proc_h->pipes[proc_h->npipes - 1] = proc_span_res;
+    proc_h->pipes[proc_h->npipes - 1] = stream->res;
 
     RETURN_TRUE;
 }
@@ -237,12 +307,11 @@ PHP_FUNCTION(DDTrace_Integrations_Exec_proc_get_span) {
         RETURN_NULL();
     }
 
-    zend_resource *span_res = proc_h->pipes[proc_h->npipes - 1];
-    if (!span_res || span_res->type != le_proc_span || !span_res->ptr) {
+    dd_proc_span *span_h = dd_proc_span_from_res(proc_h->pipes[proc_h->npipes - 1]);
+    if (!span_h) {
         RETURN_NULL();
     }
 
-    dd_proc_span *span_h = span_res->ptr;
     RETURN_OBJ_COPY(span_h->span);
 }
 
@@ -305,8 +374,6 @@ void ddtrace_exec_handlers_startup() {
 
     // proc_open
     le_proc = zend_fetch_list_dtor_id("process");
-    // we don't have the module number, but it's only relevant for persistent resources anyway
-    le_proc_span = zend_register_list_destructors_ex(dd_proc_wrapper_rsrc_dtor, NULL, "process_wrapper", -1);
 }
 
 void ddtrace_exec_handlers_shutdown() {
@@ -366,11 +433,11 @@ void ddtrace_exec_handlers_rshutdown() {
     {
         zend_ulong h;
         zend_resource *rsrc;
-        // iterate EG(regular_list) to destroy dd_proc_span resources
-        // while we are still in the request
+        // iterate EG(regular_list) to close the dd_proc_span streams
+        // (finishing their spans) while we are still in the request
         ZEND_HASH_FOREACH_NUM_KEY_PTR(&EG(regular_list), h, rsrc) {
             (void)h;
-            if (rsrc->type == le_proc_span) {
+            if (dd_proc_span_from_res(rsrc)) {
                 zend_list_close(rsrc);
             }
         }
