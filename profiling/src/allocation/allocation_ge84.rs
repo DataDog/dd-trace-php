@@ -343,9 +343,26 @@ unsafe fn alloc_prof_malloc_impl<const CUSTOM: bool>(len: size_t) -> *mut c_void
     let globals = module_globals::get_profiler_globals_from_cache(ls_cache);
     #[cfg(not(php_zts))]
     let globals = module_globals::get_profiler_globals();
+
+    // Decide whether to sample before forwarding the allocation, so the
+    // common, not-sampled path ends in a tail call into the allocator.
+    if let Some(reported_len) = allocation_size_class(len) {
+        if ProfilerGlobals::consume_sampling_budget(globals, reported_len) {
+            return alloc_prof_malloc_slow::<CUSTOM>(globals, len, reported_len);
+        }
+    }
+
+    forward_malloc::<CUSTOM>(globals, len)
+}
+
+#[inline(always)]
+unsafe fn forward_malloc<const CUSTOM: bool>(
+    globals: *mut ProfilerGlobals,
+    len: size_t,
+) -> *mut c_void {
     let state = (*globals).zend_mm_state.get();
 
-    let ptr = if CUSTOM {
+    if CUSTOM {
         let alloc = state.prev_custom_mm_alloc.unwrap();
         #[cfg(php_debug)]
         let ptr = alloc(len, ptr::null(), 0, ptr::null(), 0);
@@ -361,24 +378,25 @@ unsafe fn alloc_prof_malloc_impl<const CUSTOM: bool>(len: size_t) -> *mut c_void
         #[cfg(not(php_debug))]
         let ptr = zend::_zend_mm_alloc(heap, len);
         ptr
-    };
-
-    let Some(len) = allocation_size_class(len) else {
-        return ptr;
-    };
-    if ProfilerGlobals::should_collect(globals, len) {
-        #[cfg(php_zts)]
-        let execute_data = current_execute_data_from_cache(ls_cache);
-        #[cfg(not(php_zts))]
-        let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
-        collect_allocation(
-            unsafe { &(*globals).interrupt_count },
-            execute_data,
-            ptr,
-            len,
-        );
     }
+}
 
+// Sampled allocations are handled out of line, including the refill of the
+// sampling interval, so that the not-sampled path saves no extra registers.
+#[cold]
+#[inline(never)]
+unsafe fn alloc_prof_malloc_slow<const CUSTOM: bool>(
+    globals: *mut ProfilerGlobals,
+    len: size_t,
+    reported_len: size_t,
+) -> *mut c_void {
+    ProfilerGlobals::refill_sampling_interval(globals);
+    let ptr = forward_malloc::<CUSTOM>(globals, len);
+    #[cfg(php_zts)]
+    let execute_data = current_execute_data_from_cache(module_globals::get_tsrm_ls_cache());
+    #[cfg(not(php_zts))]
+    let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
+    collect_allocation(&(*globals).interrupt_count, execute_data, ptr, reported_len);
     ptr
 }
 
@@ -528,25 +546,19 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
     let globals = module_globals::get_profiler_globals_from_cache(ls_cache);
     #[cfg(not(php_zts))]
     let globals = module_globals::get_profiler_globals();
-    let state = (*globals).zend_mm_state.get();
 
-    let ptr = if CUSTOM {
-        let realloc = state.prev_custom_mm_realloc.unwrap();
-        #[cfg(php_debug)]
-        let ptr = realloc(prev_ptr, len, ptr::null(), 0, ptr::null(), 0);
-        #[cfg(not(php_debug))]
-        let ptr = realloc(prev_ptr, len);
-        ptr
-    } else {
-        // SAFETY: this callback is only invoked after rinit stores the heap and
-        // before rshutdown clears it.
-        let heap = state.heap.unwrap_unchecked().as_ptr();
-        #[cfg(php_debug)]
-        let ptr = zend::_zend_mm_realloc(heap, prev_ptr, len, ptr::null(), 0, ptr::null(), 0);
-        #[cfg(not(php_debug))]
-        let ptr = zend::_zend_mm_realloc(heap, prev_ptr, len);
-        ptr
-    };
+    if !UNTRACK {
+        // Without live-heap tracking, decide whether to sample first so the
+        // common path ends in a tail call, like in `alloc_prof_malloc_impl`.
+        if let Some(reported_len) = allocation_size_class(len) {
+            if ProfilerGlobals::consume_sampling_budget(globals, reported_len) {
+                return alloc_prof_realloc_slow::<CUSTOM>(globals, prev_ptr, len, reported_len);
+            }
+        }
+        return forward_realloc::<CUSTOM>(globals, prev_ptr, len);
+    }
+
+    let ptr = forward_realloc::<CUSTOM>(globals, prev_ptr, len);
 
     if ptr.is_null() {
         // Under custom libc-backed allocators (e.g. USE_ZEND_ALLOC=0 on glibc),
@@ -579,6 +591,54 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
         );
     }
 
+    ptr
+}
+
+#[inline(always)]
+unsafe fn forward_realloc<const CUSTOM: bool>(
+    globals: *mut ProfilerGlobals,
+    prev_ptr: *mut c_void,
+    len: size_t,
+) -> *mut c_void {
+    let state = (*globals).zend_mm_state.get();
+
+    if CUSTOM {
+        let realloc = state.prev_custom_mm_realloc.unwrap();
+        #[cfg(php_debug)]
+        let ptr = realloc(prev_ptr, len, ptr::null(), 0, ptr::null(), 0);
+        #[cfg(not(php_debug))]
+        let ptr = realloc(prev_ptr, len);
+        ptr
+    } else {
+        // SAFETY: this callback is only invoked after rinit stores the heap and
+        // before rshutdown clears it.
+        let heap = state.heap.unwrap_unchecked().as_ptr();
+        #[cfg(php_debug)]
+        let ptr = zend::_zend_mm_realloc(heap, prev_ptr, len, ptr::null(), 0, ptr::null(), 0);
+        #[cfg(not(php_debug))]
+        let ptr = zend::_zend_mm_realloc(heap, prev_ptr, len);
+        ptr
+    }
+}
+
+// See `alloc_prof_malloc_slow`.
+#[cold]
+#[inline(never)]
+unsafe fn alloc_prof_realloc_slow<const CUSTOM: bool>(
+    globals: *mut ProfilerGlobals,
+    prev_ptr: *mut c_void,
+    len: size_t,
+    reported_len: size_t,
+) -> *mut c_void {
+    ProfilerGlobals::refill_sampling_interval(globals);
+    let ptr = forward_realloc::<CUSTOM>(globals, prev_ptr, len);
+    if !ptr.is_null() {
+        #[cfg(php_zts)]
+        let execute_data = current_execute_data_from_cache(module_globals::get_tsrm_ls_cache());
+        #[cfg(not(php_zts))]
+        let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
+        collect_allocation(&(*globals).interrupt_count, execute_data, ptr, reported_len);
+    }
     ptr
 }
 
