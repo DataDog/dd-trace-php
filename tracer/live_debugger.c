@@ -1684,19 +1684,31 @@ static const void *dd_eval_fetch_nested(void *ctx, const void *container_ptr, st
             } else {
                 return ddog_EVALUATOR_RESULT_INVALID;
             }
+            zend_object *obj = Z_OBJ_P(container);
+#if PHP_VERSION_ID >= 80400
+            if (zend_object_is_lazy(obj)) {
+                if (!zend_lazy_object_initialized(obj)) {
+                    // Only properties set without initialization exist yet; reading any other one would run the initializer.
+                    zval *ret = zend_hash_find_ind(zend_get_properties_no_lazy_init(obj), prop ? prop->name : prop_name);
+                    zend_string_release(prop_name);
+                    return ret;
+                }
+                obj = zend_lazy_object_init(obj); // an initialized proxy: its real instance
+            }
+#endif
             zval rv;
             uint32_t *guard, orig_guard;
-            if (Z_OBJCE_P(container)->ce_flags & ZEND_ACC_USE_GUARDS) {
-                guard = zend_get_property_guard(Z_OBJ_P(container), prop_name);
+            if (obj->ce->ce_flags & ZEND_ACC_USE_GUARDS) {
+                guard = zend_get_property_guard(obj, prop_name);
                 orig_guard = *guard;
                 *guard |= ZEND_GUARD_PROPERTY_MASK; // bypass __magicMethods
             } else {
                 guard = NULL;
             }
 #if PHP_VERSION_ID < 80000
-            zval *ret = zend_read_property_ex(prop ? prop->ce : Z_OBJCE_P(container), container, prop_name, 1, &rv);
+            zval *ret = zend_read_property_ex(prop ? prop->ce : obj->ce, container, prop_name, 1, &rv);
 #else
-            zval *ret = zend_read_property_ex(prop ? prop->ce : Z_OBJCE_P(container), Z_OBJ_P(container), prop_name, 1, &rv);
+            zval *ret = zend_read_property_ex(prop ? prop->ce : obj->ce, obj, prop_name, 1, &rv);
 #endif
             if (guard) {
                 *guard = orig_guard;
@@ -1839,7 +1851,7 @@ static uintptr_t dd_eval_length(void *ctx, const void *zvp) {
                 EG(exception) = ex;
             }
 
-            return zend_array_count(Z_OBJPROP_P(zv));
+            return zend_array_count(ddtrace_get_properties_no_lazy_init(zv));
 
         case IS_STRING:
             return Z_STRLEN_P(zv);
@@ -1937,7 +1949,7 @@ static ddog_VoidCollection dd_eval_try_enumerate(void *ctx, const void *zvp) {
                 collection.count = idx;
                 return collection;
             }
-            values = Z_OBJPROP_P(zv);
+            values = ddtrace_get_properties_no_lazy_init(zv);
             break;
 
         default: ;
@@ -2090,7 +2102,7 @@ static void dd_stringify_zval(const zval *zv, smart_str *str, const ddog_Capture
 #else
                     zend_get_properties_for((zval *)zv, ZEND_PROP_PURPOSE_DEBUG)
 #endif
-                    : Z_OBJPROP_P(zv);
+                    : ddtrace_get_properties_no_lazy_init(zv);
             if (!ht) {  // e.g. SensitiveParameterValue exposes no properties
                 smart_str_appendc(str, '}');
                 break;

@@ -1,0 +1,109 @@
+--TEST--
+Live debugger log probe expressions read lazy objects without initializing them
+--SKIPIF--
+<?php include __DIR__ . '/../includes/skipif_no_dev_env.inc'; ?>
+<?php if (PHP_VERSION_ID < 80400) die('skip: lazy objects require PHP 8.4'); ?>
+--ENV--
+DD_AGENT_HOST=request-replayer
+DD_TRACE_AGENT_PORT=80
+DD_TRACE_GENERATE_ROOT_SPAN=0
+DD_DYNAMIC_INSTRUMENTATION_ENABLED=1
+DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS=0.1
+DD_DYNAMIC_INSTRUMENTATION_CAPTURE_TIMEOUT_MS=5000
+DD_TRACE_AGENT_TEST_SESSION_TOKEN=live-debugger/log_probe_lazy_objects
+--FILE--
+<?php
+
+require __DIR__ . "/live_debugger.inc";
+
+reset_request_replayer();
+
+class Entity {
+    public int $id;
+    public string $name;
+}
+
+class Repository {
+    function load(Entity $entity, Entity $proxy, Entity $real) {
+        return true;
+    }
+}
+
+$initialized = [];
+$reflector = new ReflectionClass(Entity::class);
+
+$entity = $reflector->newLazyGhost(function (Entity $entity) use (&$initialized) {
+    $initialized[] = "ghost";
+    $entity->name = "ghost";
+});
+$reflector->getProperty("id")->setRawValueWithoutLazyInitialization($entity, 7);
+
+$proxy = $reflector->newLazyProxy(function () use (&$initialized) {
+    $initialized[] = "proxy";
+    $entity = new Entity;
+    $entity->id = 2;
+    $entity->name = "proxy";
+    return $entity;
+});
+
+$real = $reflector->newLazyProxy(function () {
+    $entity = new Entity;
+    $entity->id = 3;
+    $entity->name = "real";
+    return $entity;
+});
+$reflector->initializeLazyObject($real);
+
+await_probe_installation(function () {
+    build_log_probe([
+        "where" => ["typeName" => "Repository", "methodName" => "load"],
+        "segments" => [
+            ["str" => "entity="], ["json" => ["ref" => "entity"]],
+            ["str" => " len="], ["json" => ["len" => ["ref" => "entity"]]],
+            ["str" => " name="], ["json" => ["getmember" => [["ref" => "entity"], "name"]]],
+            ["str" => " id="], ["json" => ["getmember" => [["ref" => "entity"], "id"]]],
+            ["str" => " any="], ["json" => ["any" => [["ref" => "entity"], ["eq" => [["ref" => "@it"], 7]]]]],
+            ["str" => " proxy="], ["json" => ["ref" => "proxy"]],
+            ["str" => " proxy.id="], ["json" => ["getmember" => [["ref" => "proxy"], "id"]]],
+            ["str" => " real="], ["json" => ["ref" => "real"]],
+            ["str" => " real.name="], ["json" => ["getmember" => [["ref" => "real"], "name"]]],
+        ],
+    ]);
+
+    \DDTrace\start_span(); // submit span data
+});
+
+var_dump((new Repository)->load($entity, $proxy, $real));
+
+$lines = [];
+foreach (await_debugger_data(2)["snapshots"] as $logs) {
+    foreach ($logs as $log) {
+        $lines[] = $log["message"];
+        foreach ($log["debugger"]["snapshot"]["evaluationErrors"] ?? [] as $error) {
+            $lines[] = "error: {$error["expr"]}: {$error["message"]}";
+        }
+    }
+}
+sort($lines);
+echo implode("\n", $lines), "\n";
+
+var_dump($initialized);
+var_dump($reflector->isUninitializedLazyObject($entity));
+var_dump($reflector->isUninitializedLazyObject($proxy));
+
+?>
+--CLEAN--
+<?php
+require __DIR__ . "/live_debugger.inc";
+reset_request_replayer();
+?>
+--EXPECT--
+bool(true)
+Evaluation errors for probe id 1
+entity=(Entity){name: null, id: 7} len=1 name=UNDEFINED id=7 any=true proxy=(Entity){name: null, id: null} proxy.id=UNDEFINED real=(Entity){name: real, id: 3} real.name=real
+error: entity.name: Could not fetch property "name" on entity (evaluated to (Entity){name: null, id: 7})
+error: proxy.id: Could not fetch property "id" on proxy (evaluated to (Entity){name: null, id: null})
+array(0) {
+}
+bool(true)
+bool(true)
