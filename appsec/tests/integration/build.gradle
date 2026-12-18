@@ -132,7 +132,8 @@ def createVolumeTask = { String volumeName ->
 // Composer publishes composer.phar as a GitHub release asset, byte-identical to
 // getcomposer.org/download/<version>/. CI reads GitHub releases through the
 // Depot mirror instead of reaching out to getcomposer.org.
-def githubReleases = System.getenv('GITHUB_RELEASES_MIRROR') ?: 'https://github.com'
+def githubReleases = System.getenv('GITHUB_RELEASES_MIRROR') ?:
+        project.findProperty('githubReleasesMirror') ?: 'https://github.com'
 
 task downloadComposerOld(type: Download) {
     def injected = project.objects.newInstance(InjectedExecOps)
@@ -325,6 +326,12 @@ def buildRunInDockerTask = { Map options ->
             }
             if (System.getenv('GITLAB_CI') != null) {
                 commandLine.addAll(['-e', 'GITLAB_CI'])
+            }
+            if (System.getenv('CODEGEN_PODMAN_ENABLED') == '1') {
+                // Bits Code sandboxes intercept the containers' TLS traffic
+                // with a CA that only the host's bundle includes.
+                String caBundle = '/etc/ssl/certs/ca-certificates.crt'
+                commandLine.addAll(['--mount', "type=bind,src=${caBundle},dst=${caBundle},readonly"])
             }
             binds.each { source, dest ->
                 commandLine.addAll(['--mount', "type=bind,src=${source},dst=${dest}"])
@@ -912,6 +919,14 @@ def runMainTask = { String phpVersion, String variant ->
         }
         systemProperty 'PHP_VERSION', phpVersion
         systemProperty 'VARIANT', variant
+        systemProperty 'DOCKER_MIRROR', dockerMirror
+        // Testcontainers' own images (Ryuk) come from Docker Hub too
+        environment 'TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX', "$dockerMirror/"
+        // AppSecContainer passes it on to the containers
+        environment 'GITHUB_RELEASES_MIRROR', githubReleases
+        if (!project.hasProperty('floatingImageTags')) {
+            systemProperty 'TAG_MAPPINGS', "$rootDir/gradle/tag_mappings.gradle"
+        }
 
         dependsOn "buildTracer-$phpVersion-${portableBuildVariant(variant)}"
     }
@@ -969,6 +984,10 @@ def runMainTask = { String phpVersion, String variant ->
             it.systemProperty 'checkCoreDumps', '1'
         }
         it.systemProperty 'DOCKER_MIRROR', dockerMirror
+        // Testcontainers' own images (Ryuk) come from Docker Hub too
+        it.environment 'TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX', "$dockerMirror/"
+        // AppSecContainer passes it on to the containers
+        it.environment 'GITHUB_RELEASES_MIRROR', githubReleases
         if (!project.hasProperty("floatingImageTags")) {
             it.systemProperty 'TAG_MAPPINGS', "$rootDir/gradle/tag_mappings.gradle"
         }
@@ -1004,6 +1023,10 @@ if (project.hasProperty('testClass')) {
             systemProperty 'VARIANT', variant
             systemProperty 'SSI', 'true'
             systemProperty 'DOCKER_MIRROR', dockerMirror
+            // Testcontainers' own images (Ryuk) come from Docker Hub too
+            environment 'TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX', "$dockerMirror/"
+            // AppSecContainer passes it on to the containers
+            environment 'GITHUB_RELEASES_MIRROR', githubReleases
             if (!project.hasProperty('floatingImageTags')) {
                 systemProperty 'TAG_MAPPINGS', "$rootDir/gradle/tag_mappings.gradle"
             }
@@ -1064,6 +1087,10 @@ testMatrix.each { ssiSpec ->
             it.systemProperty 'checkCoreDumps', '1'
         }
         it.systemProperty 'DOCKER_MIRROR', dockerMirror
+        // Testcontainers' own images (Ryuk) come from Docker Hub too
+        it.environment 'TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX', "$dockerMirror/"
+        // AppSecContainer passes it on to the containers
+        it.environment 'GITHUB_RELEASES_MIRROR', githubReleases
         if (!project.hasProperty('floatingImageTags')) {
             it.systemProperty 'TAG_MAPPINGS', "$rootDir/gradle/tag_mappings.gradle"
         }

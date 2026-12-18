@@ -59,6 +59,10 @@ variables:
   CI_REGISTRY:
     value: "docker.io"
   APPSEC_IMAGE_REPO: "registry.ddbuild.io/ci/dd-trace-php/dd-appsec-php-ci"
+  # Docker Hub-shaped copy of the images appsec integration tests pull, for
+  # environments that reach neither Docker Hub nor CI's ECR cache of it (use it
+  # as DOCKER_MIRROR).
+  APPSEC_DOCKERHUB_MIRROR: "registry.ddbuild.io/ci/dd-trace-php/dockerhub"
 
 stages:
   - test
@@ -531,6 +535,45 @@ stages:
 "publish appsec docker images: <?= $group ?>":
   extends: .appsec_image_publish
   variables:
+    TAGS: >-
+<?php foreach ($tags as $tag): ?>
+      <?= $tag, "\n" ?>
+<?php endforeach; ?>
+<?php endforeach; ?>
+
+# Publishing rewrites the multi-arch indexes, so their Docker Hub digests,
+# which tag_mappings.gradle pins, only exist there. Copy them back.
+.appsec_image_mirror:
+  extends: .docker_push_job
+  stage: docker-publish
+  tags: [ "arch:amd64" ]
+  variables:
+    KUBERNETES_CPU_REQUEST: 1
+    KUBERNETES_MEMORY_REQUEST: 2Gi
+    KUBERNETES_MEMORY_LIMIT: 4Gi
+    ARCH: amd64
+  before_script:
+<?php echo $ecrLoginSnippet, "\n"; ?>
+  script:
+    - |
+      read -r -a tags <<< "${TAGS}"
+      .gitlab/mirror-dockerhub-images.sh "${APPSEC_DOCKERHUB_MIRROR}" \
+        "${tags[@]/#/datadog/dd-appsec-php-ci:}" ${EXTRA_IMAGES:-}
+
+<?php foreach ($appsecImageTagGroups as $group => $tags): ?>
+"mirror appsec docker images: <?= $group ?>":
+  extends: .appsec_image_mirror
+  needs:
+    - "publish appsec docker images: <?= $group ?>"
+  variables:
+<?php if ($group === "other"): ?>
+    # Other Docker Hub images the tests use (Ryuk's tag follows Testcontainers).
+    EXTRA_IMAGES: >-
+      library/busybox:latest
+      library/mysql:5.7
+      library/mysql:8.0
+      testcontainers/ryuk:0.13.0
+<?php endif; ?>
     TAGS: >-
 <?php foreach ($tags as $tag): ?>
       <?= $tag, "\n" ?>
