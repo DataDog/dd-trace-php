@@ -60,17 +60,13 @@ pub const fn huge_allocation_size(raw_size: usize, page_size: usize) -> usize {
 /// Returns `None` if rounding a huge allocation would overflow.
 pub fn allocation_size(raw_size: usize, os_page_size: impl FnOnce() -> usize) -> Option<usize> {
     if raw_size <= SMALL_MAX {
-        return Some(small_allocation_size(raw_size));
-    }
-    if raw_size <= LARGE_MAX {
-        return Some(large_allocation_size(raw_size));
-    }
-
-    let page_size = os_page_size();
-    if raw_size <= usize::MAX - (page_size - 1) {
-        Some(huge_allocation_size(raw_size, page_size))
+        Some(small_allocation_size(raw_size))
+    } else if raw_size <= LARGE_MAX {
+        Some(large_allocation_size(raw_size))
     } else {
-        None
+        let page_size = os_page_size();
+        (raw_size <= usize::MAX - (page_size - 1))
+            .then(|| huge_allocation_size(raw_size, page_size))
     }
 }
 
