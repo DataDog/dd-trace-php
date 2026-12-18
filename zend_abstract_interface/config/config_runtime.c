@@ -35,6 +35,7 @@ void zai_config_runtime_config_dtor(void) {
         zval_ptr_dtor(&runtime_config[i]);
     }
     efree(runtime_config);
+    runtime_config = NULL;
     runtime_config_initialized = false;
 }
 

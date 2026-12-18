@@ -503,7 +503,16 @@ void zai_config_ini_rinit(void) {
     }
 }
 
-void zai_config_ini_mshutdown(void) {}
+void zai_config_ini_mshutdown(void) {
+#if ZTS
+    if (env_to_ini_name) {
+        tsrm_set_new_thread_end_handler(original_thread_end_handler);
+        original_thread_end_handler = NULL;
+    }
+    inis_synchronized = false;
+#endif
+    env_to_ini_name = NULL;
+}
 
 bool zai_config_is_modified(zai_config_id entry_id) {
     zai_config_memoized_entry *entry = &zai_config_memoized_entries[entry_id];

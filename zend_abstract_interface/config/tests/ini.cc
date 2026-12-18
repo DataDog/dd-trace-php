@@ -651,3 +651,26 @@ TEA_TEST_CASE_BARE("config/ini", "second consumer extension causes original_on_m
     tea_sapi_mshutdown();
     tea_sapi_sshutdown();
 })
+
+TEA_TEST_CASE_BARE("config/ini", "reloading across mshutdown resets runtime and first-rinit state", {
+    for (int round = 0; round < 2; round++) {
+        REQUIRE(tea_sapi_sinit());
+        ext_zai_config_ctor(PHP_MINIT(zai_config_ini));
+        REQUIRE(tea_sapi_minit());
+        REQUIRE(!zai_config_is_initialized());
+        REQUIRE(!zai_config_first_rinit_done);
+
+        REQUEST_BEGIN()
+        REQUIRE(zai_config_is_initialized());
+        REQUIRE(zai_config_first_rinit_done);
+        zval *value = zai_config_get_value(EXT_CFG_INI_FOO_BOOL);
+        REQUIRE(value != NULL);
+        REQUIRE(Z_TYPE_P(value) == IS_FALSE);
+        REQUEST_END()
+
+        REQUIRE(!zai_config_is_initialized());
+        tea_sapi_mshutdown();
+        REQUIRE(!zai_config_first_rinit_done);
+        tea_sapi_sshutdown();
+    }
+})

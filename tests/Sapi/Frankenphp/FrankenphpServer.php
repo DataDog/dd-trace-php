@@ -182,6 +182,25 @@ final class FrankenphpServer implements Sapi
         }
     }
 
+    public function reload()
+    {
+        $cmd = sprintf(
+            "frankenphp reload --config '%s' --adapter caddyfile --force",
+            $this->configFile
+        );
+        error_log("[frankenphp] Reloading: '$cmd'");
+        $reload = new Process($cmd);
+        $reload->run();
+        if (!$reload->isSuccessful()) {
+            throw new \RuntimeException(sprintf(
+                "frankenphp reload failed (exit %d):\nstdout: %s\nstderr: %s",
+                $reload->getExitCode(),
+                $reload->getOutput(),
+                $reload->getErrorOutput()
+            ));
+        }
+    }
+
     public function stop()
     {
         error_log("[frankenphp] Stopping...");
