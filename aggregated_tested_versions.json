@@ -12,7 +12,7 @@
   "elasticsearch/elasticsearch": [
     "1.2.2",
     "7.17.3",
-    "8.19.0",
+    "8.19.1",
     "9.1.0"
   ],
   "ext-PDO": [
