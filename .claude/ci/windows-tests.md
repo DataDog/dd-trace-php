@@ -21,6 +21,27 @@ Runner: `windows-v2:2019`
 Image: `registry.ddbuild.io/images/mirror/datadog/dd-trace-ci:php-{ver}_windows`
 Matrix: PHP 7.2+
 
+### `windows test_c` matrix on PR branches
+
+A PR branch runs `windows test_c` on the oldest and newest Windows targets
+only (NTS and ZTS, 4 jobs). Every NTS version runs (12 jobs) when:
+
+- there is no changed-file list: master, `ddtrace-*`/`release-*` branches,
+  tags, schedules, web/API runs ("Run pipeline" on a branch included), or a
+  failed `git diff` in `generate-templates`;
+- the CI/CD variable `WINDOWS_FULL_MATRIX=1` is set: as a project variable it
+  turns the reduction off for every push pipeline;
+- the branch changes Windows-specific or PHP-version-gated paths: a path
+  matching `windows`/`win32`/`win64`/a standalone `win` word
+  (case-insensitive; `tests/Frameworks/` and `*.md` ignored), `config.w32`,
+  `zend_abstract_interface/`, `ext/sidecar*`, `components-rs/*sidecar*`,
+  `.gitlab/generate-*.php`, or a source `config.w32` builds only for middle
+  versions (`ext/patch_zend_call_known_function.c`, `ext/zend_hrtime.*`,
+  `tracer/weakrefs.c`).
+
+The list lives in `$windows_full_matrix` in `.gitlab/generate-tracer.php`.
+`compile extension windows` and `verify windows` always run every version.
+
 ## What It Tests
 
 `windows test_c` starts `httpbin-windows` and `php-request-replayer-*-windows`

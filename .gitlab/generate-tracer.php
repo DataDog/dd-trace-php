@@ -210,15 +210,23 @@ function windows_test_c_job($job_name, $thread_safety, $targets) {
 <?php
 }
 
-windows_test_c_job("windows test_c", "nts", $windows_minor_major_targets);
+// Oldest and newest supported Windows targets, kept in sync automatically.
+$windows_edge_targets = [reset($windows_minor_major_targets), end($windows_minor_major_targets)];
+
+// The last three globs are sources config.w32 builds only for versions between the edge targets.
+// Docs and vendored framework apps may mention "windows" freely.
+$windows_full_matrix = !$branch_changed_files
+    || getenv('WINDOWS_FULL_MATRIX') === '1'
+    || branch_changed([".gitlab/generate-*.php", "config.w32", "zend_abstract_interface/*", "ext/sidecar*",
+        "components-rs/*sidecar*", "ext/patch_zend_call_known_function*", "ext/zend_hrtime*", "tracer/weakrefs*"])
+    || preg_grep('(windows|win32|win64|(^|[^a-z])win([^a-z]|$))i',
+        preg_grep('(^tests/Frameworks/|\.md$)', $branch_changed_files, PREG_GREP_INVERT));
+
+windows_test_c_job("windows test_c", "nts", $windows_full_matrix ? $windows_minor_major_targets : $windows_edge_targets);
 
 echo "\n";
 
-// Oldest and newest supported Windows targets, kept in sync automatically.
-windows_test_c_job("windows test_c: zts", "zts", [
-    reset($windows_minor_major_targets),
-    end($windows_minor_major_targets),
-]);
+windows_test_c_job("windows test_c: zts", "zts", $windows_edge_targets);
 ?>
 
 "macos test_c":
