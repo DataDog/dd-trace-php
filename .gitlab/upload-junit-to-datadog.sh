@@ -163,6 +163,19 @@ for file in "${files_array[@]}"; do
   fi
 done
 
+# Optionally prefix <testsuite name="..."> attributes (e.g. JUNIT_SUITE_PREFIX="profiling.")
+if [[ -n "${JUNIT_SUITE_PREFIX:-}" ]]; then
+  echo "Prefixing JUnit testsuite names with '${JUNIT_SUITE_PREFIX}'..."
+  escaped_prefix="${JUNIT_SUITE_PREFIX//\\/\\\\}"
+  escaped_prefix="${escaped_prefix//&/\\&}"
+  escaped_prefix="${escaped_prefix//|/\\|}"
+  for file in "${files_array[@]}"; do
+    if [[ -f "${file}" ]]; then
+      sed -i -E "s|(<testsuite[[:space:]]([^>]*[[:space:]])?name=[\"'])|\1${escaped_prefix}|g" "${file}"
+    fi
+  done
+fi
+
 echo "Uploading ${#files_array[@]} JUnit file(s) to Datadog..."
 
 cd "${CI_PROJECT_DIR}" && pwd
