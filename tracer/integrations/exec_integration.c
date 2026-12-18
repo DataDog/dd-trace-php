@@ -1,5 +1,6 @@
 #include "exec_integration.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #ifndef _WIN32
 #include <sys/wait.h>
@@ -27,6 +28,12 @@ typedef struct dd_proc_span {
     HANDLE childHandle;
 #endif
 } dd_proc_span;
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(dd_proc_span) <= offsetof(php_stream, flags),
+               "dd_proc_span must be smaller than the php_stream flags offset");
+#endif
+
 static int le_proc;
 static int le_proc_span;
 
