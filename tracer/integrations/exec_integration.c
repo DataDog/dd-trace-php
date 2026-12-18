@@ -36,7 +36,9 @@ typedef struct php_process_handle php_process_handle;
  * A NULL ptr is safe: a pipe that was already closed with fclose() has one too.
  *
  * The span data is therefore stored in tracked_procs, keyed by the handle of
- * the sentinel resource. */
+ * the sentinel resource. tracked_procs owns the entries: removing one (when the
+ * sentinel is destroyed) or destroying the table (on rshutdown) finishes the
+ * span, see dd_proc_span_dtor(). */
 typedef struct dd_proc_span {
     zend_object *span;
     php_process_id_t child;
@@ -75,25 +77,49 @@ static void dd_exec_destroy_tracked_streams() {
     tracked_streams = NULL;
 }
 
-static void dd_proc_span_free(dd_proc_span *proc_span) {
+// Destructor of tracked_procs entries. Runs when the sentinel resource is
+// destroyed (at the beginning of proc_open_rsrc_dtor, before the process is
+// possibly reaped) and for the entries left when the table is destroyed on
+// rshutdown. Zend removes the entry from the table before calling this.
+static void dd_proc_span_dtor(zval *zv) {
+    dd_proc_span *proc_span = Z_PTR_P(zv);
+    ddtrace_span_data *span_data = OBJ_SPANDATA(proc_span->span);
+
+    if (span_data->duration == 0) {
+        dd_waitpid(span_data, proc_span);
+
+        dd_trace_stop_span_time(span_data);
+        ddtrace_close_span_restore_stack(span_data);
+    }  // else we already finished the span in proc_get_status
+
     zend_object_release(proc_span->span);
     efree(proc_span);
 }
 
 static void dd_exec_init_tracked_procs() {
-    // entries are freed manually, see dd_proc_wrapper_rsrc_dtor
     ALLOC_HASHTABLE(tracked_procs);
-    zend_hash_init(tracked_procs, 8, NULL, NULL, 0);
+    zend_hash_init(tracked_procs, 8, NULL, dd_proc_span_dtor, 0);
 }
 static void dd_exec_destroy_tracked_procs() {
     if (!tracked_procs) {
         return;
     }
-    dd_proc_span *proc_span;
-    ZEND_HASH_FOREACH_PTR(tracked_procs, proc_span) {
-        dd_proc_span_free(proc_span);
+    // Remove the entries one at a time instead of using zend_hash_destroy()
+    // directly: finishing a span runs user code (span callbacks), which may
+    // open or close processes, i.e. add or remove entries. The table must stay
+    // usable meanwhile, and entries added that way get finished too.
+    while (zend_hash_num_elements(tracked_procs) > 0) {
+        zend_ulong h = 0;
+        zend_string *key;
+        zval *val;
+        ZEND_HASH_REVERSE_FOREACH_KEY_VAL(tracked_procs, h, key, val) {
+            (void)key;
+            (void)val;
+            break;
+        }
+        ZEND_HASH_FOREACH_END();
+        zend_hash_index_del(tracked_procs, h);  // calls dd_proc_span_dtor
     }
-    ZEND_HASH_FOREACH_END();
     zend_hash_destroy(tracked_procs);
     FREE_HASHTABLE(tracked_procs);
     tracked_procs = NULL;
@@ -159,28 +185,10 @@ static void dd_proc_wrapper_rsrc_dtor(zend_resource *rsrc) {
     // this is called from the beginning of proc_open_rsrc_dtor,
     // before the process is possibly reaped
 
-    if (!tracked_procs) {
-        return;
+    if (tracked_procs) {
+        // finishes the span through dd_proc_span_dtor
+        zend_hash_index_del(tracked_procs, (zend_ulong)rsrc->handle);
     }
-
-    zend_ulong key = (zend_ulong)rsrc->handle;
-    dd_proc_span *proc_span = zend_hash_index_find_ptr(tracked_procs, key);
-    if (!proc_span) {
-        return;
-    }
-    // remove it before running any code that may re-enter here
-    zend_hash_index_del(tracked_procs, key);
-
-    ddtrace_span_data *span_data = OBJ_SPANDATA(proc_span->span);
-
-    if (span_data->duration == 0) {
-        dd_waitpid(span_data, proc_span);
-
-        dd_trace_stop_span_time(span_data);
-        ddtrace_close_span_restore_stack(span_data);
-    }  // else we already finished the span in proc_get_status
-
-    dd_proc_span_free(proc_span);
 }
 
 static void dd_waitpid(ddtrace_span_data *span_data, dd_proc_span *proc) {
@@ -427,19 +435,10 @@ void ddtrace_exec_handlers_rshutdown() {
     }
 
     if (tracked_procs) {
+        // finish the spans of processes still open while we are still in the
+        // request; their sentinel resources are destroyed later and find no
+        // entry
         zend_try {
-            zend_ulong h;
-            zend_resource *rsrc;
-            // iterate EG(regular_list) to destroy the sentinel resources (and
-            // thereby finish the spans) while we are still in the request
-            ZEND_HASH_FOREACH_NUM_KEY_PTR(&EG(regular_list), h, rsrc) {
-                (void)h;
-                if (rsrc->type == le_proc_span) {
-                    zend_list_close(rsrc);
-                }
-            }
-            ZEND_HASH_FOREACH_END();
-
             dd_exec_destroy_tracked_procs();
         } zend_catch {
             LOG(WARN, "Bailout during tracked_procs destruction");
