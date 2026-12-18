@@ -38,7 +38,7 @@ pub(crate) fn initialize_page_size() -> bool {
 
 pub(crate) fn allocation_size_class(raw_size: usize) -> Option<usize> {
     // MINIT validates the OS page size before allocation hooks can run.
-    size_class::allocation_size(raw_size, OS_PAGE_SIZE.load(Ordering::Relaxed))
+    size_class::allocation_size(raw_size, || OS_PAGE_SIZE.load(Ordering::Relaxed))
 }
 
 #[cfg(php_zend_mm_set_custom_handlers_ex)]

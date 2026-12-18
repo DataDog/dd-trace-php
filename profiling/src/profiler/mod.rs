@@ -2209,8 +2209,9 @@ mod tests {
         use crate::profiling::allocation::size_class::{allocation_size, PAGE_SIZE};
 
         // Two requests in the 80-byte bin share a size class; the 96-byte bin stays separate.
-        let sizes = [65, 79, 81]
-            .map(|raw_size| i64::try_from(allocation_size(raw_size, PAGE_SIZE).unwrap()).unwrap());
+        let sizes = [65, 79, 81].map(|raw_size| {
+            i64::try_from(allocation_size(raw_size, || PAGE_SIZE).unwrap()).unwrap()
+        });
         assert_eq!(sizes[0], sizes[1]);
         assert_ne!(sizes[1], sizes[2]);
 
