@@ -308,6 +308,7 @@ mkdir -p "${TRACE_BASE}/ext/${php_api}"
 
 cp "${TMP_OUT}/ddtrace.so" "${TRACE_BASE}/ext/${php_api}/ddtrace${EXT_SUFFIX}.so"
 cp -r "${REPO_ROOT}/src" "${TRACE_BASE}/src"
+find "${TRACE_BASE}/src" -name '*.manifest.yaml' -delete
 
 echo "$VERSION" > "${TMP_PKG}/dd-library-php/VERSION"
 
