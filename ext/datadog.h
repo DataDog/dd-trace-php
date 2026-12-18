@@ -27,6 +27,7 @@ extern ddog_CharSlice php_version_rt;
 #define CXA_THREAD_ATEXIT_WRAPPER 1
 #endif
 
+void datadog_internal_handle_prefork(void);
 void datadog_internal_handle_fork(void);
 #ifdef APPSEC
 // The RSHUTDOWN of all products but AppSec. AppSec calls it early when it
