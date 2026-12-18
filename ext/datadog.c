@@ -16,6 +16,7 @@
 
 #include "configuration.h"
 #ifdef TRACER
+#include <tracer/autoload_php_files.h>
 #include <tracer/configuration.h>
 #endif
 #include "excluded_modules.h"
@@ -264,6 +265,22 @@ static void dd_clear_stale_date_tzcache(void);
 static pthread_once_t dd_tracer_first_rinit_control = PTHREAD_ONCE_INIT;
 #endif
 
+// opcache.preload runs a request in the process that later forks the workers
+// (e.g. the FPM master). It runs disabled, leaving ddtrace's once-only init to them.
+static bool dd_preload_request;
+static int dd_disable_before_preload;
+
+static bool dd_is_preload_request(void) {
+#if PHP_VERSION_ID >= 80000
+    return php_during_module_startup();
+#elif PHP_VERSION_ID >= 70400
+    // php_during_module_startup() is not exported; OPcache sets this flag around the preload request.
+    return (CG(compiler_options) & ZEND_COMPILE_PRELOAD) != 0;
+#else
+    return false;
+#endif
+}
+
 static bool dd_is_cli_autodisabled(const char *arg) {
     const char *slashend = strrchr(arg, '/');
     const char *backslashend = strrchr(arg, '\\');
@@ -288,12 +305,22 @@ static void datadog_activate(void) {
         datadog_disable = 2;
     }
 
+    if (UNEXPECTED(dd_is_preload_request())) {
+        dd_preload_request = true;
+        dd_disable_before_preload = datadog_disable;
+        if (!datadog_disable) {
+            datadog_disable = 2;
+        }
+    }
+
 #ifdef SIDECAR
     datadog_telemetry_rinit();
 #endif
 
     // ZAI config is always set up
-    pthread_once(&dd_activate_once_control, dd_activate_once);
+    if (!dd_preload_request) {
+        pthread_once(&dd_activate_once_control, dd_activate_once);
+    }
     zai_config_rinit();
 
 #ifdef SIDECAR
@@ -905,12 +932,15 @@ static PHP_RINIT_FUNCTION(datadog) {
 #endif
     // OTel process context and profiler tags also need first-RINIT setup
     // when no sidecar is present.
-    pthread_once(&dd_rinit_once_control, dd_rinit_once);
+    if (!dd_preload_request) {
+        pthread_once(&dd_rinit_once_control, dd_rinit_once);
+        // The log fd would be inherited by the workers, ignoring their error_log.
 #if PHP_VERSION_ID >= 80600
-    datadog_log_rinit(PG(error_log) ? ZSTR_VAL(PG(error_log)) : NULL);
+        datadog_log_rinit(PG(error_log) ? ZSTR_VAL(PG(error_log)) : NULL);
 #else
-    datadog_log_rinit(PG(error_log));
+        datadog_log_rinit(PG(error_log));
 #endif
+    }
 
 #ifdef SIDECAR
     datadog_agent_info_rinit();
@@ -920,17 +950,27 @@ static PHP_RINIT_FUNCTION(datadog) {
 #endif
 
 #ifdef TRACER
-    pthread_once(&dd_tracer_first_rinit_control, ddtrace_first_rinit);
+    if (!dd_preload_request) {
+        pthread_once(&dd_tracer_first_rinit_control, ddtrace_first_rinit);
+    }
     // Before datadog_sidecar_rinit(): its Remote Config processing installs
     // live debugger probes into the request tables initialised here.
     ddtrace_rinit_early();
+#if PHP_VERSION_ID < 80000
+    // Disabled RINIT skips the bundled API autoloader, which preload scripts may use (8.0+ hooks zend_autoload).
+    if (dd_preload_request && !dd_disable_before_preload) {
+        ddtrace_autoload_rinit();
+    }
+#endif
 #endif
 
 #ifdef SIDECAR
     // Do after env check, so that RC data is not updated before RC init
     DATADOG_G(request_initialized) = true;
 
-    datadog_sidecar_rinit();
+    if (!dd_preload_request) {
+        datadog_sidecar_rinit();
+    }
 #endif
 
 #ifdef TRACER
@@ -944,9 +984,9 @@ static PHP_RINIT_FUNCTION(datadog) {
     }
 #endif
 #ifdef APPSEC
-    // Last: it needs the root span, and aborting the request here assumes
-    // everything else ran its RINIT.
-    if (datadog_appsec_initialized) {
+    // Last: it needs the root span, and aborting the request here assumes everything else ran its RINIT.
+    // Not in preload: with tracing off there, AppSec would latch itself disabled for every worker.
+    if (datadog_appsec_initialized && !dd_preload_request) {
         dd_appsec_rinit();
     }
 #endif
@@ -1043,7 +1083,7 @@ static int datadog_rshutdown_products(int type, int module_number) {
 static PHP_RSHUTDOWN_FUNCTION(datadog) {
 #ifdef APPSEC
     // First: AppSec still adds to the root span, which the tracer closes.
-    if (datadog_appsec_initialized) {
+    if (datadog_appsec_initialized && !dd_preload_request) {
         dd_appsec_rshutdown_hook();
     }
     if (DATADOG_G(rshutdown_products_done)) {
@@ -1083,6 +1123,16 @@ zend_result datadog_post_deactivate(void) {
     // A bailout within a signal blocking function skips the unblocking
     datadog_signal_block_post_deactivate();
 #endif
+
+    // Last: until here, the request's code paths expect the disabled state they started with.
+    if (dd_preload_request) {
+#ifdef TRACER
+        // Record/reset the bundled API autoload state; the disabled RSHUTDOWN skipped this.
+        ddtrace_autoload_rshutdown();
+#endif
+        datadog_disable = dd_disable_before_preload;
+        dd_preload_request = false;
+    }
 
 #ifdef PROFILING
     return profiler_result;
