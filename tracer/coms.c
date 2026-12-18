@@ -256,6 +256,10 @@ void ddtrace_coms_mshutdown(void) {
     dd_coms_initialized = false;
 }
 
+bool ddtrace_coms_is_initialized(void) {
+    return dd_coms_initialized;
+}
+
 static void dd_coms_stack_shutdown(void) {
     ddtrace_coms_stack_t *current_stack = atomic_load(&ddtrace_coms_globals.current_stack);
     if (current_stack) {
@@ -1416,8 +1420,9 @@ void ddtrace_coms_rshutdown(void) {
     }
 }
 
-// Returns true if writer is shutdown completely
-bool ddtrace_coms_flush_shutdown_writer_synchronous(void) {
+// Returns true if writer is shutdown completely. With resume, a writer still busy after timeout_ms is not cancelled:
+// it resumes its work.
+static bool dd_flush_shutdown_writer(uint32_t timeout_ms, bool resume) {
     struct _writer_loop_data_t *writer = dd_get_writer();
     if (!writer->thread) {
         return true;
@@ -1427,6 +1432,7 @@ bool ddtrace_coms_flush_shutdown_writer_synchronous(void) {
         return false;
     }
 
+    uint32_t flush_interval = atomic_load(&writer->flush_interval);
     dd_writer_set_shutdown_state(writer);
 
     // wait for writer cycle to to complete before exiting
@@ -1436,10 +1442,26 @@ bool ddtrace_coms_flush_shutdown_writer_synchronous(void) {
     bool should_join = false;
     // see _dd_signal_writer_started
     if (atomic_load(&writer->starting_up) || atomic_load(&writer->running)) {
-        struct timespec deadline = dd_deadline_in_ms(get_global_DD_TRACE_SHUTDOWN_TIMEOUT());
+        struct timespec deadline = dd_deadline_in_ms(timeout_ms);
 
         int rv = pthread_cond_timedwait(&writer->thread->writer_shutdown_signal_condition,
                                         &writer->thread->writer_shutdown_signal_mutex, &deadline);
+        if (rv == ETIMEDOUT && resume) {
+            atomic_store(&writer->flush_interval, flush_interval);
+            atomic_store(&writer->allocate_new_stacks, true);
+            atomic_store(&writer->shutdown_when_idle, false);
+            // Unless it already decided to exit: it then signals without any I/O.
+            deadline = dd_deadline_in_ms(timeout_ms);
+            while ((atomic_load(&writer->running) || atomic_load(&writer->starting_up)) &&
+                   pthread_cond_timedwait(&writer->thread->writer_shutdown_signal_condition,
+                                          &writer->thread->writer_shutdown_signal_mutex, &deadline) != ETIMEDOUT) {
+            }
+            if (atomic_load(&writer->running) || atomic_load(&writer->starting_up)) {
+                pthread_mutex_unlock(&writer->thread->writer_shutdown_signal_mutex);
+                return false;
+            }
+            rv = SUCCESS;
+        }
         if (rv == SUCCESS || rv == ETIMEDOUT) {
             if (rv == SUCCESS) {
                 /* signalled, the writer thread finished */
@@ -1471,7 +1493,7 @@ bool ddtrace_coms_flush_shutdown_writer_synchronous(void) {
             // handler to signal that the thread is terminating.
             pthread_mutex_lock(&writer->thread->writer_shutdown_signal_mutex);
             if (atomic_load(&writer->running) || atomic_load(&writer->starting_up)) {
-                struct timespec grace_deadline = dd_deadline_in_ms(get_global_DD_TRACE_SHUTDOWN_TIMEOUT());
+                struct timespec grace_deadline = dd_deadline_in_ms(timeout_ms);
                 pthread_cond_timedwait(&writer->thread->writer_shutdown_signal_condition,
                                       &writer->thread->writer_shutdown_signal_mutex, &grace_deadline);
             }
@@ -1494,6 +1516,26 @@ bool ddtrace_coms_flush_shutdown_writer_synchronous(void) {
         return true;
     }
     return false;
+}
+
+bool ddtrace_coms_flush_shutdown_writer_synchronous(void) {
+    return dd_flush_shutdown_writer(get_global_DD_TRACE_SHUTDOWN_TIMEOUT(), false);
+}
+
+// As MSHUTDOWN: stops the writer and frees what ddtrace_coms_minit() and the writer allocated, so that both run again.
+// False if the writer is still busy: it keeps running, and uses all of it. Bounded, as the workers fork after it.
+bool ddtrace_coms_reset_after_preload(void) {
+    if (!dd_coms_initialized) {
+        return true;
+    }
+    if (!dd_flush_shutdown_writer(250, true)) {
+        return false;
+    }
+    ddtrace_coms_mshutdown();
+    ddtrace_coms_curl_shutdown();
+    // The writer frees the stacks when it exits; not if it never started.
+    dd_coms_stack_shutdown();
+    return true;
 }
 
 bool ddtrace_coms_synchronous_flush(uint32_t timeout) {

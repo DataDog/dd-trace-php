@@ -24,6 +24,9 @@ void dd_appsec_zend_startup(void);
 void dd_appsec_rinit(void);
 // Before the tracer's RSHUTDOWN, which closes the root span.
 void dd_appsec_rshutdown_hook(void);
+// In the post-deactivate of the opcache preload request, before the sidecar
+// connection is dropped.
+void dd_appsec_reset_after_preload(void);
 void dd_appsec_minfo(void);
 
 bool dd_appsec_maybe_enable_helper(bool *appsec_activation, bool *appsec_conf);

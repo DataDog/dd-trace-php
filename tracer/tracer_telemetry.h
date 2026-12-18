@@ -5,6 +5,7 @@
 #include "ddtrace.h"
 
 void ddtrace_telemetry_first_init(void);
+void ddtrace_telemetry_mshutdown(void);
 void ddtrace_telemetry_rinit(void);
 void ddtrace_telemetry_rshutdown(void);
 void ddtrace_integration_error_telemetryf(ddog_Log source, const char *format, ...);

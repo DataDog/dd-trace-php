@@ -16,6 +16,7 @@ extern _Atomic(int) datadog_error_log_fd;
 void datadog_log_minit(void);
 void datadog_log_ginit(void);
 void datadog_log_rinit(char *error_log);
+void datadog_log_reset_rinit_fd(void);
 void datadog_log_mshutdown(void);
 int datadog_get_fd_path(int fd, char *buf);
 

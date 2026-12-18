@@ -327,6 +327,15 @@ cleanup:
 
 static void _do_req_lifecycle_rshutdown(bool ignore_verdict, bool force);
 
+// Forgets what a skipped shutdown of the preload request left, and the remote
+// config path of the process that forks the workers.
+void dd_req_lifecycle_reset_after_preload(void)
+{
+    _reset_globals(false);
+    _shutdown_pending = false;
+    _last_rem_cfg_path[0] = '\0';
+}
+
 void dd_req_lifecycle_rshutdown(bool ignore_verdict, bool force)
 {
     _shutdown_pending = false;

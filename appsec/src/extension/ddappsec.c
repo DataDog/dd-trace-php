@@ -50,7 +50,6 @@
 static atomic_int _thread_count;
 #endif
 
-static void _check_enabled(void);
 #ifdef TESTING
 static void _register_testing_objects(void);
 #endif
@@ -134,12 +133,17 @@ void dd_appsec_mshutdown(void)
 
 void dd_appsec_zend_startup(void) { dd_request_abort_zend_ext_startup(); }
 
-static void _rinit_once(void) { _check_enabled(); }
-
-void dd_appsec_rinit_once(void)
+// The preload request ran in the process that forks the workers: each worker
+// connects again and decides the enablement from its own configuration.
+void dd_appsec_reset_after_preload(void)
 {
-    static pthread_once_t _rinit_once_control = PTHREAD_ONCE_INIT;
-    pthread_once(&_rinit_once_control, _rinit_once);
+    dd_helper_reset_after_preload();
+    dd_req_lifecycle_reset_after_preload();
+    dd_parse_user_collection_mode_rc(ZEND_STRL("undefined"));
+    DDAPPSEC_G(enabled) = APPSEC_UNSET_STATE;
+    DDAPPSEC_G(active) = false;
+    DDAPPSEC_G(to_be_configured) = true;
+    DDAPPSEC_G(skip_rshutdown) = false;
 }
 
 void dd_appsec_rinit(void)
@@ -147,10 +151,14 @@ void dd_appsec_rinit(void)
     // Safety precaution
     DDAPPSEC_G(during_request_shutdown) = false;
 
-    dd_appsec_rinit_once();
-    _check_enabled();
+    dd_appsec_check_enabled();
 
     if (DDAPPSEC_G(enabled) == APPSEC_FULLY_DISABLED) {
+        return;
+    }
+    // Thread mode: the preload request has no sidecar, hence no helper.
+    if (UNEXPECTED(datadog_in_preload_request() && !DATADOG_G(sidecar))) {
+        DDAPPSEC_G(skip_rshutdown) = true;
         return;
     }
     DDAPPSEC_G(skip_rshutdown) = false;
@@ -204,7 +212,7 @@ void dd_appsec_minfo(void)
     php_info_print_table_end();
 }
 
-static void _check_enabled(void)
+void dd_appsec_check_enabled(void)
 {
     if (DDAPPSEC_G(enabled) != APPSEC_UNSET_STATE) {
         return;

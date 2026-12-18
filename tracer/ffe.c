@@ -252,6 +252,16 @@ void ddtrace_ffe_shutdown(void) {
     }
 }
 
+// The preload request resolved the configuration of the process that forks the workers; they resolve their own.
+void ddtrace_ffe_reset_after_preload(void) {
+    ddtrace_ffe_shutdown();
+    ddog_ffe_reset_config();
+    memset(&dd_ffe, 0, sizeof(dd_ffe));
+    atomic_store(&dd_ffe_diagnostics_reported, 0);
+    atomic_store(&dd_ffe_initialization_deadline_ns, 0);
+    atomic_store(&dd_ffe_initialization_pid, 0);
+}
+
 void ddtrace_ffe_handle_fork(void) {
     int64_t pid = (int64_t)getpid();
     int64_t owner = atomic_load(&dd_ffe_initialization_pid);

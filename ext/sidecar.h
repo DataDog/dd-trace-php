@@ -43,6 +43,7 @@ void datadog_sidecar_update_process_tags(void);
 void datadog_sidecar_refresh_user_service_defined(void);
 void datadog_sidecar_finalize(bool clear_application);
 void datadog_sidecar_shutdown(void);
+void datadog_sidecar_reset_after_preload(void);
 void datadog_force_new_instance_id(void);
 void datadog_sidecar_push_tag(ddog_Vec_Tag *vec, ddog_CharSlice key, ddog_CharSlice value);
 void datadog_sidecar_push_tags(ddog_Vec_Tag *vec, zval *tags);

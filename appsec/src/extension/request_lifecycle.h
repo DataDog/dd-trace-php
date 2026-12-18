@@ -13,6 +13,7 @@ bool dd_req_lifecycle_is_blocked(void);
 void dd_req_lifecycle_startup(void);
 void dd_req_lifecycle_rinit(bool force);
 void dd_req_lifecycle_rshutdown(bool ignore_verdict, bool force);
+void dd_req_lifecycle_reset_after_preload(void);
 
 enum request_stage {
     REQUEST_STAGE_REQUEST_BEGIN,

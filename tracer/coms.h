@@ -56,6 +56,8 @@ inline bool ddtrace_coms_is_stack_free(ddtrace_coms_stack_t *stack) {
 bool ddtrace_coms_buffer_data(uint32_t group_id, const char *data, size_t size);
 bool ddtrace_coms_minit(size_t initial_stack_size, size_t max_payload_size, size_t max_backlog_size);
 void ddtrace_coms_mshutdown(void);
+bool ddtrace_coms_is_initialized(void);
+bool ddtrace_coms_reset_after_preload(void);
 void ddtrace_coms_curl_shutdown(void);
 void ddtrace_coms_rshutdown(void);
 void ddtrace_coms_minit_proxy_env(void);

@@ -16,6 +16,7 @@ typedef enum {
 // Resolves the startup configuration once per process.
 void ddtrace_ffe_startup(void);
 void ddtrace_ffe_shutdown(void);
+void ddtrace_ffe_reset_after_preload(void);
 void ddtrace_ffe_handle_fork(void);
 bool ddtrace_ffe_enabled(void);
 bool ddtrace_ffe_remote_config_enabled(void);

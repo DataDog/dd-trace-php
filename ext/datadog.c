@@ -263,6 +263,26 @@ static void dd_clear_stale_date_tzcache(void);
 #ifdef TRACER
 static pthread_once_t dd_tracer_first_rinit_control = PTHREAD_ONCE_INIT;
 #endif
+static pthread_once_t dd_rinit_once_control = PTHREAD_ONCE_INIT;
+
+// opcache.preload runs a request in the process that later forks the workers or serves the
+// requests (e.g. the FPM master). It runs the once-only init, which its post-deactivate undoes.
+static bool dd_preload_request;
+
+static bool dd_is_preload_request(void) {
+#if PHP_VERSION_ID >= 80000
+    return php_during_module_startup();
+#elif PHP_VERSION_ID >= 70400
+    // php_during_module_startup() is not exported; OPcache sets this flag around the preload request.
+    return (CG(compiler_options) & ZEND_COMPILE_PRELOAD) != 0;
+#else
+    return false;
+#endif
+}
+
+bool datadog_in_preload_request(void) {
+    return dd_preload_request;
+}
 
 static bool dd_is_cli_autodisabled(const char *arg) {
     const char *slashend = strrchr(arg, '/');
@@ -286,6 +306,11 @@ static void datadog_activate(void) {
 
     if (!datadog_disable && datadog_has_excluded_module == true) {
         datadog_disable = 2;
+    }
+
+    // Process-global: write only when detected (ZTS).
+    if (UNEXPECTED(dd_is_preload_request())) {
+        dd_preload_request = true;
     }
 
 #ifdef SIDECAR
@@ -883,7 +908,81 @@ static void dd_rinit_once(void) {
 #endif
 }
 
-static pthread_once_t dd_rinit_once_control = PTHREAD_ONCE_INIT;
+#ifdef SIDECAR
+// Mirrors GSHUTDOWN: these are created on demand by the next RINIT, from its configuration.
+static void dd_drop_readers_after_preload(void) {
+    if (DATADOG_G(remote_config_state)) {
+        ddog_shutdown_remote_config(DATADOG_G(remote_config_state));
+        DATADOG_G(remote_config_state) = NULL;
+    }
+    if (DATADOG_G(agent_info_reader)) {
+        ddog_drop_agent_info_reader(DATADOG_G(agent_info_reader));
+        DATADOG_G(agent_info_reader) = NULL;
+    }
+    if (DATADOG_G(telemetry_buffer)) {
+        ddog_sidecar_telemetry_buffer_drop(DATADOG_G(telemetry_buffer));
+        DATADOG_G(telemetry_buffer) = NULL;
+    }
+    if (DATADOG_G(metrics_buffer)) {
+        ddog_sidecar_telemetry_buffer_drop(DATADOG_G(metrics_buffer));
+        DATADOG_G(metrics_buffer) = NULL;
+    }
+    if (DATADOG_G(telemetry_cache)) {
+        ddog_sidecar_telemetry_cache_drop(DATADOG_G(telemetry_cache));
+        DATADOG_G(telemetry_cache) = NULL;
+    }
+    zend_hash_clean(&DATADOG_G(git_metadata));
+}
+#endif
+
+// The preload request runs in the process that forks the workers or serves requests (FPM master, Apache parent, CLI).
+// The once-only init runs again after it: each of its steps must be idempotent or be undone here.
+static void dd_reset_once_state_after_preload(void) {
+    if (datadog_disable == 1) {
+        return;
+    }
+#ifdef APPSEC
+    if (datadog_appsec_initialized) {
+        // Before the transport drop. No goodbye: dropping the connection ends the helper's client.
+        dd_appsec_reset_after_preload();
+        LOG(DEBUG, "Preload teardown: reset AppSec connection, backoff and enablement");
+    }
+#endif
+#ifdef TRACER
+    bool tracer_reset = ddtrace_reset_after_preload();
+    LOG(DEBUG, "Preload teardown: reset tracer state%s", tracer_reset ? "" : "; the background sender is busy and keeps running");
+#endif
+#if defined(SIDECAR) && !defined(_WIN32)
+    bool crashtracker_disabled = datadog_crashtracker_reset_after_preload();
+    LOG(DEBUG, "Preload teardown: %s", crashtracker_disabled ? "disabled the crashtracker until the next init" : "no crashtracker to disable");
+#endif
+#if defined(__linux__) && defined(TRACER)
+    // As MINIT: a long-lived master must not advertise the preload request's tags.
+    datadog_publish_otel_process_context(DDOG_CHARSLICE_C(""));
+    LOG(DEBUG, "Preload teardown: published an empty OTel process context");
+#endif
+#ifdef SIDECAR
+    dd_drop_readers_after_preload();
+    LOG(DEBUG, "Preload teardown: dropped the remote config, agent info and telemetry readers");
+    datadog_sidecar_reset_after_preload();
+    LOG(DEBUG, "Preload teardown: closed the sidecar connection");
+#endif
+#ifdef TRACER
+    datadog_process_tags_mshutdown();
+    LOG(DEBUG, "Preload teardown: cleared the process tags");
+#endif
+    // Last log line: the error_log fd it goes to may be closed here.
+    LOG(DEBUG, "Preload teardown: closing the error_log fd and re-arming the once-only init");
+    datadog_log_reset_rinit_fd();
+
+    dd_activate_once_control = (pthread_once_t)PTHREAD_ONCE_INIT;
+    dd_rinit_once_control = (pthread_once_t)PTHREAD_ONCE_INIT;
+#ifdef TRACER
+    if (tracer_reset) {
+        dd_tracer_first_rinit_control = (pthread_once_t)PTHREAD_ONCE_INIT;
+    }
+#endif
+}
 
 static PHP_RINIT_FUNCTION(datadog) {
     UNUSED(module_number, type);
@@ -1074,6 +1173,12 @@ zend_result datadog_post_deactivate(void) {
     if (DATADOG_G(last_env_name)) {
         zend_string_release(DATADOG_G(last_env_name));
         DATADOG_G(last_env_name) = NULL;
+    }
+
+    // While logging and the configuration still work.
+    if (UNEXPECTED(dd_preload_request)) {
+        dd_reset_once_state_after_preload();
+        dd_preload_request = false;
     }
 
     // zai config may be accessed indirectly via other modules RSHUTDOWN, so delay this until the last possible time
