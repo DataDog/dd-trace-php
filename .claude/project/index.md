@@ -79,8 +79,8 @@ request crashes and is shared across language tracers. See
 - `DD_TRACE_SIDECAR_CONNECTION_MODE` = `auto` (default) | `subprocess` |
   `thread`. `auto` tries subprocess, falls back to thread.
 - **Thread mode is not `pcntl_fork()`-safe** — apps that fork must use
-  subprocess mode. There is no `docs/SIDECAR_CONNECTION_MODES.md`; the modes
-  are documented in comments in `ext/sidecar.c`.
+  subprocess mode. The modes are documented on their enum in
+  `ext/configuration.h`.
 
 **Rust integration.** `libdatadog/` compiles into the extension;
 `compile_rust.sh` (invoked from the Makefile) drives it. Minimize FFI surface;

@@ -72,7 +72,7 @@ Used before running tracer unit tests, .phpt tests, etc.:
 
 ```bash
 .claude/ci/dockerh --cache tracer-8.3-debug --overlayfs --php debug \
-  datadog/dd-trace-ci:php-8.3_bookworm-11 -- bash -c '
+  datadog/dd-trace-ci:php-8.3_bookworm-17 -- bash -c '
 set -e
 git submodule update --init libdatadog
 make -j$(nproc) all
@@ -118,7 +118,7 @@ Reproduces the `compile extension: debug` CI job exactly:
 
 ```bash
 .claude/ci/dockerh --cache tracer-8.3-debug --overlayfs --root \
-    datadog/dd-trace-ci:php-8.3_bookworm-11 \
+    datadog/dd-trace-ci:php-8.3_bookworm-17 \
     -e CI_COMMIT_SHA=$(git rev-parse HEAD) \
     -e CI_COMMIT_BRANCH=$(git rev-parse --abbrev-ref HEAD) \
     -e SHARED=1 \
@@ -136,7 +136,7 @@ enables `-fsanitize=address` in the Rust sidecar.
 ```bash
 .claude/ci/dockerh --cache tracer-8.3-asan --overlayfs \
   --php debug-zts-asan \
-  datadog/dd-trace-ci:php-8.3_bookworm-11 -- bash -c '
+  datadog/dd-trace-ci:php-8.3_bookworm-17 -- bash -c '
 set -e
 export COMPILE_ASAN=1
 make -j$(nproc) all
@@ -204,7 +204,7 @@ PHP extension directory; `make install_all_combined` additionally installs
 
 ```bash
 dockerh --cache profiler-8.3-nts --php nts \
-  datadog/dd-trace-ci:php-8.3_bookworm-11 -- bash -c '
+  datadog/dd-trace-ci:php-8.3_bookworm-17 -- bash -c '
 cd /project/dd-trace-php
 make compile_combined -j"$(nproc)"
 php -n -d extension=tmp/build_combined/modules/ddtrace.so --ri ddtrace
@@ -227,7 +227,7 @@ the combined release product. Do not co-load it with `ddtrace.so`:
 
 ```bash
 dockerh --cache profiler-8.3-nts-standalone --php nts \
-  datadog/dd-trace-ci:php-8.3_bookworm-11 -- bash -c '
+  datadog/dd-trace-ci:php-8.3_bookworm-17 -- bash -c '
 cd /project/dd-trace-php
 make compile_profiler -j"$(nproc)"
 php -n -d extension=tmp/build_profiler/modules/datadog-profiling.so --ri datadog-profiling
