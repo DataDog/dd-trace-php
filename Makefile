@@ -778,6 +778,7 @@ TEST_INTEGRATIONS_72 := \
 	test_integrations_deferred_loading \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
 	test_integrations_curl \
 	test_integrations_kafka \
 	test_integrations_memcache \
@@ -842,6 +843,7 @@ TEST_INTEGRATIONS_73 :=\
 	test_integrations_deferred_loading \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
 	test_integrations_curl \
 	test_integrations_kafka \
 	test_integrations_memcache \
@@ -905,6 +907,7 @@ TEST_INTEGRATIONS_74 := \
 	test_integrations_deferred_loading \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
 	test_integrations_curl \
 	test_integrations_kafka \
 	test_integrations_memcache \
@@ -976,6 +979,7 @@ TEST_INTEGRATIONS_80 := \
 	test_integrations_deferred_loading \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
 	test_integrations_curl \
 	test_integrations_kafka \
 	test_integrations_laminaslog2 \
@@ -1032,6 +1036,7 @@ TEST_WEB_80 := \
 TEST_INTEGRATIONS_81 := \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
 	test_integrations_curl \
 	test_integrations_deferred_loading \
 	test_integrations_kafka \
@@ -1092,6 +1097,8 @@ TEST_WEB_81 := \
 TEST_INTEGRATIONS_82 := \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
+	test_integrations_bref_latest \
 	test_integrations_curl \
 	test_integrations_deferred_loading \
 	test_integrations_kafka \
@@ -1161,6 +1168,8 @@ TEST_WEB_82 := \
 TEST_INTEGRATIONS_83 := \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
+	test_integrations_bref_latest \
 	test_integrations_curl \
 	test_integrations_deferred_loading \
 	test_integrations_kafka \
@@ -1225,6 +1234,8 @@ TEST_WEB_83 := \
 TEST_INTEGRATIONS_84 := \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
+	test_integrations_bref_latest \
 	test_integrations_curl \
 	test_integrations_deferred_loading \
 	test_integrations_kafka \
@@ -1275,6 +1286,8 @@ TEST_WEB_84 := \
 TEST_INTEGRATIONS_85 := \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
+	test_integrations_bref_latest \
 	test_integrations_curl \
 	test_integrations_deferred_loading \
 	test_integrations_kafka \
@@ -1320,6 +1333,8 @@ TEST_WEB_85 := \
 TEST_INTEGRATIONS_86 := \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
+	test_integrations_awssdk_latest \
+	test_integrations_bref_latest \
 	test_integrations_curl \
 	test_integrations_deferred_loading \
 	test_integrations_kafka \
@@ -1601,6 +1616,10 @@ test_integrations_openai_latest: global_test_run_dependencies tests/Integrations
 	$(eval TELEMETRY_ENABLED=1)
 	$(call run_tests_debug,tests/Integrations/OpenAI/Latest)
  	$(eval TELEMETRY_ENABLED=0)
+test_integrations_awssdk_latest: global_test_run_dependencies tests/Integrations/AwsSdk/Latest/composer.lock-php$(PHP_MAJOR_MINOR)
+	$(call run_tests_debug,tests/Integrations/AwsSdk/Latest)
+test_integrations_bref_latest: global_test_run_dependencies tests/Integrations/Bref/Latest/composer.lock-php$(PHP_MAJOR_MINOR)
+	$(call run_tests_debug,tests/Integrations/Bref/Latest)
 test_integrations_stripe_latest: global_test_run_dependencies tests/Integrations/Stripe/Latest/composer.lock-php$(PHP_MAJOR_MINOR)
 	$(call run_tests_debug,tests/Integrations/Stripe/Latest)
 test_integrations_pcntl: global_test_run_dependencies
