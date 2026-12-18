@@ -28,7 +28,9 @@ class BrefIntegration extends Integration
             static function (HookData $hook) {
                 if (!empty($hook->data['dsm_pathway_pushed'])) {
                     \DDTrace\Internal\dsm_pop_pathway();
-                    \dd_trace_synchronous_flush();
+                    if (AwsSdkIntegration::takeCheckpointRecorded()) {
+                        \dd_trace_synchronous_flush();
+                    }
                 }
             }
         );
@@ -49,7 +51,7 @@ class BrefIntegration extends Integration
             $queue = AwsSdkIntegration::lastSegment((string)($record['eventSourceARN'] ?? ''), ':');
             $attributes = self::messageAttributes($record['messageAttributes'] ?? null);
             $carrier = $attributes[AwsSdkIntegration::DSM_ATTRIBUTE] ?? null;
-            \DDTrace\Internal\dsm_set_checkpoint(
+            AwsSdkIntegration::setCheckpoint(
                 ['direction:in', 'topic:' . $queue, 'type:sqs'],
                 is_array($carrier) ? AwsSdkIntegration::dataStreamsContext($carrier) : null,
                 AwsSdkIntegration::messageSize(

@@ -4,6 +4,7 @@ namespace DDTrace\Tests\Integrations\Bref\Latest;
 
 use Bref\Context\Context;
 use Bref\Runtime\Invoker;
+use DDTrace\Integrations\AwsSdk\AwsSdkIntegration;
 use DDTrace\Tests\Common\IntegrationTestCase;
 
 class BrefTest extends IntegrationTestCase
@@ -14,6 +15,7 @@ class BrefTest extends IntegrationTestCase
     {
         parent::ddSetUp();
         self::putEnvAndReloadConfig(['DD_DATA_STREAMS_ENABLED=true']);
+        AwsSdkIntegration::takeCheckpointRecorded();
     }
 
     protected function ddTearDown()
@@ -225,14 +227,36 @@ class BrefTest extends IntegrationTestCase
         return $events;
     }
 
-    public function testEachInvocationIsFlushedAfterTheHandler()
+    public function testSqsInvocationIsFlushedAfterTheHandler()
+    {
+        $events = self::recordFlushes(function (callable $handler) {
+            self::invoke(['Records' => [self::record('orders', [])]], $handler);
+        });
+
+        $this->assertSame(['handler', 'flush'], $events);
+    }
+
+    public function testInvocationThatSendsToSqsIsFlushed()
+    {
+        $events = self::recordFlushes(function (callable $handler) {
+            self::invoke(['source' => 'aws.events'], function () use ($handler) {
+                $handler();
+                AwsSdkIntegration::setCheckpoint(self::OUT_NOTIFY, null, 0);
+            });
+        });
+
+        $this->assertSame(['handler', 'flush'], $events);
+    }
+
+    public function testInvocationWithoutCheckpointsIsNotFlushed()
     {
         $events = self::recordFlushes(function (callable $handler) {
             self::invoke(['Records' => [self::record('orders', [])]], $handler);
             self::invoke(['source' => 'aws.events'], $handler);
+            self::invoke(['Records' => [['eventSource' => 'aws:sns', 'Sns' => ['Message' => 'x']]]], $handler);
         });
 
-        $this->assertSame(['handler', 'flush', 'handler', 'flush'], $events);
+        $this->assertSame(['handler', 'flush', 'handler', 'handler'], $events);
     }
 
     public function testInvocationIsFlushedWhenTheHandlerThrows()

@@ -15,6 +15,8 @@ class AwsSdkIntegration extends Integration
     // Queues created before Aug 2025 keep 256 KiB even though SQS now allows up to 1 MiB.
     const SQS_LEGACY_QUEUE_MAX_PAYLOAD_BYTES = 262144;
 
+    private static $checkpointRecorded = false;
+
     public static function init(): int
     {
         \DDTrace\install_hook(
@@ -203,13 +205,13 @@ class AwsSdkIntegration extends Integration
             [$message['MessageGroupId'] ?? null, $message['MessageDeduplicationId'] ?? null]
         );
         $carrier[self::DSM_CONTEXT_KEY] = self::pathwayContextPlaceholder();
-        $sizeWithContext = $sizeWithoutContext + strlen('StringValue') + strlen(json_encode($carrier));
+        $sizeWithContext = $sizeWithoutContext + strlen('StringValue') + strlen(json_encode($carrier, JSON_UNESCAPED_SLASHES));
         if ($sizeWithContext > $budget) {
             self::setCheckpointWithoutContext($queue, $message);
             return null;
         }
 
-        $context = \DDTrace\Internal\dsm_set_checkpoint(
+        $context = self::setCheckpoint(
             ['direction:out', 'topic:' . $queue, 'type:sqs'],
             null,
             $sizeWithContext
@@ -219,7 +221,7 @@ class AwsSdkIntegration extends Integration
         }
 
         $carrier[self::DSM_CONTEXT_KEY] = $context;
-        $attributes[self::DSM_ATTRIBUTE]['StringValue'] = json_encode($carrier);
+        $attributes[self::DSM_ATTRIBUTE]['StringValue'] = json_encode($carrier, JSON_UNESCAPED_SLASHES);
         $message['MessageAttributes'] = $attributes;
         if (self::sqsSize($message) > $budget) {
             return null;
@@ -227,9 +229,25 @@ class AwsSdkIntegration extends Integration
         return $attributes;
     }
 
+    public static function setCheckpoint(array $edgeTags, ?string $context, int $payloadSize)
+    {
+        $result = \DDTrace\Internal\dsm_set_checkpoint($edgeTags, $context, $payloadSize);
+        if ($result !== null) {
+            self::$checkpointRecorded = true;
+        }
+        return $result;
+    }
+
+    public static function takeCheckpointRecorded(): bool
+    {
+        $recorded = self::$checkpointRecorded;
+        self::$checkpointRecorded = false;
+        return $recorded;
+    }
+
     private static function setCheckpointWithoutContext(string $queue, array $message)
     {
-        \DDTrace\Internal\dsm_set_checkpoint(
+        self::setCheckpoint(
             ['direction:out', 'topic:' . $queue, 'type:sqs'],
             null,
             self::sqsSize($message)
