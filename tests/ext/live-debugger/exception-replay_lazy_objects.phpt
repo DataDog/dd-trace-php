@@ -50,12 +50,13 @@ $real = $reflector->newLazyProxy(function () {
 });
 $reflector->initializeLazyObject($real);
 
-function foo(Entity $ghost, Entity $proxy, Entity $real) {
+// A name of its own: the exception hash must differ from other tests', or the rate limiter can drop this capture.
+function capture_lazy_objects(Entity $ghost, Entity $proxy, Entity $real) {
     throw new Exception("test");
 }
 
 try {
-    foo($ghost, $proxy, $real);
+    capture_lazy_objects($ghost, $proxy, $real);
 } catch (Exception $e) {
     $span = \DDTrace\start_span();
     $span->exception = $e;
@@ -75,7 +76,7 @@ $dlr = new DebuggerLogReplayer;
 $log = $dlr->waitForDebuggerDataAndReplay();
 foreach (json_decode($log["body"], true) as $entry) {
     $snapshot = $entry["debugger"]["snapshot"];
-    if (($snapshot["probe"]["location"]["method"] ?? null) === "foo") {
+    if (($snapshot["probe"]["location"]["method"] ?? null) === "capture_lazy_objects") {
         $args = $snapshot["captures"]["return"]["arguments"];
         ksort_recursive($args);
         foreach ($args as $name => $arg) {
