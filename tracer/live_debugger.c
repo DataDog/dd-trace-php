@@ -1684,6 +1684,15 @@ static const void *dd_eval_fetch_nested(void *ctx, const void *container_ptr, st
             } else {
                 return ddog_EVALUATOR_RESULT_INVALID;
             }
+#if PHP_VERSION_ID >= 80400
+            if (zend_object_is_lazy(Z_OBJ_P(container))) {
+                // Never run an initializer: read only the properties that already exist (for an initialized proxy, those of
+                // its real instance, which may have been reset to lazy since).
+                zval *ret = zend_hash_find_ind(zend_get_properties_no_lazy_init(Z_OBJ_P(container)), prop ? prop->name : prop_name);
+                zend_string_release(prop_name);
+                return ret;
+            }
+#endif
             zval rv;
             uint32_t *guard, orig_guard;
             if (Z_OBJCE_P(container)->ce_flags & ZEND_ACC_USE_GUARDS) {
@@ -1839,7 +1848,7 @@ static uintptr_t dd_eval_length(void *ctx, const void *zvp) {
                 EG(exception) = ex;
             }
 
-            return zend_array_count(Z_OBJPROP_P(zv));
+            return zend_array_count(ddtrace_get_properties_no_lazy_init(zv));
 
         case IS_STRING:
             return Z_STRLEN_P(zv);
@@ -1937,7 +1946,7 @@ static ddog_VoidCollection dd_eval_try_enumerate(void *ctx, const void *zvp) {
                 collection.count = idx;
                 return collection;
             }
-            values = Z_OBJPROP_P(zv);
+            values = ddtrace_get_properties_no_lazy_init(zv);
             break;
 
         default: ;
@@ -2090,7 +2099,7 @@ static void dd_stringify_zval(const zval *zv, smart_str *str, const ddog_Capture
 #else
                     zend_get_properties_for((zval *)zv, ZEND_PROP_PURPOSE_DEBUG)
 #endif
-                    : Z_OBJPROP_P(zv);
+                    : ddtrace_get_properties_no_lazy_init(zv);
             if (!ht) {  // e.g. SensitiveParameterValue exposes no properties
                 smart_str_appendc(str, '}');
                 break;
