@@ -417,8 +417,11 @@ struct _writer_loop_data_t {
     _Atomic(bool) running, starting_up;
     _Atomic(pid_t) current_pid;
     _Atomic(bool) shutdown_when_idle, suspended, sending, allocate_new_stacks;
-    _Atomic(uint32_t) flush_interval, request_counter, flush_processed_stacks_total, writer_cycle,
+    _Atomic(uint32_t) flush_interval, request_counter, flush_processed_stacks_total,
         requests_since_last_flush;
+    // Synchronous flush tickets: flush_requested is the last ticket handed out, flush_completed the last one whose
+    // data the writer has sent.
+    _Atomic(uint32_t) flush_requested, flush_completed;
 };
 
 static struct _writer_loop_data_t global_writer = {.thread = NULL,
@@ -1117,7 +1120,7 @@ static void dd_signal_writer_finished(struct _writer_loop_data_t *writer) {
 static void dd_signal_data_processed(struct _writer_loop_data_t *writer) {
     if (writer->thread) {
         pthread_mutex_lock(&writer->thread->finished_flush_mutex);
-        pthread_cond_signal(&writer->thread->finished_flush_condition);
+        pthread_cond_broadcast(&writer->thread->finished_flush_condition);
         pthread_mutex_unlock(&writer->thread->finished_flush_mutex);
     }
 }
@@ -1182,15 +1185,17 @@ static void *dd_writer_loop(void *_) {
     dd_signal_writer_started(writer);
 
     do {
-        atomic_fetch_add(&writer->writer_cycle, 1);
         uint32_t interval = atomic_load(&writer->flush_interval);
         // fprintf(stderr, "interval %lu\n", interval);
         if (interval > 0) {
             struct timespec wait_deadline = dd_deadline_in_ms(interval);
             if (writer->thread) {
                 pthread_mutex_lock(&writer->thread->interval_flush_mutex);
-                pthread_cond_timedwait(&writer->thread->interval_flush_condition, &writer->thread->interval_flush_mutex,
-                                       &wait_deadline);
+                // A synchronous flush may have signalled before this wait began.
+                if (atomic_load(&writer->flush_requested) == atomic_load(&writer->flush_completed)) {
+                    pthread_cond_timedwait(&writer->thread->interval_flush_condition,
+                                           &writer->thread->interval_flush_mutex, &wait_deadline);
+                }
                 pthread_mutex_unlock(&writer->thread->interval_flush_mutex);
             }
         }
@@ -1200,6 +1205,9 @@ static void *dd_writer_loop(void *_) {
         }
 
         atomic_store(&writer->requests_since_last_flush, 0);
+
+        // Snapshot before rotating, so these tickets only cover data buffered before the rotation.
+        uint32_t flush_requested = atomic_load(&writer->flush_requested);
 
         ddtrace_coms_stack_t **stack = &writer->tmp_stack;
         ddtrace_coms_threadsafe_rotate_stack(atomic_load(&writer->allocate_new_stacks),
@@ -1244,6 +1252,8 @@ static void *dd_writer_loop(void *_) {
         } else if (atomic_load(&writer->shutdown_when_idle)) {
             running = false;
         }
+
+        atomic_store(&writer->flush_completed, flush_requested);
 
         ddtrace_telemetry_send_trace_api_metrics(metrics);
         dd_signal_data_processed(writer);
@@ -1304,7 +1314,11 @@ static bool dd_coms_start_writer(void) {
     writer->thread = thread;
     writer->set_secbit = get_global_DD_TRACE_RETAIN_THREAD_CAPABILITIES();
     atomic_store(&writer->starting_up, true);
-    return pthread_create(&thread->self, NULL, &dd_writer_loop, NULL) == 0;
+    if (pthread_create(&thread->self, NULL, &dd_writer_loop, NULL) != 0) {
+        atomic_store(&writer->starting_up, false);
+        return false;
+    }
+    return true;
 }
 
 bool ddtrace_coms_restart_writer(void) {
@@ -1503,20 +1517,18 @@ bool ddtrace_coms_synchronous_flush(uint32_t timeout) {
         return false;
     }
 
-    uint32_t previous_writer_cycle = atomic_load(&writer->writer_cycle);
     uint32_t previous_processed_stacks_total = atomic_load(&writer->flush_processed_stacks_total);
-    int64_t old_flush_interval = atomic_load(&writer->flush_interval);
 
-    // Flush promptly while letting the waiting thread reacquire the mutex.
-    // A zero interval can starve it while the writer continuously loops.
-    atomic_store(&writer->flush_interval, 1);
+    // Wait until the writer has completed this ticket, i.e. sent the data buffered before this call.
+    uint32_t ticket = atomic_fetch_add(&writer->flush_requested, 1) + 1;
 
     pthread_mutex_lock(&writer->thread->finished_flush_mutex);
     ddtrace_coms_trigger_writer_flush();
 
-    while (previous_writer_cycle == atomic_load(&writer->writer_cycle)) {
-        if (!atomic_load(&writer->running) || !writer->thread) {
-            // writer stopped there is no way the counter will be increaseed
+    while ((int32_t)(atomic_load(&writer->flush_completed) - ticket) < 0) {
+        // A writer still starting up (e.g. it was created by this request's RINIT) will handle the ticket.
+        if (!writer->thread || (!atomic_load(&writer->running) && !atomic_load(&writer->starting_up))) {
+            // writer stopped, nothing will complete the ticket
             break;
         }
         struct timespec deadline = dd_deadline_in_ms(timeout);
@@ -1524,9 +1536,6 @@ bool ddtrace_coms_synchronous_flush(uint32_t timeout) {
                                &deadline);
     }
     pthread_mutex_unlock(&writer->thread->finished_flush_mutex);
-
-    // restore the flush interval
-    atomic_store(&writer->flush_interval, old_flush_interval);
 
     uint32_t processed_stacks_total =
         atomic_load(&writer->flush_processed_stacks_total) - previous_processed_stacks_total;
