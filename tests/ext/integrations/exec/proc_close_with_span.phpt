@@ -49,11 +49,9 @@ echo "$failedCloses proc_close() calls returned -1, $warnings warnings\n";
 
 // Make sure that the processes were actually traced
 $exitCodes = [];
-foreach (dd_trace_serialize_closed_spans()['chunks'] as $chunk) {
-    foreach ($chunk['spans'] as $span) {
-        if ($span['name'] === 'command_execution') {
-            $exitCodes[] = $span['attributes']['cmd.exit_code'] ?? 'none';
-        }
+foreach (dd_trace_serialize_closed_spans() as $span) {
+    if ($span['name'] === 'command_execution') {
+        $exitCodes[] = $span['meta']['cmd.exit_code'] ?? 'none';
     }
 }
 echo count($exitCodes) === $iterations ? "all" : count($exitCodes) . "/$iterations", " processes traced\n";
