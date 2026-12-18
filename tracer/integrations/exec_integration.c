@@ -205,7 +205,13 @@ PHP_FUNCTION(DDTrace_Integrations_Exec_proc_assoc_span) {
 
     php_process_handle *proc_h = Z_RES_P(zres)->ptr;
 
-    dd_proc_span *proc_span = emalloc(sizeof *proc_span);
+    /* proc_span is stored in the pipes array of the proc resource. Since PHP
+     * 8.4.29, 8.5.14 and 8.6.1 (php/php-src@5da200e), PHP reads every entry
+     * of that array as a php_stream to check its flags for
+     * PHP_STREAM_FLAG_NO_FCLOSE. Allocate it with at least the size of a
+     * php_stream and zero it, so that read stays in bounds and finds no flags
+     * set. */
+    dd_proc_span *proc_span = ecalloc(1, sizeof(union { dd_proc_span; php_stream; }));
     proc_span->span = span;
     GC_ADDREF(span);
     proc_span->child = proc_h->child;
