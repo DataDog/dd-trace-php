@@ -583,7 +583,8 @@ foreach ($profiler_minor_major_targets as $version) {
     - .gitlab/run_php_language_tests.sh
   after_script:
     - .gitlab/collect-crashes.sh --search /usr/local/src/php
-    - .gitlab/silent-upload-junit-to-datadog.sh "test.source.file:profiling/"
+    # Prefix suite names to separate profiler fingerprints from tracer runs and keep test.codeowners stable.
+    - JUNIT_SUITE_PREFIX="profiling." .gitlab/silent-upload-junit-to-datadog.sh "test.source.file:profiling/"
   artifacts:
     when: always
     paths:
