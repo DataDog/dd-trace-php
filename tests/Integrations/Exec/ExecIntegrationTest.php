@@ -2,6 +2,7 @@
 
 namespace DDTrace\Tests\Integrations\Exec;
 
+use DDTrace\Integrations\Exec\ExecIntegration;
 use DDTrace\Tests\Common\IntegrationTestCase;
 use DDTrace\Tests\Common\SpanAssertion;
 use PHPUnit\Util\Exception;
@@ -17,6 +18,10 @@ class ExecIntegrationTest extends IntegrationTestCase
         parent::ddSetUp();
         if (strtoupper(substr(PHP_OS, 0, 3)) !== 'LIN') {
             $this->markTestSkipped('This test is skipped on non-Linux systems.');
+        }
+        if (!ExecIntegration::isSupportedPhpVersion(PHP_VERSION_ID)) {
+            // covered by tests/ext/integrations/exec/disabled_on_affected_php_versions.phpt
+            $this->markTestSkipped('The exec integration is disabled on this PHP version (#4650).');
         }
     }
 
