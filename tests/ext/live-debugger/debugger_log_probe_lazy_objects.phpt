@@ -24,7 +24,7 @@ class Entity {
 }
 
 class Repository {
-    function load(Entity $entity, Entity $proxy, Entity $real) {
+    function load(Entity $entity, Entity $proxy, Entity $real, Entity $reset) {
         return true;
     }
 }
@@ -54,6 +54,19 @@ $real = $reflector->newLazyProxy(function () {
 });
 $reflector->initializeLazyObject($real);
 
+// An initialized proxy whose real instance was reset to lazy since
+$resetInstance = null;
+$reset = $reflector->newLazyProxy(function () use (&$resetInstance) {
+    $resetInstance = new Entity;
+    $resetInstance->name = "reset";
+    return $resetInstance;
+});
+$reflector->initializeLazyObject($reset);
+$reflector->resetAsLazyGhost($resetInstance, function () use (&$initialized) {
+    $initialized[] = "reset";
+    throw new RuntimeException("initializer must not run");
+});
+
 await_probe_installation(function () {
     build_log_probe([
         "where" => ["typeName" => "Repository", "methodName" => "load"],
@@ -67,13 +80,14 @@ await_probe_installation(function () {
             ["str" => " proxy.id="], ["json" => ["getmember" => [["ref" => "proxy"], "id"]]],
             ["str" => " real="], ["json" => ["ref" => "real"]],
             ["str" => " real.name="], ["json" => ["getmember" => [["ref" => "real"], "name"]]],
+            ["str" => " reset.name="], ["json" => ["getmember" => [["ref" => "reset"], "name"]]],
         ],
     ]);
 
     \DDTrace\start_span(); // submit span data
 });
 
-var_dump((new Repository)->load($entity, $proxy, $real));
+var_dump((new Repository)->load($entity, $proxy, $real, $reset));
 
 $lines = [];
 foreach (await_debugger_data(2)["snapshots"] as $logs) {
@@ -90,6 +104,7 @@ echo implode("\n", $lines), "\n";
 var_dump($initialized);
 var_dump($reflector->isUninitializedLazyObject($entity));
 var_dump($reflector->isUninitializedLazyObject($proxy));
+var_dump($reflector->isUninitializedLazyObject($resetInstance));
 
 ?>
 --CLEAN--
@@ -100,10 +115,12 @@ reset_request_replayer();
 --EXPECT--
 bool(true)
 Evaluation errors for probe id 1
-entity=(Entity){name: null, id: 7} len=1 name=UNDEFINED id=7 any=true proxy=(Entity){name: null, id: null} proxy.id=UNDEFINED real=(Entity){name: real, id: 3} real.name=real
+entity=(Entity){name: null, id: 7} len=1 name=UNDEFINED id=7 any=true proxy=(Entity){name: null, id: null} proxy.id=UNDEFINED real=(Entity){name: real, id: 3} real.name=real reset.name=UNDEFINED
 error: entity.name: Could not fetch property "name" on entity (evaluated to (Entity){name: null, id: 7})
 error: proxy.id: Could not fetch property "id" on proxy (evaluated to (Entity){name: null, id: null})
+error: reset.name: Could not fetch property "name" on reset (evaluated to (Entity){name: null, id: null})
 array(0) {
 }
+bool(true)
 bool(true)
 bool(true)

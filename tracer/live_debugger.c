@@ -1684,31 +1684,28 @@ static const void *dd_eval_fetch_nested(void *ctx, const void *container_ptr, st
             } else {
                 return ddog_EVALUATOR_RESULT_INVALID;
             }
-            zend_object *obj = Z_OBJ_P(container);
 #if PHP_VERSION_ID >= 80400
-            if (zend_object_is_lazy(obj)) {
-                if (!zend_lazy_object_initialized(obj)) {
-                    // Only properties set without initialization exist yet; reading any other one would run the initializer.
-                    zval *ret = zend_hash_find_ind(zend_get_properties_no_lazy_init(obj), prop ? prop->name : prop_name);
-                    zend_string_release(prop_name);
-                    return ret;
-                }
-                obj = zend_lazy_object_init(obj); // an initialized proxy: its real instance
+            if (zend_object_is_lazy(Z_OBJ_P(container))) {
+                // Never run an initializer: read only the properties that already exist (for an initialized proxy, those of
+                // its real instance, which may have been reset to lazy since).
+                zval *ret = zend_hash_find_ind(zend_get_properties_no_lazy_init(Z_OBJ_P(container)), prop ? prop->name : prop_name);
+                zend_string_release(prop_name);
+                return ret;
             }
 #endif
             zval rv;
             uint32_t *guard, orig_guard;
-            if (obj->ce->ce_flags & ZEND_ACC_USE_GUARDS) {
-                guard = zend_get_property_guard(obj, prop_name);
+            if (Z_OBJCE_P(container)->ce_flags & ZEND_ACC_USE_GUARDS) {
+                guard = zend_get_property_guard(Z_OBJ_P(container), prop_name);
                 orig_guard = *guard;
                 *guard |= ZEND_GUARD_PROPERTY_MASK; // bypass __magicMethods
             } else {
                 guard = NULL;
             }
 #if PHP_VERSION_ID < 80000
-            zval *ret = zend_read_property_ex(prop ? prop->ce : obj->ce, container, prop_name, 1, &rv);
+            zval *ret = zend_read_property_ex(prop ? prop->ce : Z_OBJCE_P(container), container, prop_name, 1, &rv);
 #else
-            zval *ret = zend_read_property_ex(prop ? prop->ce : obj->ce, obj, prop_name, 1, &rv);
+            zval *ret = zend_read_property_ex(prop ? prop->ce : Z_OBJCE_P(container), Z_OBJ_P(container), prop_name, 1, &rv);
 #endif
             if (guard) {
                 *guard = orig_guard;
