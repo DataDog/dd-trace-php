@@ -6,6 +6,7 @@ extern "C" {
 }
 
 #include "zai_tests_common.hpp"
+#include <thread>
 
 typedef enum {
     EXT_CFG_INI_FOO_BOOL,
@@ -653,27 +654,63 @@ TEA_TEST_CASE_BARE("config/ini", "second consumer extension causes original_on_m
 })
 
 TEA_TEST_CASE_BARE("config/ini", "reloading across mshutdown resets runtime and first-rinit state", {
+    // Run each SAPI lifecycle on a fresh OS thread: FrankenPHP spawns a new php-main thread on
+    // reload, and PHP 7.0/7.1 ZTS does not clear libphp7's hidden _tsrm_ls_cache in tsrm_shutdown().
     for (int round = 0; round < 2; round++) {
-        REQUIRE(tea_sapi_sinit());
-        ext_zai_config_ctor(PHP_MINIT(zai_config_ini));
-        if (round == 0) {
-            REQUIRE(tea_sapi_append_system_ini_entry("zai_config.INI_FOO_BOOL", "0"));
-        }
-        REQUIRE(tea_sapi_minit());
-        REQUIRE(!zai_config_is_initialized());
-        REQUIRE(!zai_config_first_rinit_done);
+        bool sinit_ok = false;
+        bool ini_ok = true;
+        bool minit_ok = false;
+        bool pre_req_uninit = false;
+        bool pre_req_no_first_rinit = false;
+        bool rinit_ok = false;
+        bool in_req_init = false;
+        bool in_req_first_rinit = false;
+        int value_type = IS_UNDEF;
+        bool post_req_uninit = false;
+        bool post_mshutdown_no_first_rinit = false;
 
-        REQUEST_BEGIN()
-        REQUIRE(zai_config_is_initialized());
-        REQUIRE(zai_config_first_rinit_done);
-        zval *value = zai_config_get_value(EXT_CFG_INI_FOO_BOOL);
-        REQUIRE(value != NULL);
-        REQUIRE(Z_TYPE_P(value) == (round == 0 ? IS_FALSE : IS_TRUE));
-        REQUEST_END()
+        std::thread lifecycle([&]() {
+            sinit_ok = ::tea_sapi_sinit();
+            if (!sinit_ok) return;
 
-        REQUIRE(!zai_config_is_initialized());
-        tea_sapi_mshutdown();
-        REQUIRE(!zai_config_first_rinit_done);
-        tea_sapi_sshutdown();
+            ext_zai_config_ctor(PHP_MINIT(zai_config_ini));
+            if (round == 0) {
+                ini_ok = ::tea_sapi_append_system_ini_entry("zai_config.INI_FOO_BOOL", "0");
+            }
+            minit_ok = ::tea_sapi_minit();
+            if (!minit_ok) return;
+
+            pre_req_uninit = !zai_config_is_initialized();
+            pre_req_no_first_rinit = !zai_config_first_rinit_done;
+
+            rinit_ok = ::tea_sapi_rinit();
+            if (rinit_ok) {
+                in_req_init = zai_config_is_initialized();
+                in_req_first_rinit = zai_config_first_rinit_done;
+                zval *value = zai_config_get_value(EXT_CFG_INI_FOO_BOOL);
+                if (value != NULL) {
+                    value_type = Z_TYPE_P(value);
+                }
+                ::tea_sapi_rshutdown();
+            }
+
+            post_req_uninit = !zai_config_is_initialized();
+            ::tea_sapi_mshutdown();
+            post_mshutdown_no_first_rinit = !zai_config_first_rinit_done;
+            ::tea_sapi_sshutdown();
+        });
+        lifecycle.join();
+
+        REQUIRE(sinit_ok);
+        REQUIRE(ini_ok);
+        REQUIRE(minit_ok);
+        REQUIRE(pre_req_uninit);
+        REQUIRE(pre_req_no_first_rinit);
+        REQUIRE(rinit_ok);
+        REQUIRE(in_req_init);
+        REQUIRE(in_req_first_rinit);
+        REQUIRE(value_type == (round == 0 ? IS_FALSE : IS_TRUE));
+        REQUIRE(post_req_uninit);
+        REQUIRE(post_mshutdown_no_first_rinit);
     }
 })
