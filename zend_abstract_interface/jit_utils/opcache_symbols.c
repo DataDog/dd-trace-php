@@ -25,6 +25,8 @@ bool zai_jit_opcache_loaded(void) { return opcache_loaded; }
 
 /* Save the handle in MINIT before OPcache startup clears it. */
 void zai_jit_minit(void) {
+    opcache_loaded = false;
+    opcache_handle = NULL;
     zend_llist_apply(&zend_extensions, zai_jit_find_opcache_handle);
 }
 

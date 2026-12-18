@@ -13,7 +13,8 @@
 static void (*env_to_ini_name)(zai_str env_name, zai_config_name *ini_name);
 static bool is_fpm = false;
 #if ZTS
-ZEND_TLS bool inis_synchronized;
+static uint32_t ini_sync_generation = 1;
+ZEND_TLS uint32_t inis_synchronized_generation;
 #endif
 
 static bool zai_config_generate_ini_name(zai_str name, zai_config_name *ini_name) {
@@ -398,7 +399,7 @@ void zai_config_ini_rinit(void) {
 
 #if ZTS
     // Skip during preloading, in that case EG(ini_directives) is the actual source of truth (NTS-like)
-    if (env_to_ini_name && !inis_synchronized && zai_config_first_rinit_done && !in_startup) {
+    if (env_to_ini_name && inis_synchronized_generation != ini_sync_generation && zai_config_first_rinit_done && !in_startup) {
         for (uint16_t i = 0; i < zai_config_memoized_entries_count; ++i) {
             zai_config_memoized_entry *memoized = &zai_config_memoized_entries[i];
             if (!memoized->original_on_modify) {
@@ -436,7 +437,7 @@ void zai_config_ini_rinit(void) {
             }
         }
         // We need to do this copying just once - once after zai_config_first_rinit_done.
-        inis_synchronized = true;
+        inis_synchronized_generation = ini_sync_generation;
     }
 #endif
 
@@ -509,7 +510,7 @@ void zai_config_ini_mshutdown(void) {
         tsrm_set_new_thread_end_handler(original_thread_end_handler);
         original_thread_end_handler = NULL;
     }
-    inis_synchronized = false;
+    ini_sync_generation++;
 #endif
     env_to_ini_name = NULL;
 }

@@ -132,7 +132,8 @@ static void zai_config_find_and_set_value(zai_config_memoized_entry *memoized, z
 
 static void zai_config_copy_name(zai_config_name *dest, zai_str src) {
     assert((src.len < ZAI_CONFIG_NAME_BUFSIZ) && "Name length greater than the buffer size");
-    strncpy(dest->ptr, src.ptr, src.len);
+    memcpy(dest->ptr, src.ptr, src.len);
+    dest->ptr[src.len] = '\0';
     dest->len = src.len;
 }
 
@@ -142,6 +143,7 @@ static zai_config_memoized_entry *zai_config_memoize_entry(zai_config_entry *ent
            "Number of aliases + name are greater than ZAI_CONFIG_NAMES_COUNT_MAX");
 
     zai_config_memoized_entry *memoized = &zai_config_memoized_entries[entry->id];
+    *memoized = (zai_config_memoized_entry){0};
 
     zai_config_copy_name(&memoized->names[0], entry->name);
     for (uint8_t i = 0; i < entry->aliases_count; i++) {

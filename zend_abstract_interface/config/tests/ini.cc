@@ -656,6 +656,9 @@ TEA_TEST_CASE_BARE("config/ini", "reloading across mshutdown resets runtime and 
     for (int round = 0; round < 2; round++) {
         REQUIRE(tea_sapi_sinit());
         ext_zai_config_ctor(PHP_MINIT(zai_config_ini));
+        if (round == 0) {
+            REQUIRE(tea_sapi_append_system_ini_entry("zai_config.INI_FOO_BOOL", "0"));
+        }
         REQUIRE(tea_sapi_minit());
         REQUIRE(!zai_config_is_initialized());
         REQUIRE(!zai_config_first_rinit_done);
@@ -665,7 +668,7 @@ TEA_TEST_CASE_BARE("config/ini", "reloading across mshutdown resets runtime and 
         REQUIRE(zai_config_first_rinit_done);
         zval *value = zai_config_get_value(EXT_CFG_INI_FOO_BOOL);
         REQUIRE(value != NULL);
-        REQUIRE(Z_TYPE_P(value) == IS_FALSE);
+        REQUIRE(Z_TYPE_P(value) == (round == 0 ? IS_FALSE : IS_TRUE));
         REQUEST_END()
 
         REQUIRE(!zai_config_is_initialized());

@@ -419,6 +419,12 @@ void ddtrace_autoload_rinit(void) {
 #endif
 
 void ddtrace_autoload_minit(void) {
+#if PHP_VERSION_ID >= 70400
+    dd_api_is_preloaded = false;
+    dd_otel_is_preloaded = false;
+    dd_legacy_tracer_is_preloaded = false;
+    dd_openfeature_is_preloaded = false;
+#endif
 #if PHP_VERSION_ID >= 80000
     dd_prev_autoloader = zend_autoload;
     zend_autoload = dd_perform_autoload;

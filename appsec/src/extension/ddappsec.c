@@ -134,20 +134,13 @@ void dd_appsec_mshutdown(void)
 
 void dd_appsec_zend_startup(void) { dd_request_abort_zend_ext_startup(); }
 
-static void _rinit_once(void) { _check_enabled(); }
-
-void dd_appsec_rinit_once(void)
-{
-    static pthread_once_t _rinit_once_control = PTHREAD_ONCE_INIT;
-    pthread_once(&_rinit_once_control, _rinit_once);
-}
+void dd_appsec_rinit_once(void) { _check_enabled(); }
 
 void dd_appsec_rinit(void)
 {
     // Safety precaution
     DDAPPSEC_G(during_request_shutdown) = false;
 
-    dd_appsec_rinit_once();
     _check_enabled();
 
     if (DDAPPSEC_G(enabled) == APPSEC_FULLY_DISABLED) {
