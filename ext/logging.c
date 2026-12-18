@@ -16,14 +16,15 @@
 
 
 static void dd_log_set_level(bool debug) {
-    bool once = runtime_config_first_init ? get_DD_TRACE_ONCE_LOGS() : get_global_DD_TRACE_ONCE_LOGS();
+    bool runtime_initialized = zai_config_is_initialized();
+    bool once = runtime_initialized ? get_DD_TRACE_ONCE_LOGS() : get_global_DD_TRACE_ONCE_LOGS();
     if (debug) {
-        if (strcmp("cli", sapi_module.name) != 0 && (runtime_config_first_init ? get_DD_TRACE_STARTUP_LOGS() : get_global_DD_TRACE_STARTUP_LOGS())) {
+        if (strcmp("cli", sapi_module.name) != 0 && (runtime_initialized ? get_DD_TRACE_STARTUP_LOGS() : get_global_DD_TRACE_STARTUP_LOGS())) {
             ddog_set_log_level(DDOG_CHARSLICE_C("debug"), once);
         } else {
             ddog_set_log_level(DDOG_CHARSLICE_C("debug,startup=error"), once);
         }
-    } else if (runtime_config_first_init) {
+    } else if (runtime_initialized) {
         ddog_set_log_level(dd_zend_string_to_CharSlice(get_DD_TRACE_LOG_LEVEL()), once);
     } else if (zend_string_equals_literal_ci(Z_STR(zai_config_memoized_entries[DATADOG_CONFIG_DD_TRACE_LOG_LEVEL].decoded_value), "error")) {
         ddog_set_error_log_level(once); // optimized handling without parsing
@@ -254,11 +255,12 @@ bool datadog_alter_dd_trace_debug(zval *old_value, zval *new_value, zend_string 
 
 bool datadog_alter_dd_trace_log_level(zval *old_value, zval *new_value, zend_string *new_str) {
     UNUSED(old_value, new_str);
-    if (runtime_config_first_init ? get_DD_TRACE_DEBUG() : get_global_DD_TRACE_DEBUG()) {
+    bool runtime_initialized = zai_config_is_initialized();
+    if (runtime_initialized ? get_DD_TRACE_DEBUG() : get_global_DD_TRACE_DEBUG()) {
         return true;
     }
 
-    ddog_set_log_level(dd_zend_string_to_CharSlice(Z_STR_P(new_value)), runtime_config_first_init ? get_DD_TRACE_ONCE_LOGS() : get_global_DD_TRACE_ONCE_LOGS());
+    ddog_set_log_level(dd_zend_string_to_CharSlice(Z_STR_P(new_value)), runtime_initialized ? get_DD_TRACE_ONCE_LOGS() : get_global_DD_TRACE_ONCE_LOGS());
 
     return true;
 }

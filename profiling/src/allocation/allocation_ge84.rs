@@ -6,7 +6,6 @@ use core::ptr::{self, NonNull};
 use libc::{c_char, c_int, c_void, size_t};
 use log::{debug, trace, warn};
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::LazyLock;
 
 #[cfg(php_zts)]
 use crate::profiling::allocation::current_execute_data_from_cache;
@@ -86,12 +85,10 @@ fn alloc_prof_needs_disabled_for_jit(version: u32) -> bool {
     (80400..80407).contains(&version)
 }
 
-static JIT_ENABLED: LazyLock<bool> = LazyLock::new(|| unsafe { zend::ddog_php_jit_enabled() });
-
 pub fn first_rinit_should_disable_due_to_jit() -> bool {
     NEEDS_RUN_TIME_CHECK_FOR_ENABLED_JIT
         && alloc_prof_needs_disabled_for_jit(crate::profiling::RUNTIME_PHP_VERSION_ID.load(Relaxed))
-        && *JIT_ENABLED
+        && unsafe { zend::ddog_php_jit_enabled() }
 }
 
 pub fn alloc_prof_rinit(heap_live_enabled: bool) {

@@ -396,6 +396,7 @@ void *opcache_handle = NULL;
 // MINIT phase. You as the caller has to make sure to only call this function
 // during MINIT and not later.
 void ddog_php_opcache_init_handle() {
+    opcache_handle = NULL;
 #if PHP_VERSION_ID < 80500 // 8.5+ has OPcache built in, without a handle: see ddog_php_jit_enabled()
     const zend_llist *list = &zend_extensions;
     zend_extension *maybe_opcache = NULL;
