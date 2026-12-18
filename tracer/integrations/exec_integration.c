@@ -19,26 +19,7 @@
 typedef struct php_process_handle php_process_handle;
 #endif
 
-/* proc_open / proc_close handling
- *
- * To be notified when a process handle is destroyed (before PHP reaps the
- * child), proc_assoc_span() appends a "sentinel" resource of type le_proc_span
- * to the process handle's pipes array. PHP closes all the pipes at the start
- * of proc_open_rsrc_dtor(), which calls dd_proc_wrapper_rsrc_dtor().
- *
- * The sentinel resource must not carry any data in its ptr field, because PHP
- * assumes that every entry in proc->pipes is a stream. Since PHP 8.4.29, 8.5.14
- * and 8.6.1 (php/php-src@5da200e), proc_close() and proc_open_rsrc_dtor() read
- * ((php_stream *)pipe->ptr)->flags of every non-NULL ptr without checking the
- * resource type. If ptr pointed to our data, PHP would read past its end and,
- * depending on what is in memory there, proc_close() would fail with "Cannot
- * close the process, as one of its pipes must not be manually closed" (#4650).
- * A NULL ptr is safe: a pipe that was already closed with fclose() has one too.
- *
- * The span data is therefore stored in tracked_procs, keyed by the handle of
- * the sentinel resource. tracked_procs owns the entries: removing one (when the
- * sentinel is destroyed) or destroying the table (on rshutdown) finishes the
- * span, see dd_proc_span_dtor(). */
+/* proc_open / proc_close handling */
 typedef struct dd_proc_span {
     zend_object *span;
     php_process_id_t child;
@@ -47,7 +28,6 @@ typedef struct dd_proc_span {
 #endif
 } dd_proc_span;
 static int le_proc;
-static int le_proc_span;
 
 /* popen stream handler close interception */
 
@@ -55,7 +35,6 @@ static int dd_php_stdiop_close_wrapper(php_stream *stream, int close_handle);
 static void dd_waitpid(ddtrace_span_data *, dd_proc_span *);
 
 ZEND_TLS HashTable *tracked_streams;  // php_stream => span
-ZEND_TLS HashTable *tracked_procs;    // sentinel resource handle => dd_proc_span *
 static zend_string *cmd_exit_code_zstr;
 static zend_string *error_message_zstr;
 static zend_string *has_signalled_zstr;
@@ -75,54 +54,6 @@ static void dd_exec_destroy_tracked_streams() {
     zend_hash_destroy(tracked_streams);
     FREE_HASHTABLE(tracked_streams);
     tracked_streams = NULL;
-}
-
-// Destructor of tracked_procs entries. Runs when the sentinel resource is
-// destroyed (at the beginning of proc_open_rsrc_dtor, before the process is
-// possibly reaped) and for the entries left when the table is destroyed on
-// rshutdown. Zend removes the entry from the table before calling this.
-static void dd_proc_span_dtor(zval *zv) {
-    dd_proc_span *proc_span = Z_PTR_P(zv);
-    ddtrace_span_data *span_data = OBJ_SPANDATA(proc_span->span);
-
-    if (span_data->duration == 0) {
-        dd_waitpid(span_data, proc_span);
-
-        dd_trace_stop_span_time(span_data);
-        ddtrace_close_span_restore_stack(span_data);
-    }  // else we already finished the span in proc_get_status
-
-    zend_object_release(proc_span->span);
-    efree(proc_span);
-}
-
-static void dd_exec_init_tracked_procs() {
-    ALLOC_HASHTABLE(tracked_procs);
-    zend_hash_init(tracked_procs, 8, NULL, dd_proc_span_dtor, 0);
-}
-static void dd_exec_destroy_tracked_procs() {
-    if (!tracked_procs) {
-        return;
-    }
-    // Remove the entries one at a time instead of using zend_hash_destroy()
-    // directly: finishing a span runs user code (span callbacks), which may
-    // open or close processes, i.e. add or remove entries. The table must stay
-    // usable meanwhile, and entries added that way get finished too.
-    while (zend_hash_num_elements(tracked_procs) > 0) {
-        zend_ulong h = 0;
-        zend_string *key;
-        zval *val;
-        ZEND_HASH_REVERSE_FOREACH_KEY_VAL(tracked_procs, h, key, val) {
-            (void)key;
-            (void)val;
-            break;
-        }
-        ZEND_HASH_FOREACH_END();
-        zend_hash_index_del(tracked_procs, h);  // calls dd_proc_span_dtor
-    }
-    zend_hash_destroy(tracked_procs);
-    FREE_HASHTABLE(tracked_procs);
-    tracked_procs = NULL;
 }
 
 PHP_FUNCTION(DDTrace_Integrations_Exec_register_stream) {
@@ -181,14 +112,85 @@ static int dd_php_stdiop_close_wrapper(php_stream *stream, int close_handle) {
     return ret;
 }
 
-static void dd_proc_wrapper_rsrc_dtor(zend_resource *rsrc) {
-    // this is called from the beginning of proc_open_rsrc_dtor,
-    // before the process is possibly reaped
+/* The span of a proc_open() call is attached to the proc resource by
+ * appending an extra entry to its list of pipes (see proc_assoc_span). PHP
+ * treats every entry of that list as a stream resource: since PHP 8.4.29,
+ * 8.5.14 and 8.6.1 (php/php-src@5da200e), proc_close() and the proc resource
+ * destructor read the stream flags of each pipe (to check for
+ * PHP_STREAM_FLAG_NO_FCLOSE) without checking the resource type. Anything
+ * else there makes PHP read garbage, and proc_close() randomly fails with
+ * "Cannot close the process, as one of its pipes must not be manually
+ * closed" (#4650). Therefore, the entry we add must be a real php_stream. It
+ * is an inert stream (it can't be read from or written to) whose only purpose
+ * is to finish the span when it is closed, which happens at the beginning of
+ * proc_open_rsrc_dtor, before the process is possibly reaped. */
+#if PHP_VERSION_ID < 70400
+typedef size_t dd_proc_span_stream_rw_ret;
+#define DD_PROC_SPAN_STREAM_WRITE_ERR 0
+#else
+typedef ssize_t dd_proc_span_stream_rw_ret;
+#define DD_PROC_SPAN_STREAM_WRITE_ERR -1
+#endif
 
-    if (tracked_procs) {
-        // finishes the span through dd_proc_span_dtor
-        zend_hash_index_del(tracked_procs, (zend_ulong)rsrc->handle);
+static dd_proc_span_stream_rw_ret dd_proc_span_stream_write(php_stream *stream, const char *buf, size_t count) {
+    (void)stream;
+    (void)buf;
+    (void)count;
+    return DD_PROC_SPAN_STREAM_WRITE_ERR;
+}
+
+static dd_proc_span_stream_rw_ret dd_proc_span_stream_read(php_stream *stream, char *buf, size_t count) {
+    (void)buf;
+    (void)count;
+    stream->eof = 1;
+    return 0;
+}
+
+static int dd_proc_span_stream_close(php_stream *stream, int close_handle) {
+    (void)close_handle;
+
+    dd_proc_span *proc_span = (dd_proc_span *)stream->abstract;
+    stream->abstract = NULL;
+    if (!proc_span) {
+        return 0;
     }
+
+    ddtrace_span_data *span_data = OBJ_SPANDATA(proc_span->span);
+
+    if (span_data->duration == 0) {
+        dd_waitpid(span_data, proc_span);
+
+        dd_trace_stop_span_time(span_data);
+        ddtrace_close_span_restore_stack(span_data);
+    }  // else we already finished the span in proc_get_status
+
+    zend_object_release(proc_span->span);
+    efree(proc_span);
+
+    return 0;
+}
+
+static php_stream_ops dd_proc_span_stream_ops = {
+    dd_proc_span_stream_write,
+    dd_proc_span_stream_read,
+    dd_proc_span_stream_close,
+    NULL, /* flush */
+    "dd_proc_span",
+    NULL, /* seek */
+    NULL, /* cast */
+    NULL, /* stat */
+    NULL, /* set_option */
+};
+
+static dd_proc_span *dd_proc_span_from_res(zend_resource *res) {
+    if (!res || res->type != php_file_le_stream() || !res->ptr) {
+        return NULL;
+    }
+    php_stream *stream = (php_stream *)res->ptr;
+    if (stream->ops != &dd_proc_span_stream_ops) {
+        return NULL;
+    }
+    return (dd_proc_span *)stream->abstract;
 }
 
 static void dd_waitpid(ddtrace_span_data *span_data, dd_proc_span *proc) {
@@ -258,7 +260,7 @@ PHP_FUNCTION(DDTrace_Integrations_Exec_proc_assoc_span) {
     Z_PARAM_OBJ(span)
     ZEND_PARSE_PARAMETERS_END();
 
-    if (Z_RES_TYPE_P(zres) != le_proc || !tracked_procs) {
+    if (Z_RES_TYPE_P(zres) != le_proc) {
         RETURN_FALSE;
     }
 
@@ -272,13 +274,19 @@ PHP_FUNCTION(DDTrace_Integrations_Exec_proc_assoc_span) {
     proc_span->childHandle = proc_h->childHandle;
 #endif
 
-    // The sentinel's ptr must stay NULL; see the comment on dd_proc_span
-    zend_resource *proc_span_res = zend_register_resource(NULL, le_proc_span);
-    zend_hash_index_update_ptr(tracked_procs, (zend_ulong)proc_span_res->handle, proc_span);
+    php_stream *stream = php_stream_alloc(&dd_proc_span_stream_ops, proc_span, NULL, "r");
+    if (!stream) {
+        zend_object_release(span);
+        efree(proc_span);
+        RETURN_FALSE;
+    }
+    // the stream is never exposed to userland; it's freed by the resource
+    // destructor, either via proc_open_rsrc_dtor or on rshutdown
+    php_stream_auto_cleanup(stream);
 
     proc_h->npipes += 1;
     proc_h->pipes = safe_erealloc(proc_h->pipes, proc_h->npipes, sizeof *proc_h->pipes, 0);
-    proc_h->pipes[proc_h->npipes - 1] = proc_span_res;
+    proc_h->pipes[proc_h->npipes - 1] = stream->res;
 
     RETURN_TRUE;
 }
@@ -299,15 +307,11 @@ PHP_FUNCTION(DDTrace_Integrations_Exec_proc_get_span) {
         RETURN_NULL();
     }
 
-    zend_resource *span_res = proc_h->pipes[proc_h->npipes - 1];
-    if (!span_res || span_res->type != le_proc_span || !tracked_procs) {
-        RETURN_NULL();
-    }
-
-    dd_proc_span *span_h = zend_hash_index_find_ptr(tracked_procs, (zend_ulong)span_res->handle);
+    dd_proc_span *span_h = dd_proc_span_from_res(proc_h->pipes[proc_h->npipes - 1]);
     if (!span_h) {
         RETURN_NULL();
     }
+
     RETURN_OBJ_COPY(span_h->span);
 }
 
@@ -354,7 +358,6 @@ PHP_FUNCTION(DDTrace_Integrations_Exec_test_rshutdown) {
 
     ddtrace_exec_handlers_rshutdown();
     dd_exec_init_track_streams();
-    dd_exec_init_tracked_procs();
     RETURN_TRUE;
 }
 
@@ -371,8 +374,6 @@ void ddtrace_exec_handlers_startup() {
 
     // proc_open
     le_proc = zend_fetch_list_dtor_id("process");
-    // we don't have the module number, but it's only relevant for persistent resources anyway
-    le_proc_span = zend_register_list_destructors_ex(dd_proc_wrapper_rsrc_dtor, NULL, "process_wrapper", -1);
 }
 
 void ddtrace_exec_handlers_shutdown() {
@@ -396,11 +397,6 @@ void ddtrace_exec_handlers_rinit() {
     }
 
     dd_exec_init_track_streams();
-    // Keep the associations of processes opened before ddtrace was reenabled
-    // mid-request: their sentinel resources are still in the pipes arrays
-    if (!tracked_procs) {
-        dd_exec_init_tracked_procs();
-    }
 }
 
 void ddtrace_exec_handlers_rshutdown() {
@@ -434,24 +430,17 @@ void ddtrace_exec_handlers_rshutdown() {
         } zend_end_try();
     }
 
-    if (tracked_procs) {
-        // finish the spans of processes still open while we are still in the
-        // request; their sentinel resources are destroyed later and find no
-        // entry
-        zend_try {
-            dd_exec_destroy_tracked_procs();
-        } zend_catch {
-            LOG(WARN, "Bailout during tracked_procs destruction");
-            tracked_procs = NULL;
-        } zend_end_try();
+    {
+        zend_ulong h;
+        zend_resource *rsrc;
+        // iterate EG(regular_list) to close the dd_proc_span streams
+        // (finishing their spans) while we are still in the request
+        ZEND_HASH_FOREACH_NUM_KEY_PTR(&EG(regular_list), h, rsrc) {
+            (void)h;
+            if (dd_proc_span_from_res(rsrc)) {
+                zend_list_close(rsrc);
+            }
+        }
+        ZEND_HASH_FOREACH_END();
     }
-}
-
-void ddtrace_exec_handlers_post_deactivate() {
-    // tracked_procs lives on the request heap, which PHP resets right after
-    // post_deactivate. ddtrace_exec_handlers_rshutdown() normally destroys it,
-    // but PHP skips all RSHUTDOWNs when a later module's RINIT bails out, and
-    // ddtrace_exec_handlers_rinit() keeps a non-NULL table. Don't let it dangle
-    // into the next request.
-    tracked_procs = NULL;
 }

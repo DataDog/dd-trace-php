@@ -70,13 +70,14 @@ class ExecIntegration extends Integration
         /*
          * This instrumentation works by creating a span on the enter callback, and then
          * associating this span with the resource returned by proc_open. This association
-         * is done by adding a resource to the list of pipes of the proc resource. This
-         * resource (of type process_wrapper) is not an actual pipe. Its pointer is NULL,
-         * which PHP treats like an already closed pipe; the span is kept in a separate
-         * per-request table (see exec_integration.c).
+         * is done by adding a stream to the list of pipes of the proc resource. This
+         * stream (with ops dd_proc_span) is not an actual pipe: it can't be read from or
+         * written to, and it's not exposed to userland. It must nevertheless be a real
+         * stream, because PHP inspects the stream flags of every pipe (since 8.4.29,
+         * 8.5.14 and 8.6.1).
          *
-         * When the proc resource is destroyed, the process_wrapper resource is destroyed
-         * as well, and in the process the span is finished, unless it was finished before
+         * When the proc resource is destroyed, the dd_proc_span stream is closed as
+         * well, and in the process the span is finished, unless it was finished before
          * in proc_get_status.
          */
         \DDTrace\install_hook(

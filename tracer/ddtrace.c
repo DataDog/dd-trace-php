@@ -701,8 +701,6 @@ void ddtrace_rshutdown(bool fast_shutdown) {
 void ddtrace_post_deactivate(void) {
     ddtrace_telemetry_rshutdown();
 
-    ddtrace_exec_handlers_post_deactivate();
-
     zai_interceptor_deactivate();
 
     // we can only actually free our hooks hashtables in post_deactivate, as within RSHUTDOWN some user code may still run
