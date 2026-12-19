@@ -120,6 +120,7 @@ static bool dd_uhook_begin(zend_ulong invocation, zend_execute_data *execute_dat
 
     if ((!def->run_if_limited && ddtrace_tracer_is_limited()) || (!def->allow_recursion && dd_uhook_recursion_guard_is_active(&def->recursion_guard)) || !get_DD_TRACE_ENABLED()) {
         dyn->skipped = true;
+        dyn->guarded = false;
         return true;
     }
 
@@ -156,7 +157,7 @@ static void dd_uhook_generator_resumption(zend_ulong invocation, zend_execute_da
     dd_uhook_def *def = auxiliary;
     dd_uhook_dynamic *dyn = dynamic;
 
-    if (!dyn->skipped && dyn->guarded) {
+    if (dyn->guarded) {
         dd_uhook_recursion_guard_move(&def->recursion_guard, &dyn->guard_fiber);
     }
 
