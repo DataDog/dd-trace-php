@@ -1,4 +1,4 @@
-use datadog_ffe::cdn::{CdnConfig, CdnEndpoint, EndpointError};
+use datadog_ffe::cdn::{CdnConfig, CdnEndpoint, CdnProxy, EndpointError, InvalidConfig};
 use datadog_ffe::rules_based::{
     self as ffe, AssignmentReason, AssignmentValue, Attribute, Configuration, EvaluationContext,
     EvaluationError, ExpectedFlagType, Feature, FeatureValue, Str, UniversalFlagConfig,
@@ -226,14 +226,52 @@ pub extern "C" fn ddog_ffe_cdn_config_new(
         };
     })
     .ok()?;
-    Some(Box::new(FfeCdnConfig(CdnConfig {
+    let proxy = cdn_proxy_from_env(&endpoint);
+    let mut config = CdnConfig {
         endpoint,
         poll_interval: Duration::from_secs(poll_interval_secs.into()),
         request_timeout: Duration::from_secs(request_timeout_secs.into()),
         language: "php".to_string(),
         version: include_str!("../../VERSION").trim().into(),
         service: Some(service.to_utf8_lossy().into_owned()).filter(|s| !s.is_empty()),
-    })))
+        proxy,
+    };
+    // An unusable proxy variable must not disable flag fetching: the sidecar
+    // rejects the whole subscription when validation fails. Connect directly
+    // instead, as the previous environment-based matcher did.
+    if config.validate() == Err(InvalidConfig::Proxy) {
+        debug!("Ignoring unusable proxy environment variable for FFE CDN requests");
+        config.proxy = CdnProxy::default();
+    }
+    Some(Box::new(FfeCdnConfig(config)))
+}
+
+fn first_env(names: &[&str]) -> Option<String> {
+    names
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.trim().is_empty())
+}
+
+/// libdatadog no longer reads `*_PROXY` implicitly, so CDN requests must be
+/// given a proxy explicitly. Keep the previous behaviour by picking the proxy
+/// for the endpoint scheme from the environment, like hyper-util's
+/// `Matcher::from_env` did: scheme-specific variable first, then `ALL_PROXY`.
+/// Uppercase `HTTP_PROXY` is ignored under CGI (httpoxy), where it can come
+/// from a request header.
+fn cdn_proxy_from_env(endpoint: &CdnEndpoint) -> CdnProxy {
+    let scheme_proxy = if endpoint.uri().scheme_str() == Some("https") {
+        first_env(&["HTTPS_PROXY", "https_proxy"])
+    } else if std::env::var_os("REQUEST_METHOD").is_some() {
+        first_env(&["http_proxy"])
+    } else {
+        first_env(&["HTTP_PROXY", "http_proxy"])
+    };
+    let url = scheme_proxy.or_else(|| first_env(&["ALL_PROXY", "all_proxy"]));
+    let no_proxy = url
+        .as_ref()
+        .and_then(|_| first_env(&["NO_PROXY", "no_proxy"]));
+    CdnProxy { url, no_proxy }
 }
 
 #[no_mangle]

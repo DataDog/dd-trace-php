@@ -324,6 +324,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
+name = "base64"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+
+[[package]]
 name = "bincode"
 version = "1.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -783,12 +789,11 @@ checksum = "5b63caa9aa9397e2d9480a9b13673856c78d8ac123288526c37d7839f2a86990"
 
 [[package]]
 name = "colored"
-version = "2.2.0"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "117725a109d387c937a1533ce01b450cbde6b88abceea8473c4d7a85853cda3c"
+checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "lazy_static",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -878,9 +883,9 @@ dependencies = [
 
 [[package]]
 name = "constcat"
-version = "0.4.1"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d5cd0c57ef83705837b1cb872c973eff82b070846d3e23668322b2c0f8246d0"
+checksum = "136d3e02915a2cea4d74caa8681e2d44b1c3254bdbf17d11d41d587ff858832c"
 
 [[package]]
 name = "core-foundation"
@@ -1189,7 +1194,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "arc-swap",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bincode",
  "bindgen",
  "cc",
@@ -1259,7 +1264,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "arc-swap",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bincode",
  "bindgen",
  "cc",
@@ -1327,7 +1332,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "arc-swap",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bincode",
  "chrono",
  "console-subscriber",
@@ -2185,7 +2190,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arc-swap",
- "base64 0.22.1",
+ "base64 0.23.1",
  "cc",
  "crossbeam-epoch",
  "datadog-sidecar",
@@ -2843,7 +2848,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-capabilities-impl"
-version = "9.0.0"
+version = "9.1.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2883,6 +2888,7 @@ dependencies = [
  "libdd-process-utils",
  "libdd-telemetry",
  "libdd-trace-model",
+ "libdd-trace-protobuf",
  "libdd-trace-utils",
  "libdd-types",
  "nix 0.29.0",
@@ -2891,6 +2897,7 @@ dependencies = [
  "os_info",
  "page_size",
  "portable-atomic",
+ "prost",
  "rand 0.8.8",
  "schemars 0.8.21",
  "serde",
@@ -2925,7 +2932,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-data-pipeline"
-version = "14.0.0"
+version = "15.0.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2980,7 +2987,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-data-pipeline-core"
-version = "5.0.0"
+version = "6.0.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3002,7 +3009,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-ddsketch"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "criterion",
  "prost",
@@ -3014,7 +3021,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-dogstatsd-client"
-version = "10.0.0"
+version = "11.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3031,13 +3038,13 @@ dependencies = [
 
 [[package]]
 name = "libdd-env"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "libdd-ffe"
 version = "2.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "bincode",
  "chrono",
  "derive_more",
@@ -3088,7 +3095,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-host-identity"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "http 1.4.2",
  "indexmap 2.12.1",
@@ -3143,7 +3150,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-library-config"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -3240,7 +3247,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-networking"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3265,7 +3272,6 @@ dependencies = [
  "rustls-platform-verifier",
  "rustls-webpki",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tokio-rustls",
  "tools",
@@ -3276,7 +3282,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-otel-thread-ctx"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "elf",
@@ -3286,7 +3292,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-process-utils"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "nix 0.29.0",
@@ -3351,7 +3357,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-regex"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "regex",
  "regex-lite",
@@ -3359,10 +3365,10 @@ dependencies = [
 
 [[package]]
 name = "libdd-remote-config"
-version = "9.0.0"
+version = "10.0.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "chrono",
  "futures",
@@ -3401,7 +3407,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-shared-runtime"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -3429,12 +3435,12 @@ dependencies = [
 
 [[package]]
 name = "libdd-telemetry"
-version = "12.0.0"
+version = "13.0.0"
 dependencies = [
  "anyhow",
  "assert_no_alloc",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "embedded-io",
  "embedded-io-async",
@@ -3487,7 +3493,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-tinybytes"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "libdd-tinybytes",
  "libdd-trace-model",
@@ -3502,14 +3508,14 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-model"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "libdd-trace-normalization"
-version = "4.3.1"
+version = "4.4.0"
 dependencies = [
  "anyhow",
  "arbitrary",
@@ -3523,7 +3529,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-obfuscation"
-version = "12.0.0"
+version = "13.0.0"
 dependencies = [
  "anyhow",
  "criterion",
@@ -3545,7 +3551,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-protobuf"
-version = "5.1.1"
+version = "5.2.0"
 dependencies = [
  "bolero",
  "libdd-trace-model",
@@ -3560,7 +3566,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-semantics"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libdd-trace-model",
  "proc-macro2",
@@ -3571,7 +3577,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-stats"
-version = "13.0.0"
+version = "14.0.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3604,11 +3610,11 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-utils"
-version = "16.0.0"
+version = "17.0.0"
 dependencies = [
  "allocator-api2",
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bolero",
  "bytes",
  "cargo-platform",
@@ -3686,10 +3692,11 @@ dependencies = [
 
 [[package]]
 name = "libdd-types"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "arc-swap",
+ "bytes",
  "const_format",
  "hex",
  "http 1.4.2",
@@ -3717,7 +3724,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-weak-waker"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "futures",
  "futures-util",
@@ -4069,13 +4076,13 @@ checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
 
 [[package]]
 name = "num-derive"
-version = "0.4.2"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed3955f1a9c7c0c15e092f9c887db08b1fc683305fdf6eb6684f22555355e202"
+checksum = "e4e98dc3b890f6c23a0f9d3d491a2823d0dea0fa656302a13dd225fa924112a8"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.118",
+ "syn 3.0.10",
 ]
 
 [[package]]

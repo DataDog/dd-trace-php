@@ -219,7 +219,7 @@ arbitrary = { version = "1.3", default-features = false }
 arc-swap = { version = "1.7.1", default-features = false }
 assert_no_alloc = { version = "1.1.2", default-features = false }
 async-trait = { version = "0.1.85", default-features = false }
-base64 = { version = "0.22", default-features = false }
+base64 = { version = "0.23", default-features = false }
 bincode = { version = "1.3.3", default-features = false }
 bindgen = { version = "0.71", default-features = false }
 bitmaps = { version = "3.2.0", default-features = false }
@@ -236,10 +236,10 @@ cc = { version = "1.1.31", default-features = false }
 chrono = { version = "0.4.38", default-features = false }
 clap = { version = "4.3.21", default-features = false }
 cmake = { version = "0.1.50", default-features = false }
-colored = { version = "2", default-features = false }
+colored = { version = "3", default-features = false }
 console-subscriber = { version = "0.5", default-features = false }
 const_format = { version = "0.2.34", default-features = false }
-constcat = { version = "0.4.1", default-features = false }
+constcat = { version = "0.6.1", default-features = false }
 # allow(workspace-deps-features): some default features are necessary: without
 # `cargo_bench_support` the harness refuses to run under a plain `cargo bench`,
 # and `plotters`/`rayon` are required for report plots. All benches want them,
@@ -317,7 +317,7 @@ memory-stats = { version = "1.2.0", default-features = false }
 mime = { version = "0.3.16", default-features = false }
 multer = { version = "3.1", default-features = false }
 nix = { version = "0.29", default-features = false }
-num-derive = { version = "0.4.2", default-features = false }
+num-derive = { version = "0.5.1", default-features = false }
 num-traits = { version = "0.2.19", default-features = false }
 object = { version = "0.36", default-features = false }
 once_cell = { version = "1.18", default-features = false }
@@ -424,7 +424,7 @@ windows = { version = "0.59.0", default-features = false }
 windows-sys = { version = "0.52", default-features = false }
 winresource = { version = "0.1", default-features = false }
 winver = { version = "1.0.0", default-features = false }
-zip = { version = "4.0.0", default-features = false }
+zip = { version = "9.0.5", default-features = false }
 zrip = { version = "=0.8.21", default-features = false }
 zstd = { version = "0.14.3", default-features = false }
 zwohash = { version = "0.1.2", default-features = false }
