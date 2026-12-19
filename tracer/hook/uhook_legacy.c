@@ -16,19 +16,21 @@ typedef struct {
     dd_uhook_callback end;
     bool tracing;
     bool run_if_limited;
-    bool active;
     bool allow_recursion;
     bool begin_hook_active;
     bool end_hook_active;
+    dd_uhook_recursion_guard recursion_guard;
 } dd_uhook_def;
 
 typedef struct {
     zend_array *args;
     ddtrace_span_data *span;
     zend_class_entry *called_scope;
+    void *guard_fiber;
     bool skipped;
     bool dropped_span;
     bool was_primed;
+    bool guarded;
 } dd_uhook_dynamic;
 
 static bool dd_uhook_call(dd_uhook_callback *callback, bool tracing, dd_uhook_dynamic *dyn, zend_execute_data *execute_data, zval *retval) {
@@ -100,12 +102,15 @@ static bool dd_uhook_begin(zend_ulong invocation, zend_execute_data *execute_dat
     dd_uhook_def *def = auxiliary;
     dd_uhook_dynamic *dyn = dynamic;
 
-    if ((!def->run_if_limited && ddtrace_tracer_is_limited()) || (def->active && !def->allow_recursion) || !get_DD_TRACE_ENABLED()) {
+    if ((!def->run_if_limited && ddtrace_tracer_is_limited()) || (!def->allow_recursion && dd_uhook_recursion_guard_is_active(&def->recursion_guard)) || !get_DD_TRACE_ENABLED()) {
         dyn->skipped = true;
         return true;
     }
 
-    def->active = true; // recursion protection
+    dyn->guarded = !def->allow_recursion;
+    if (dyn->guarded) {
+        dyn->guard_fiber = dd_uhook_recursion_guard_enter(&def->recursion_guard);
+    }
     dyn->skipped = false;
     dyn->was_primed = false;
     dyn->dropped_span = false;
@@ -252,11 +257,14 @@ static void dd_uhook_end(zend_ulong invocation, zend_execute_data *execute_data,
         ddtrace_clear_execute_data_span(invocation, keep_span);
     }
 
-    def->active = false;
+    if (dyn->guarded) {
+        dd_uhook_recursion_guard_leave(&def->recursion_guard, dyn->guard_fiber);
+    }
 }
 
 static void dd_uhook_dtor(void *data) {
     dd_uhook_def *def = data;
+    dd_uhook_recursion_guard_destroy(&def->recursion_guard);
     dd_uhook_callback_destroy(&def->begin);
     dd_uhook_callback_destroy(&def->end);
     efree(def);
@@ -368,8 +376,8 @@ static void dd_uhook(INTERNAL_FUNCTION_PARAMETERS, bool tracing, bool method) {
     }
     def->tracing = tracing;
     def->run_if_limited = !tracing || run_when_limited;
-    def->active = false;
     def->allow_recursion = allow_recursion;
+    def->recursion_guard = (dd_uhook_recursion_guard){0};
 
     zai_str class_str = ZAI_STR_EMPTY;
     if (method) {

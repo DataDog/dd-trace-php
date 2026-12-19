@@ -28,14 +28,16 @@ typedef struct {
     zend_array *arg_whitelist;
     bool retval;
     bool run_if_limited;
-    bool active;
     bool disallow_recursion;
+    dd_uhook_recursion_guard recursion_guard;
 } dd_uhook_def;
 
 typedef struct {
     ddtrace_span_data *span;
+    void *guard_fiber;
     bool skipped;
     bool was_primed;
+    bool guarded;
 } dd_uhook_dynamic;
 
 static void dd_uhook_save_value_nested(smart_str *str, zval *value, int remaining_nesting) {
@@ -225,13 +227,17 @@ static bool dd_uhook_begin(zend_ulong invocation, zend_execute_data *execute_dat
     dd_uhook_def *def = auxiliary;
     dd_uhook_dynamic *dyn = dynamic;
 
-    if ((!def->run_if_limited && ddtrace_tracer_is_limited()) || (def->active && def->disallow_recursion) || !get_DD_TRACE_ENABLED()) {
+    if ((!def->run_if_limited && ddtrace_tracer_is_limited()) || (def->disallow_recursion && dd_uhook_recursion_guard_is_active(&def->recursion_guard)) || !get_DD_TRACE_ENABLED()) {
         dyn->skipped = false;
+        dyn->guarded = false;
         dyn->span = NULL;
         return true;
     }
 
-    def->active = true; // recursion protection
+    dyn->guarded = def->disallow_recursion;
+    if (dyn->guarded) {
+        dyn->guard_fiber = dd_uhook_recursion_guard_enter(&def->recursion_guard);
+    }
     dyn->was_primed = false;
 
     bool new_span;
@@ -319,6 +325,10 @@ static void dd_uhook_end(zend_ulong invocation, zend_execute_data *execute_data,
     dd_uhook_dynamic *dyn = dynamic;
 
     if (!dyn->span) {
+        // A generator that is destroyed at a yield has no span
+        if (dyn->guarded) {
+            dd_uhook_recursion_guard_leave(&def->recursion_guard, dyn->guard_fiber);
+        }
         return;
     }
 
@@ -352,11 +362,14 @@ static void dd_uhook_end(zend_ulong invocation, zend_execute_data *execute_data,
 
     ddtrace_clear_execute_data_span(invocation, true);
 
-    def->active = false;
+    if (dyn->guarded) {
+        dd_uhook_recursion_guard_leave(&def->recursion_guard, dyn->guard_fiber);
+    }
 }
 
 static void dd_uhook_dtor(void *data) {
     dd_uhook_def *def = data;
+    dd_uhook_recursion_guard_destroy(&def->recursion_guard);
     if (def->name) {
         zend_string_release(def->name);
     }

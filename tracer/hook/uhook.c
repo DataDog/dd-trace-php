@@ -1300,6 +1300,7 @@ ZEND_METHOD(DDTrace_HookData, getSourceFile) {
 }
 
 void zai_uhook_rinit() {
+    DDTRACE_G(current_fiber_context) = NULL;
     zend_hash_init(&DDTRACE_G(uhook_active_hooks), 8, NULL, NULL, 0);
     zend_hash_init(&DDTRACE_G(uhook_closure_hooks), 8, NULL, NULL, 0);
     ddtrace_uhook_line_rinit();
