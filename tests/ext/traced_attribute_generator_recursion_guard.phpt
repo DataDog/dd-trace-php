@@ -37,6 +37,7 @@ dd_dump_spans();
 --EXPECTF--
 spans(\DDTrace\SpanData) (1) {
   primary (traced_attribute_generator_recursion_guard.php, primary, cli)
+    _dd.top_level => 1
     plain (traced_attribute_generator_recursion_guard.php, plain, cli)
       gen (traced_attribute_generator_recursion_guard.php, gen, cli)
     plain (traced_attribute_generator_recursion_guard.php, plain, cli)

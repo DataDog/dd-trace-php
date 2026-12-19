@@ -54,6 +54,7 @@ dd_dump_spans();
 --EXPECTF--
 spans(\DDTrace\SpanData) (1) {
   primary (fiber_recursion_guard.php, primary, cli)
+    _dd.top_level => 1
     work (fiber_recursion_guard.php, work-0, cli)
       rec (fiber_recursion_guard.php, rec, cli)
         io (fiber_recursion_guard.php, io, cli)
