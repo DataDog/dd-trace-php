@@ -123,6 +123,24 @@ void dd_uhook_callback_apply_scope(dd_uhook_callback *cb, zend_class_entry *scop
     }
 }
 
+// A call that is suspended in a fiber can still use cb->func. Thus a call with a different scope uses a copy of cb->func.
+void dd_uhook_callback_copy_scope(dd_uhook_callback *cb, zend_class_entry *scope, zend_function *func, zend_fcall_info_cache *fcc) {
+    memcpy(func, &cb->func, sizeof(zend_function));
+    func->common.scope = scope;
+    if (func->op_array.cache_size) {
+        ZEND_MAP_PTR(func->op_array.run_time_cache) = ecalloc(1, func->op_array.cache_size);
+    }
+    *fcc = cb->fcc;
+    fcc->function_handler = func;
+    fcc->called_scope = scope;
+}
+
+void dd_uhook_callback_copy_destroy(zend_function *func) {
+    if (func->op_array.cache_size) {
+        efree(ZEND_MAP_PTR(func->op_array.run_time_cache));
+    }
+}
+
 #if PHP_VERSION_ID < 70400
 #undef ZEND_MAP_PTR
 #endif

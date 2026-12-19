@@ -48,13 +48,21 @@ static inline void *dd_uhook_recursion_guard_enter(dd_uhook_recursion_guard *gua
     return fiber;
 }
 
-// Give the fiber that entered. A generator can end in a different fiber.
+// Give the fiber that holds the guard. PHP can destroy a generator in a different fiber.
 static inline void dd_uhook_recursion_guard_leave(dd_uhook_recursion_guard *guard, void *fiber) {
     for (uint32_t i = guard->count; i-- > 0;) {
         if (guard->fibers[i] == fiber) {
             guard->fibers[i] = guard->fibers[--guard->count];
             return;
         }
+    }
+}
+
+// A generator can resume in a different fiber. Then its guard moves to that fiber.
+static inline void dd_uhook_recursion_guard_move(dd_uhook_recursion_guard *guard, void **fiber) {
+    if (*fiber != DDTRACE_G(current_fiber_context)) {
+        dd_uhook_recursion_guard_leave(guard, *fiber);
+        *fiber = dd_uhook_recursion_guard_enter(guard);
     }
 }
 
@@ -73,6 +81,8 @@ void zai_uhook_minit(int module_number);
 void zai_uhook_mshutdown();
 
 void dd_uhook_callback_apply_scope(dd_uhook_callback *cb, zend_class_entry *scope);
+void dd_uhook_callback_copy_scope(dd_uhook_callback *cb, zend_class_entry *scope, zend_function *func, zend_fcall_info_cache *fcc);
+void dd_uhook_callback_copy_destroy(zend_function *func);
 // Note that we cannot access zend_get_called_scope(execute_data) here - we need to have it provided from earlier, it might have been invalidated by now, e.g. in ZEND_NAMED_FUNCTION(zend_closure_internal_handler).
 static inline void dd_uhook_callback_ensure_scope(dd_uhook_callback *cb, zend_execute_data *execute_data, zend_class_entry *scope) {
     if (!cb->fcc.function_handler) {
