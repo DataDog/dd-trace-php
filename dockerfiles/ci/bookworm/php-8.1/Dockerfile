@@ -1,4 +1,6 @@
 ARG BUILD_BASE
+ARG COMPOSER_IMAGE=composer:2
+FROM ${COMPOSER_IMAGE} AS composer
 FROM $BUILD_BASE AS base
 
 ARG phpVersion
@@ -9,7 +11,6 @@ ARG phpTarGzUrl
 ARG phpSha256Hash
 COPY php-8.1/0001-Introduce-DD_IGNORE_ARGINFO_ZPP_CHECK-env-var-to-ski.patch /home/circleci
 COPY php-8.1/0002-fix-tsrm-jit-aarch64.patch /home/circleci
-COPY php-8.1/0001-Disable-inlining-and-inter-procedure-analyses-for-ze.patch /home/circleci
 COPY 0001-Disable-ZEND_RC_MOD_CHECK-while-loading-shared-exten.patch /home/circleci
 RUN set -eux; \
     curl -fsSL -o /tmp/php.tar.gz "${phpTarGzUrl}"; \
@@ -19,7 +20,6 @@ RUN set -eux; \
     cd ${PHP_SRC_DIR}; \
     git apply /home/circleci/0001-Introduce-DD_IGNORE_ARGINFO_ZPP_CHECK-env-var-to-ski.patch; \
     git apply /home/circleci/0002-fix-tsrm-jit-aarch64.patch; \
-    git apply /home/circleci/0001-Disable-inlining-and-inter-procedure-analyses-for-ze.patch; \
     git apply /home/circleci/0001-Disable-ZEND_RC_MOD_CHECK-while-loading-shared-exten.patch; \
     # We need to remove the dl() calls from run-tests as some extensions don't properly switch interned string storage for INIs. \
     sed -i 's/\bdl(/(bool)(/' run-tests.php; \
@@ -88,7 +88,7 @@ RUN set -eux; \
     switch-php debug;
 
 # Install Composer
-COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
+COPY --from=composer /usr/bin/composer /usr/local/bin/composer
 
 COPY welcome /etc/motd
 RUN sudo sed -i "s/VERSIONS/$(ls $PHP_INSTALL_DIR | xargs)/" /etc/motd

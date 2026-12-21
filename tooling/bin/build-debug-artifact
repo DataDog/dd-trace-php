@@ -116,14 +116,14 @@ case "$php_version" in
 esac
 
 # ─── Docker image selection ───────────────────────────────────────────────────
-BOOKWORM_VERSION=17
+BOOKWORM_VERSION=19
 if [[ "$libc" == "musl" ]]; then
-    DOCKER_IMAGE="registry.datadoghq.com/dd-trace-ci:php-compile-extension-alpine-${php_version}-3"
+    DOCKER_IMAGE="registry.datadoghq.com/dd-trace-ci:php-compile-extension-alpine-${php_version}-5"
 else
     # centos-7 targets GLIBC 2.17 — compatible with all weblog base images.
     # bookworm (GLIBC 2.36) produces .so files that fail to load on Bullseye
     # weblogs with "GLIBC_2.32 not found".
-    DOCKER_IMAGE="registry.datadoghq.com/dd-trace-ci:php-${php_version}_centos-7-6"
+    DOCKER_IMAGE="registry.datadoghq.com/dd-trace-ci:php-${php_version}_centos-7-8"
 fi
 
 if [[ "$arch" == "aarch64" ]]; then
@@ -137,8 +137,10 @@ CACHE_VOLUME="ddtrace-build-cache"
 # The persistent build cache contains copied source files under tmp/build_extension.
 # Keep sibling worktrees from reusing stale copied headers for the same PHP target.
 CACHE_SOURCE_KEY="$(printf '%s' "$REPO_ROOT" | cksum | awk '{print $1}')"
-# The cached build directory is not reconfigured when --profiler/--appsec change.
-CACHE_TAG="${libc}-${arch}-${php_version}-${thread_safety}-p${BUILD_PROFILER}a${BUILD_APPSEC}-${CACHE_SOURCE_KEY}"
+# The cached build directory is not reconfigured when --profiler/--appsec or the
+# CI image tag (and Alpine's patch-specific PHP prefix) change.
+CACHE_IMAGE_KEY="$(printf '%s' "$DOCKER_IMAGE" | cksum | awk '{print $1}')"
+CACHE_TAG="${libc}-${arch}-${php_version}-${thread_safety}-p${BUILD_PROFILER}a${BUILD_APPSEC}-${CACHE_SOURCE_KEY}-${CACHE_IMAGE_KEY}"
 CACHE_TAG_LABEL="ddtrace.build.target"
 
 if docker volume inspect "$CACHE_VOLUME" &>/dev/null; then
