@@ -85,9 +85,9 @@ class Helper {
         // redirecting verdict).  A shutdown function runs early in request
         // shutdown in all cases (including after a fatal error), while the mock
         // is still alive, so we use it to deliver the goodbye and let the mock
-        // ack it and exit cleanly.  Does not capture $this, so it doesn't keep
-        // the Helper alive.
-        register_shutdown_function(function () {
+        // ack it and exit cleanly.  Static, so that it does not bind $this and
+        // keep the Helper (and the mock) alive past unset().
+        register_shutdown_function(static function () {
             if (function_exists('datadog\\appsec\\testing\\close_helper_connection')) {
                 @\datadog\appsec\testing\close_helper_connection();
             }
