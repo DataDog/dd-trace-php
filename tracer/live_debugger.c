@@ -1701,6 +1701,10 @@ static inline int dd_eval_cmp(struct ddog_IntermediateValue a, struct ddog_Inter
     dd_intermediate_to_zval(a, &zva);
     dd_intermediate_to_zval(b, &zvb);
 
+    // Comparison handlers may throw or warn (e.g. incomplete DateTime objects, stack limit in zend_hash_compare)
+    zai_sandbox sandbox;
+    zai_sandbox_open(&sandbox);
+
 #if PHP_VERSION_ID >= 80400
     int ret = dd_compare_zvals_no_lazy_init(&zva, &zvb);
 #else
@@ -1715,6 +1719,11 @@ static inline int dd_eval_cmp(struct ddog_IntermediateValue a, struct ddog_Inter
         ret = zend_compare(&zva, &zvb);
     }
 #endif
+
+    if (EG(exception)) {
+        ret = 1; // uncomparable
+    }
+    zai_sandbox_close(&sandbox);
 
     zval_ptr_dtor(&zva);
     zval_ptr_dtor(&zvb);
