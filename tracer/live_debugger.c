@@ -1696,37 +1696,46 @@ static int dd_compare_zvals_no_lazy_init(const void *pa, const void *pb) {
 }
 #endif
 
-static inline int dd_eval_cmp(struct ddog_IntermediateValue a, struct ddog_IntermediateValue b) {
+static int dd_eval_cmp(struct ddog_IntermediateValue a, struct ddog_IntermediateValue b) {
     zval zva, zvb;
     dd_intermediate_to_zval(a, &zva);
     dd_intermediate_to_zval(b, &zvb);
 
-    // Comparison handlers may throw or warn (e.g. incomplete DateTime objects, stack limit in zend_hash_compare)
+    // Comparison handlers may throw, warn, or bail out (e.g. incomplete DateTime objects, recursive arrays on PHP < 8.1)
     zai_sandbox sandbox;
     zai_sandbox_open(&sandbox);
 
+    volatile int ret = 1; // uncomparable
+    volatile bool bailed = false;
+    zend_try {
 #if PHP_VERSION_ID >= 80400
-    int ret = dd_compare_zvals_no_lazy_init(&zva, &zvb);
+        ret = dd_compare_zvals_no_lazy_init(&zva, &zvb);
 #else
-    bool objectA = Z_TYPE(zva) == IS_OBJECT || (Z_TYPE(zva) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zva)) == IS_OBJECT);
-    bool objectB = Z_TYPE(zvb) == IS_OBJECT || (Z_TYPE(zvb) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zvb)) == IS_OBJECT);
+        bool objectA = Z_TYPE(zva) == IS_OBJECT || (Z_TYPE(zva) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zva)) == IS_OBJECT);
+        bool objectB = Z_TYPE(zvb) == IS_OBJECT || (Z_TYPE(zvb) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zvb)) == IS_OBJECT);
 
-    int ret;
-    if (objectA != objectB) {
-        // Avoid object casting, which may lead to notices
-        ret = objectA - objectB;
-    } else {
-        ret = zend_compare(&zva, &zvb);
-    }
+        if (objectA != objectB) {
+            // Avoid object casting, which may lead to notices
+            ret = objectA - objectB;
+        } else {
+            ret = zend_compare(&zva, &zvb);
+        }
 #endif
-
-    if (EG(exception)) {
+        if (EG(exception)) {
+            ret = 1; // uncomparable
+        }
+    } zend_catch {
         ret = 1; // uncomparable
-    }
-    zai_sandbox_close(&sandbox);
+        bailed = true;
+    } zend_end_try();
 
     zval_ptr_dtor(&zva);
     zval_ptr_dtor(&zvb);
+
+    if (bailed) {
+        zai_sandbox_bailout(&sandbox);
+    }
+    zai_sandbox_close(&sandbox);
 
     return ret;
 }
