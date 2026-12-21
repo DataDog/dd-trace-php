@@ -24,8 +24,8 @@ services:
         <<: *build-base
         BUILD_BASE: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:bookworm-$BOOKWORM_NEXT_VERSION
         phpVersion: "8.6"
-        phpTarGzUrl: https://www.php.net/distributions/php-8.6.0.tar.gz
-        phpSha256Hash: "62337dccde3d9fcc39797d4529f42637613036eaf3875353c206874e5813a3c1"
+        phpTarGzUrl: https://www.php.net/distributions/php-8.6.1.tar.gz
+        phpSha256Hash: "32684d9c10e9a412d7eec42697010f08eeef7fa225f28fef20fda95740c24018"
 
   php-8.5:
     image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.5_bookworm-$BOOKWORM_NEXT_VERSION
@@ -36,8 +36,8 @@ services:
       args:
         <<: *build-base
         phpVersion: "8.5"
-        phpTarGzUrl: https://www.php.net/distributions/php-8.5.10.tar.gz
-        phpSha256Hash: "f5c0ac99b85b3d677de475c2e4f509f9b4f54663f3ee5a84d6d9481a521d4100"
+        phpTarGzUrl: https://www.php.net/distributions/php-8.5.14.tar.gz
+        phpSha256Hash: "d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1"
 
   php-8.4:
     image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.4_bookworm-$BOOKWORM_NEXT_VERSION
@@ -48,8 +48,8 @@ services:
       args:
         <<: *build-base
         phpVersion: "8.4"
-        phpTarGzUrl: https://www.php.net/distributions/php-8.4.25.tar.gz
-        phpSha256Hash: "5cde1da976b728fa09e6b549a4c8afcd0c180337028dacf34f73b11be50253db"
+        phpTarGzUrl: https://www.php.net/distributions/php-8.4.29.tar.gz
+        phpSha256Hash: "af98d3953944696a41a2264fbea8551170ebbcc933527dc846d93ff17849097a"
 
   php-8.3:
     image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.3_bookworm-$BOOKWORM_NEXT_VERSION
@@ -60,8 +60,8 @@ services:
       args:
         <<: *build-base
         phpVersion: "8.3"
-        phpTarGzUrl: https://www.php.net/distributions/php-8.3.33.tar.gz
-        phpSha256Hash: "f43566da482abeb1614a512dabeda74967847ce8e176a977390d7a115e7812fd"
+        phpTarGzUrl: https://www.php.net/distributions/php-8.3.38.tar.gz
+        phpSha256Hash: "ca6f298ed88d636d0e5ae32e48d4676f9046ef1d1b7acdea8384a92a1e789c2e"
 
   php-8.2:
     image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.2_bookworm-$BOOKWORM_NEXT_VERSION
@@ -72,8 +72,8 @@ services:
       args:
         <<: *build-base
         phpVersion: "8.2"
-        phpTarGzUrl: https://www.php.net/distributions/php-8.2.33.tar.gz
-        phpSha256Hash: "9a525d4db1237ede408e454b46f5a93b9e45d83d71753592e3f921903d917e07"
+        phpTarGzUrl: https://www.php.net/distributions/php-8.2.37.tar.gz
+        phpSha256Hash: "39f30a037ac1370d4bc4a656d40f73c4997b83bcabebb458c4f64a23e97f2ee1"
 
   php-8.1:
     image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.1_bookworm-$BOOKWORM_NEXT_VERSION
@@ -84,8 +84,8 @@ services:
       args:
         <<: *build-base
         phpVersion: "8.1"
-        phpTarGzUrl: https://www.php.net/distributions/php-8.1.32.tar.gz
-        phpSha256Hash: "4846836d1de27dbd28e89180f073531087029a77e98e8e019b7b2eddbdb1baff"
+        phpTarGzUrl: https://www.php.net/distributions/php-8.1.34.tar.gz
+        phpSha256Hash: "3c5b060ec8e0d5dd1d8237823f3161cc8bc5342aab3c46893eba9857759c4bfa"
 
   php-8.0:
     image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.0_bookworm-$BOOKWORM_NEXT_VERSION
