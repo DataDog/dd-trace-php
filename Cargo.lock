@@ -1201,7 +1201,6 @@ dependencies = [
  "datadog-sidecar",
  "datadog-sidecar-ffi",
  "ddtrace-sidecar",
- "dynasmrt",
  "env_logger",
  "hashbrown 0.17.1",
  "http 1.4.2",
