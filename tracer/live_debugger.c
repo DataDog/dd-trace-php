@@ -1540,18 +1540,32 @@ static zend_long dd_zval_convert_index(zval *zvp, bool *success) {
 #if PHP_VERSION_ID >= 80400
 static int dd_compare_zvals_no_lazy_init(const void *pa, const void *pb);
 
+static bool dd_ht_has_lazy_props(HashTable *ht) {
+    zval *zv;
+    ZEND_HASH_FOREACH_VAL(ht, zv) {
+        if (Z_TYPE_P(zv) == IS_INDIRECT && (Z_PROP_FLAG_P(Z_INDIRECT_P(zv)) & IS_PROP_LAZY)) {
+            return true;
+        }
+    } ZEND_HASH_FOREACH_END();
+    return false;
+}
+
 static int dd_compare_tables_no_lazy_init(HashTable *ht1, HashTable *ht2) {
     if (ht1 == ht2) {
         return 0;
     }
-    if (!ht1 || !ht2) {
+    if (!ht1 || !ht2 || UNEXPECTED(GC_IS_RECURSIVE(ht1))) {
         return ZEND_UNCOMPARABLE;
     }
     GC_TRY_ADDREF(ht1);
     GC_TRY_ADDREF(ht2);
     int ret = zend_hash_compare(ht1, ht2, dd_compare_zvals_no_lazy_init, false);
-    GC_TRY_DTOR_NO_REF(ht1);
-    GC_TRY_DTOR_NO_REF(ht2);
+    if (!(GC_FLAGS(ht1) & GC_IMMUTABLE)) {
+        GC_DTOR_NO_REF(ht1);
+    }
+    if (!(GC_FLAGS(ht2) & GC_IMMUTABLE)) {
+        GC_DTOR_NO_REF(ht2);
+    }
     return ret;
 }
 
@@ -1585,16 +1599,83 @@ static int dd_compare_zvals_no_lazy_init(const void *pa, const void *pb) {
         if (zobj1->ce != zobj2->ce) {
             return ZEND_UNCOMPARABLE;
         }
+        if (!zobj1->properties && !zobj2->properties
+                && !zend_object_is_lazy(zobj1) && !zend_object_is_lazy(zobj2)) {
+            if (!zobj1->ce->default_properties_count) {
+                return 0;
+            }
+            if (UNEXPECTED(GC_IS_RECURSIVE(zobj1))) {
+                return ZEND_UNCOMPARABLE;
+            }
+            GC_PROTECT_RECURSION(zobj1);
+            GC_ADDREF(zobj1);
+            GC_ADDREF(zobj2);
+            int ret = 0;
+            for (int i = 0; i < zobj1->ce->default_properties_count; i++) {
+                zend_property_info *info = zobj1->ce->properties_info_table[i];
+                if (!info) {
+                    continue;
+                }
+                zval *p1 = OBJ_PROP(zobj1, info->offset);
+                zval *p2 = OBJ_PROP(zobj2, info->offset);
+                if (Z_TYPE_P(p1) != IS_UNDEF) {
+                    if (Z_TYPE_P(p2) != IS_UNDEF) {
+                        ret = dd_compare_zvals_no_lazy_init(p1, p2);
+                        if (ret != 0) {
+                            break;
+                        }
+                    } else {
+                        ret = 1;
+                        break;
+                    }
+                } else if (Z_TYPE_P(p2) != IS_UNDEF) {
+                    ret = 1;
+                    break;
+                }
+            }
+            GC_UNPROTECT_RECURSION(zobj1);
+            OBJ_RELEASE(zobj1);
+            OBJ_RELEASE(zobj2);
+            return ret;
+        }
         // Don't initialize uninitialized lazy objects (and don't report two distinct unloaded objects as equal).
-        if (!zend_lazy_object_initialized(zobj1) || !zend_lazy_object_initialized(zobj2)) {
+        if ((!zend_lazy_object_initialized(zobj1) && !(zend_object_is_lazy_proxy(zobj2) && zend_lazy_object_initialized(zobj2)))
+                || (!zend_lazy_object_initialized(zobj2) && !(zend_object_is_lazy_proxy(zobj1) && zend_lazy_object_initialized(zobj1)))) {
             return ZEND_UNCOMPARABLE;
         }
         GC_ADDREF(zobj1);
         GC_ADDREF(zobj2);
-        int ret = dd_compare_tables_no_lazy_init(
-            zend_get_properties_no_lazy_init(zobj1),
-            zend_get_properties_no_lazy_init(zobj2)
-        );
+        HashTable *ht1 = NULL, *ht2 = NULL;
+        if (zend_object_is_lazy(zobj1)) {
+            ht1 = zend_get_properties_no_lazy_init(zobj1);
+            if (!ht1 || (dd_ht_has_lazy_props(ht1) && !zend_object_is_lazy(zobj2))) {
+                OBJ_RELEASE(zobj1);
+                OBJ_RELEASE(zobj2);
+                return ZEND_UNCOMPARABLE;
+            }
+        }
+        if (zend_object_is_lazy(zobj2)) {
+            ht2 = zend_get_properties_no_lazy_init(zobj2);
+            if (!ht2 || (dd_ht_has_lazy_props(ht2) && !zend_object_is_lazy(zobj1))) {
+                OBJ_RELEASE(zobj1);
+                OBJ_RELEASE(zobj2);
+                return ZEND_UNCOMPARABLE;
+            }
+        }
+        if (!ht1) {
+            ht1 = zend_get_properties_no_lazy_init(zobj1);
+        }
+        if (!ht2) {
+            ht2 = zend_get_properties_no_lazy_init(zobj2);
+        }
+        int ret;
+        if (ht1 == ht2) {
+            ret = 0;
+        } else if (!ht1 || !ht2 || dd_ht_has_lazy_props(ht1) || dd_ht_has_lazy_props(ht2)) {
+            ret = ZEND_UNCOMPARABLE;
+        } else {
+            ret = dd_compare_tables_no_lazy_init(ht1, ht2);
+        }
         OBJ_RELEASE(zobj1);
         OBJ_RELEASE(zobj2);
         return ret;
@@ -1768,9 +1849,10 @@ static const void *dd_eval_fetch_nested(void *ctx, const void *container_ptr, st
                         zend_property_info *parent_prop = index.tag == DDOG_INTERMEDIATE_VALUE_STRING
                             ? zend_hash_str_find_ptr(&ce->properties_info, index.string.ptr, index.string.len)
                             : zend_hash_find_ptr(&ce->properties_info, Z_STR_P(dim));
-                        if (parent_prop) {
-                            ret = zend_hash_find(ht, parent_prop->name);
+                        if (!parent_prop || (parent_prop->flags & ZEND_ACC_PRIVATE)) {
+                            break;
                         }
+                        ret = zend_hash_find(ht, parent_prop->name);
                     }
                 }
                 if (ret && Z_TYPE_P(ret) == IS_INDIRECT) {
