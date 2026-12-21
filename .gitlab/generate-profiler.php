@@ -36,7 +36,7 @@ foreach ($profiler_minor_major_targets as $version) {
 "prof-correctness":
   stage: test
   tags: [ "arch:amd64" ]
-  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-17
+  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-19
   retry: 1
   needs:
     - job: "prof-correctness-analyzer"
@@ -337,19 +337,19 @@ foreach ($profiler_minor_major_targets as $version) {
       - PHP_MAJOR_MINOR: *all_profiler_targets
         ARCH: amd64
         IMAGE_PREFIX: php-compile-extension-alpine-
-        IMAGE_SUFFIX: ["-3"]
+        IMAGE_SUFFIX: ["-5"]
       - PHP_MAJOR_MINOR: *arm64_latest_targets
         ARCH: arm64
         IMAGE_PREFIX: php-compile-extension-alpine-
-        IMAGE_SUFFIX: ["-3"]
+        IMAGE_SUFFIX: ["-5"]
       - PHP_MAJOR_MINOR: *all_profiler_targets
         ARCH: amd64
         IMAGE_PREFIX: php-
-        IMAGE_SUFFIX: _centos-7-6
+        IMAGE_SUFFIX: _centos-7-8
       - PHP_MAJOR_MINOR: *arm64_latest_targets
         ARCH: arm64
         IMAGE_PREFIX: php-
-        IMAGE_SUFFIX: _centos-7-6
+        IMAGE_SUFFIX: _centos-7-8
   script:
     - if [ -d '/opt/rh/devtoolset-7' ]; then set +eo pipefail; source scl_source enable devtoolset-7; set -eo pipefail; fi
     - if [ -d '/opt/rh/devtoolset-7' ] && [ "$(uname -m)" = "aarch64" ]; then export BINDGEN_EXTRA_CLANG_ARGS="-I$(clang --print-resource-dir)/include"; fi
@@ -432,7 +432,7 @@ foreach ($profiler_minor_major_targets as $version) {
 "Clippy":
   stage: test
   tags: [ "arch:${ARCH}" ]
-  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-17
+  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-19
   interruptible: true
   rules:
     - if: $CI_COMMIT_BRANCH == "master"
@@ -478,7 +478,7 @@ foreach ($profiler_minor_major_targets as $version) {
 "Cargo test":
   stage: test
   tags: [ "arch:${ARCH}" ]
-  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-8.5_bookworm-17
+  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-8.5_bookworm-19
   interruptible: true
   rules:
     - if: $CI_COMMIT_BRANCH == "master"
@@ -510,7 +510,7 @@ foreach ($profiler_minor_major_targets as $version) {
 "PHP language tests":
   stage: test
   tags: [ "arch:${ARCH}" ]
-  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-17
+  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-19
   interruptible: true
   rules:
     - if: $CI_COMMIT_BRANCH == "master"
@@ -605,9 +605,9 @@ foreach ($profiler_minor_major_targets as $version) {
     matrix:
       - ARCH: *arch_targets
         IMAGE:
-          - php-8.5_bookworm-17
-          - php-compile-extension-alpine-8.5-3
-          - php-8.5_centos-7-6
+          - php-8.5_bookworm-19
+          - php-compile-extension-alpine-8.5-5
+          - php-8.5_centos-7-8
   script:
     - if [ -d '/opt/rh/devtoolset-7' ]; then set +eo pipefail; source scl_source enable devtoolset-7; set -eo pipefail; fi
     - if command -v switch-php >/dev/null 2>&1; then switch-php nts 2>/dev/null || switch-php 8.5; fi
