@@ -97,7 +97,7 @@ logic is: if `str_contains($target, $part)` then include that service.
 | `redis` (matches `phpredis`, `predis`) | redis | `dd-trace-ci:php-redis-5.0` | `redis-integration` | 6379 |
 | `memcache` (matches `memcached` too) | memcache | `memcached:1.5-alpine` | `memcached-integration` | 11211 |
 | `amqp` | amqp | `rabbitmq:3.9.20-alpine` | `rabbitmq-integration` | 5672 |
-| `mongodb` | mongodb | `mongo:4.2.24` | `mongodb-integration` | 27017 |
+| `mongodb` | mongodb | `mongo:4.4.29` | `mongodb-integration` | 27017 |
 | `kafka` | kafka + zookeeper | `cp-kafka:7.8.0` / `cp-zookeeper:7.8.0` | `kafka-integration` / `zookeeper` | 9092 / 2181 |
 | `sqlsrv` | sqlsrv | `sqlserver:2019-CU15-ubuntu-20.04` | `sqlsrv-integration` | 1433 |
 | `googlespanner` | googlespanner | `cloud-spanner-emulator/emulator:1.5.25` | `googlespanner-integration` | 9010 |
