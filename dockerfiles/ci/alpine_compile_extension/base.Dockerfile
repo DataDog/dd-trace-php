@@ -1,4 +1,4 @@
-FROM alpine:3.23
+FROM registry.ddbuild.io/images/mirror/alpine:3.23
 
 RUN mkdir -p /app
 WORKDIR /app

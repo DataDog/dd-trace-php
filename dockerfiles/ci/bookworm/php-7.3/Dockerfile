@@ -75,7 +75,7 @@ RUN set -eux; \
     switch-php debug;
 
 # Install Composer
-COPY --from=composer:2.2 /usr/bin/composer /usr/local/bin/composer
+COPY --from=registry.ddbuild.io/images/mirror/composer:2.2 /usr/bin/composer /usr/local/bin/composer
 
 COPY welcome /etc/motd
 RUN sudo sed -i "s/VERSIONS/$(ls $PHP_INSTALL_DIR | xargs)/" /etc/motd
