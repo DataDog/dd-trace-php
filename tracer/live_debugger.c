@@ -1550,11 +1550,19 @@ static bool dd_ht_has_lazy_props(HashTable *ht) {
     return false;
 }
 
+static inline bool dd_compare_stack_overflowed(void) {
+#ifdef ZEND_CHECK_STACK_LIMIT
+    return UNEXPECTED(zend_call_stack_overflowed(EG(stack_limit)));
+#else
+    return false;
+#endif
+}
+
 static int dd_compare_tables_no_lazy_init(HashTable *ht1, HashTable *ht2) {
     if (ht1 == ht2) {
         return 0;
     }
-    if (!ht1 || !ht2 || UNEXPECTED(GC_IS_RECURSIVE(ht1))) {
+    if (!ht1 || !ht2 || UNEXPECTED(GC_IS_RECURSIVE(ht1)) || dd_compare_stack_overflowed()) {
         return ZEND_UNCOMPARABLE;
     }
     GC_TRY_ADDREF(ht1);
@@ -1587,6 +1595,9 @@ static int dd_compare_zvals_no_lazy_init(const void *pa, const void *pb) {
     }
 
     if (object1) {
+        if (dd_compare_stack_overflowed()) {
+            return ZEND_UNCOMPARABLE;
+        }
         zend_object *zobj1 = Z_OBJ_P(op1);
         zend_object *zobj2 = Z_OBJ_P(op2);
         if (zobj1 == zobj2) {
