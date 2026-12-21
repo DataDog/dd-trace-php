@@ -5,9 +5,9 @@
 //! Profile operations and destruction belong to the runtime; the PHP extension
 //! retains capture, collector/upload scheduling, and fork coordination.
 
-use libdd_common::tag::Tag;
 use libdd_profiling::api::{Period, Sample, SampleType, UpscalingInfo};
 use libdd_profiling::internal::Profile as InternalProfile;
+use libdd_types::tag::Tag;
 use std::mem::ManuallyDrop;
 use std::num::NonZeroI64;
 use std::path::PathBuf;

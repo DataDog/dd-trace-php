@@ -117,6 +117,7 @@ foreach ($profiler_minor_major_targets as $version) {
         io_upscaling
         allocation_time_combined
         generators
+        stack_depth
       )
       for test_case in allocation_sampling_distance "${test_cases[@]}"; do
         output="${CI_PROJECT_DIR}/profiling/tests/correctness/${test_case}/test.pprof"
@@ -239,6 +240,7 @@ foreach ($profiler_minor_major_targets as $version) {
       check_correctness timeline
       check_correctness allocation_time_combined
       check_correctness generators
+      check_correctness stack_depth
       check_correctness io
       check_correctness socket_io
       check_correctness io_upscaling
@@ -581,7 +583,8 @@ foreach ($profiler_minor_major_targets as $version) {
     - .gitlab/run_php_language_tests.sh
   after_script:
     - .gitlab/collect-crashes.sh --search /usr/local/src/php
-    - .gitlab/silent-upload-junit-to-datadog.sh "test.source.file:profiling/"
+    # Prefix suite names to separate profiler fingerprints from tracer runs and keep test.codeowners stable.
+    - JUNIT_SUITE_PREFIX="profiling." .gitlab/silent-upload-junit-to-datadog.sh "test.source.file:profiling/"
   artifacts:
     when: always
     paths:

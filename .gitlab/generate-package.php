@@ -104,7 +104,7 @@ $ssi_test_paths = array_merge($generator_paths, ["libdatadog", "loader/*", ".git
     ".gitlab/build-ssi-combined-alpine.sh", "tooling/bin/build-ssi-common", "tooling/bin/build-xlang-lto",
     "tooling/bin/build-ddtrace-php-abi-archive", "tooling/bin/generate-ssi-package.sh", ".gitlab/one-pipeline.locked.yml",
     ".gitlab/prepare-oci-package.sh", "Cargo.lock"]);
-$installer_test_paths = array_merge($generator_paths, ["datadog-setup.php", "dockerfiles/verify_packages/*", "tooling/bin/*"]);
+$installer_test_paths = array_merge($generator_paths, ["datadog-setup.php", "dockerfiles/verify_packages/*", "tooling/bin/*", ".gitlab/apt-install-ubuntu.sh"]);
 $verify_paths = array_merge($installer_test_paths, ["package/*", "dockerfiles/packaging/*", ".gitlab/package-extension.sh", ".gitlab/link-tracing-extension.sh", ".gitlab/build-*.sh", ".gitlab/compile_extension.sh", "config.m4", "Makefile", "compile_rust.sh", "*.sym", "rust-toolchain*"]);
 
 /**
@@ -333,6 +333,7 @@ finished:
       - VERSION
       - ./src/bridge/_generated*.php
       - .gitlab/dockerhub-login.sh
+      - .gitlab/read-vault-secret.sh
       - .gitlab/silent-upload-junit-to-datadog.sh
       - .gitlab/upload-junit-to-datadog.sh
       - .gitlab/download-file.sh
@@ -443,7 +444,8 @@ foreach ($build_platforms as $platform) {
     reports:
       junit: artifacts/pecl-offline/*-junit.xml
   after_script:
-    - .gitlab/silent-upload-junit-to-datadog.sh "test.source.file:tests/"
+    # No trailing slash: Datadog resolves no CODEOWNERS owner for "tests/".
+    - .gitlab/silent-upload-junit-to-datadog.sh "test.source.file:tests/ext"
 
 <?php
 foreach ($build_platforms as $platform) {
@@ -1056,12 +1058,14 @@ endforeach;
     - mkdir -p "build/packages"
     - make "build/packages/datadog-setup.php"
     - mv "build/packages/" "packages/"
+    - mkdir -p ci-ca-bundle && cp /etc/ssl/certs/ca-certificates.crt ci-ca-bundle/
   needs:
     - job: "prepare code"
       artifacts: true
   artifacts:
     paths:
       - "packages/datadog-setup.php"
+      - "ci-ca-bundle/ca-certificates.crt"
 
 # Loading compatibility consumes ordinary release artifacts, not correctness
 # builds with test-only functions that can collide before MINIT.
@@ -1295,8 +1299,7 @@ endforeach;
     DOCKER_COMPOSE_DOWNLOAD_NAME: docker-compose-linux-x86_64
   before_script:
 <?php dockerhub_login() ?>
-    - .gitlab/run-with-retryable-download.sh apt-get update || exit $?
-    - .gitlab/run-with-retryable-download.sh apt install -y php git make curl || exit $?
+    - .gitlab/apt-install-ubuntu.sh php-cli make || exit $?
     - .gitlab/download-file.sh "${GITHUB_RELEASES_MIRROR}/docker/compose/releases/download/v2.36.0/${DOCKER_COMPOSE_DOWNLOAD_NAME}" /usr/local/bin/docker-compose
     - chmod +x /usr/local/bin/docker-compose
     - mv packages/* .
@@ -1398,8 +1401,7 @@ endforeach;
     RUST_BACKTRACE: 1
   before_script:
 <?php dockerhub_login() ?>
-    - apt-get update
-    - apt install -y make
+    - .gitlab/apt-install-ubuntu.sh make || exit $?
     - mkdir build
     - mv packages build
     - |
@@ -1461,10 +1463,10 @@ endforeach;
     KUBERNETES_MEMORY_REQUEST: 2Gi
     KUBERNETES_MEMORY_LIMIT: 4Gi
     RUST_BACKTRACE: 1
+    APT_CA_BUNDLE: "$CI_PROJECT_DIR/ci-ca-bundle/ca-certificates.crt"
   before_script:
 <?php unset_dd_runner_env_vars() ?>
-    - apt-get update -y
-    - DEBIAN_FRONTEND=noninteractive apt-get install -y php8.1 php8.1-dom php-pear
+    - .gitlab/apt-install-ubuntu.sh php8.1-cli php8.1-dom php8.1-opcache php-pear libcurl4 || exit $?
     - rm /etc/php/8.1/cli/conf.d/10-opcache.ini
   script:
     - php datadog-setup.php --php-bin all --file $(ls packages/dd-library-php-*-x86_64-linux-gnu.tar.gz)
@@ -1516,15 +1518,29 @@ endforeach;
         # - symfony
   before_script:
 <?php dockerhub_login() ?>
-    - apt-get update
-    - apt install -y make curl
     - .gitlab/download-file.sh "${GITHUB_RELEASES_MIRROR}/docker/compose/releases/download/v2.36.0/docker-compose-linux-x86_64" /usr/local/bin/docker-compose
     - chmod +x /usr/local/bin/docker-compose
     - mkdir build
     - mv packages build
     - docker-compose --version
   script:
-    - make -f dockerfiles/frameworks/Makefile $TESTSUITE
+    - |
+      arch=$([ "$(uname -m)" = "aarch64" ] && echo aarch64 || echo amd64)
+      cp build/packages/*"${arch}"*.deb dockerfiles/frameworks/nginx_file_server/ddtrace.deb
+      docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml build --no-cache nginx_file_server
+      case "$TESTSUITE" in
+        *_no_ddtrace)
+          suite="${TESTSUITE%_no_ddtrace}"
+          echo "Running without ddtrace enabled ${suite}"
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${suite}.yml" pull
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${suite}.yml" run -e NO_DDTRACE=true "$suite"
+          ;;
+        *)
+          echo "Running ${TESTSUITE}"
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${TESTSUITE}.yml" pull
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${TESTSUITE}.yml" run "$TESTSUITE"
+          ;;
+      esac
   artifacts:
     paths:
       - tests/randomized/.tmp.scenarios/.results
@@ -1922,8 +1938,7 @@ endforeach;
       test "$(git -C system-tests rev-parse --is-shallow-repository)" = "true"
     - CI_IMAGE="$CI_JOB_IMAGE" python3 system-tests/utils/ci/gitlab/build_ci_image.py --check-only
 <?php dockerhub_login() ?>
-    # dockerhub-login.sh installs /tmp/vault only when vault is not on PATH; the ci-runner image ships it.
-    - $(command -v vault || echo /tmp/vault) kv get --format=json "kv/k8s/gitlab-runner/dd-trace-php/datadoghq-api-key" | python3 -c "import sys,json;print(json.load(sys.stdin)['data']['data']['key'])" > /tmp/.dd-api-key 2>/dev/null || echo "Could not fetch the Datadog API key from Vault" >&2
+    - .gitlab/read-vault-secret.sh "kv/k8s/gitlab-runner/dd-trace-php/datadoghq-api-key" | python3 -c "import sys,json;print(json.load(sys.stdin)['data']['data']['key'])" > /tmp/.dd-api-key 2>/dev/null || echo "Could not fetch the Datadog API key from Vault" >&2
     - mv packages/{datadog-setup.php,dd-library-php-*x86_64-linux-gnu.tar.gz} system-tests/binaries
     - cd system-tests
     - ln -sf /system-tests/venv venv
