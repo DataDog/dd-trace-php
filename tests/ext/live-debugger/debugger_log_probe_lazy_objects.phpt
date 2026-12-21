@@ -23,8 +23,18 @@ class Entity {
     public string $name;
 }
 
+class BaseEntity {
+    protected string $label = "base";
+    protected string $unsetLabel;
+}
+
+class WideEntity extends BaseEntity {
+    public string $label = "wide";
+    public string $unsetLabel;
+}
+
 class Repository {
-    function load(Entity $entity, Entity $proxy, Entity $real, Entity $plain, Entity $reset, array $listA, array $listB) {
+    function load(Entity $entity, Entity $proxy, Entity $real, Entity $plain, Entity $reset, WideEntity $wide, string $key, array $listA, array $listB) {
         return true;
     }
 }
@@ -71,6 +81,13 @@ $reflector->resetAsLazyGhost($resetInstance, function () use (&$initialized) {
     throw new RuntimeException("initializer must not run");
 });
 
+// An initialized proxy subclass that widens an inherited property's visibility
+$wideReflector = new ReflectionClass(WideEntity::class);
+$wide = $wideReflector->newLazyProxy(function () {
+    return new BaseEntity;
+});
+$wideReflector->initializeLazyObject($wide);
+
 await_probe_installation(function () {
     build_log_probe([
         "where" => ["typeName" => "Repository", "methodName" => "load"],
@@ -85,6 +102,9 @@ await_probe_installation(function () {
             ["str" => " real="], ["json" => ["ref" => "real"]],
             ["str" => " real.name="], ["json" => ["getmember" => [["ref" => "real"], "name"]]],
             ["str" => " reset.name="], ["json" => ["getmember" => [["ref" => "reset"], "name"]]],
+            ["str" => " wide.label="], ["json" => ["getmember" => [["ref" => "wide"], "label"]]],
+            ["str" => " wide[key]="], ["json" => ["index" => [["ref" => "wide"], ["ref" => "key"]]]],
+            ["str" => " wide.unset="], ["json" => ["getmember" => [["ref" => "wide"], "unsetLabel"]]],
             ["str" => " same="], ["json" => ["eq" => [["ref" => "entity"], ["ref" => "entity"]]]],
             ["str" => " diff="], ["json" => ["eq" => [["ref" => "entity"], ["ref" => "proxy"]]]],
             ["str" => " realEq="], ["json" => ["eq" => [["ref" => "real"], ["ref" => "plain"]]]],
@@ -96,7 +116,7 @@ await_probe_installation(function () {
     \DDTrace\start_span(); // submit span data
 });
 
-var_dump((new Repository)->load($entity, $proxy, $real, $plain, $reset, [$entity], [$proxy]));
+var_dump((new Repository)->load($entity, $proxy, $real, $plain, $reset, $wide, "label", [$entity], [$proxy]));
 
 $lines = [];
 foreach (await_debugger_data(2)["snapshots"] as $logs) {
@@ -124,10 +144,11 @@ reset_request_replayer();
 --EXPECT--
 bool(true)
 Evaluation errors for probe id 1
-entity=(Entity){name: null, id: 7} len=1 name=UNDEFINED id=7 any=true proxy=(Entity){name: null, id: null} proxy.id=UNDEFINED real=(Entity){name: real, id: 3} real.name=real reset.name=UNDEFINED same=true diff=false realEq=true resetEq=false listEq=false
+entity=(Entity){name: null, id: 7} len=1 name=UNDEFINED id=7 any=true proxy=(Entity){name: null, id: null} proxy.id=UNDEFINED real=(Entity){name: real, id: 3} real.name=real reset.name=UNDEFINED wide.label=base wide[key]=base wide.unset=UNDEFINED same=true diff=false realEq=true resetEq=false listEq=false
 error: entity.name: Could not fetch property "name" on entity (evaluated to (Entity){name: null, id: 7})
 error: proxy.id: Could not fetch property "id" on proxy (evaluated to (Entity){name: null, id: null})
 error: reset.name: Could not fetch property "name" on reset (evaluated to (Entity){name: null, id: null})
+error: wide.unsetLabel: Could not fetch property "unsetLabel" on wide (evaluated to (WideEntity){unsetLabel: null, label: base})
 array(0) {
 }
 bool(true)

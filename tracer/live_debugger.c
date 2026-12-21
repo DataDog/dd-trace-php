@@ -1759,7 +1759,23 @@ static const void *dd_eval_fetch_nested(void *ctx, const void *container_ptr, st
             if (zend_object_is_lazy(Z_OBJ_P(container))) {
                 // Never run an initializer: read only the properties that already exist (for an initialized proxy, those of
                 // its real instance, which may have been reset to lazy since).
-                zval *ret = zend_hash_find_ind(zend_get_properties_no_lazy_init(Z_OBJ_P(container)), prop ? prop->name : prop_name);
+                HashTable *ht = zend_get_properties_no_lazy_init(Z_OBJ_P(container));
+                zval *ret = zend_hash_find(ht, prop ? prop->name : prop_name);
+                if (!ret && prop && zend_object_is_lazy_proxy(Z_OBJ_P(container)) && zend_lazy_object_initialized(Z_OBJ_P(container))) {
+                    // An initialized proxy subclass may widen an inherited property's visibility, so the backing instance's
+                    // table can store it under an ancestor's mangled name (e.g. "\0*\0name" instead of "name").
+                    for (zend_class_entry *ce = Z_OBJCE_P(container)->parent; ce && !ret; ce = ce->parent) {
+                        zend_property_info *parent_prop = index.tag == DDOG_INTERMEDIATE_VALUE_STRING
+                            ? zend_hash_str_find_ptr(&ce->properties_info, index.string.ptr, index.string.len)
+                            : zend_hash_find_ptr(&ce->properties_info, Z_STR_P(dim));
+                        if (parent_prop) {
+                            ret = zend_hash_find(ht, parent_prop->name);
+                        }
+                    }
+                }
+                if (ret && Z_TYPE_P(ret) == IS_INDIRECT) {
+                    ret = Z_TYPE_P(Z_INDIRECT_P(ret)) != IS_UNDEF ? Z_INDIRECT_P(ret) : NULL;
+                }
                 zend_string_release(prop_name);
                 return ret;
             }
