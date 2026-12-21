@@ -1537,11 +1537,81 @@ static zend_long dd_zval_convert_index(zval *zvp, bool *success) {
     }
 }
 
+#if PHP_VERSION_ID >= 80400
+static int dd_compare_zvals_no_lazy_init(const void *pa, const void *pb);
+
+static int dd_compare_tables_no_lazy_init(HashTable *ht1, HashTable *ht2) {
+    if (ht1 == ht2) {
+        return 0;
+    }
+    if (!ht1 || !ht2) {
+        return ZEND_UNCOMPARABLE;
+    }
+    GC_TRY_ADDREF(ht1);
+    GC_TRY_ADDREF(ht2);
+    int ret = zend_hash_compare(ht1, ht2, dd_compare_zvals_no_lazy_init, false);
+    GC_TRY_DTOR_NO_REF(ht1);
+    GC_TRY_DTOR_NO_REF(ht2);
+    return ret;
+}
+
+static int dd_compare_zvals_no_lazy_init(const void *pa, const void *pb) {
+    zval *op1 = (zval *)pa;
+    zval *op2 = (zval *)pb;
+    ZVAL_DEREF(op1);
+    ZVAL_DEREF(op2);
+
+    bool object1 = Z_TYPE_P(op1) == IS_OBJECT;
+    bool object2 = Z_TYPE_P(op2) == IS_OBJECT;
+    if (object1 != object2) {
+        // Avoid object casting, which may lead to notices
+        return object1 - object2;
+    }
+
+    if (Z_TYPE_P(op1) == IS_ARRAY && Z_TYPE_P(op2) == IS_ARRAY) {
+        return dd_compare_tables_no_lazy_init(Z_ARRVAL_P(op1), Z_ARRVAL_P(op2));
+    }
+
+    if (object1) {
+        zend_object *zobj1 = Z_OBJ_P(op1);
+        zend_object *zobj2 = Z_OBJ_P(op2);
+        if (zobj1 == zobj2) {
+            return 0;
+        }
+        if (zobj1->handlers->compare != zend_std_compare_objects || zobj2->handlers->compare != zend_std_compare_objects) {
+            // Internal classes with custom compare handlers cannot be lazy.
+            return zend_compare(op1, op2);
+        }
+        if (zobj1->ce != zobj2->ce) {
+            return ZEND_UNCOMPARABLE;
+        }
+        // Don't initialize uninitialized lazy objects (and don't report two distinct unloaded objects as equal).
+        if (!zend_lazy_object_initialized(zobj1) || !zend_lazy_object_initialized(zobj2)) {
+            return ZEND_UNCOMPARABLE;
+        }
+        GC_ADDREF(zobj1);
+        GC_ADDREF(zobj2);
+        int ret = dd_compare_tables_no_lazy_init(
+            zend_get_properties_no_lazy_init(zobj1),
+            zend_get_properties_no_lazy_init(zobj2)
+        );
+        OBJ_RELEASE(zobj1);
+        OBJ_RELEASE(zobj2);
+        return ret;
+    }
+
+    return zend_compare(op1, op2);
+}
+#endif
+
 static inline int dd_eval_cmp(struct ddog_IntermediateValue a, struct ddog_IntermediateValue b) {
     zval zva, zvb;
     dd_intermediate_to_zval(a, &zva);
     dd_intermediate_to_zval(b, &zvb);
 
+#if PHP_VERSION_ID >= 80400
+    int ret = dd_compare_zvals_no_lazy_init(&zva, &zvb);
+#else
     bool objectA = Z_TYPE(zva) == IS_OBJECT || (Z_TYPE(zva) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zva)) == IS_OBJECT);
     bool objectB = Z_TYPE(zvb) == IS_OBJECT || (Z_TYPE(zvb) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zvb)) == IS_OBJECT);
 
@@ -1552,6 +1622,7 @@ static inline int dd_eval_cmp(struct ddog_IntermediateValue a, struct ddog_Inter
     } else {
         ret = zend_compare(&zva, &zvb);
     }
+#endif
 
     zval_ptr_dtor(&zva);
     zval_ptr_dtor(&zvb);
