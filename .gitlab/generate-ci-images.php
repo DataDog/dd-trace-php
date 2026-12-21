@@ -127,7 +127,7 @@ stages:
 
 variables:
   CI_REGISTRY_IMAGE: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci"
-  COMPOSER_IMAGE: "registry.ddbuild.io/images/mirror/composer:2"
+  COMPOSER_IMAGE: "registry.ddbuild.io/images/mirror/composer:latest"
 
 .linux_image_build:
   stage: ci-build
