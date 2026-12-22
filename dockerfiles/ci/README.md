@@ -79,9 +79,12 @@ anything. It is up to you to ensure the image you publish actually exists in
 
 * **Bump a patch / RC** (e.g. 8.5.7 → 8.5.8): in that OS's `docker-compose.yml`,
   update the service's `phpTarGzUrl` and `phpSha256Hash`. Bookworm, CentOS,
-  Packaging and Randomized tags carry the `.env` generation: bump
-  `*_NEXT_VERSION` first so the rebuild lands on unused tags. Alpine, Windows
-  and Services tags are rebuilt in place.
+  Packaging and Randomized tags carry the `.env` generation
+  (`*_NEXT_VERSION`), and the Alpine and Windows PHP tags do too
+  (`*_NEXT_SUFFIX`): bump it first so the rebuild lands on unused tags. The
+  Services tags and the Alpine/Windows base and tool images are rebuilt in
+  place. Builds overwrite without checking and every branch with this `.env`
+  builds into its NEXT, so pick one no other branch uses (e.g. CURRENT+2).
   (`tar xf` autodetects compression, so a `.tar.gz`, `.tar.xz` or `.tar.bz2` URL
   all work — just use the matching hash.)
 * **Add a new minor**: add a service to the compose file; for bookworm also add

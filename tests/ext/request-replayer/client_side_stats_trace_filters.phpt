@@ -7,6 +7,10 @@ if (PHP_VERSION_ID < 70400) die("skip: Before PHP 7.4, the skip-task would cause
 if (PHP_VERSION_ID >= 80100) {
     echo "nocache\n";
 }
+// Clear before seeding, not in FILE: /clear-dumped-data also deletes the /info seed.
+@file_get_contents('http://request-replayer/clear-dumped-data', false, stream_context_create([
+    'http' => ['header' => 'X-Datadog-Test-Session-Token: client_side_stats_trace_filters'],
+]));
 // Configure the request-replayer to return these filter rules from the /info endpoint.
 // The test waits for the sidecar to receive these rules before creating spans.
 //
@@ -63,11 +67,6 @@ $rr = new RequestReplayer();
 
 // Block until the sidecar has received the agent's /info response before stats are computed.
 dd_trace_internal_fn('await_agent_info');
-
-// SKIPIF configures the response through instrumented file_get_contents(), which can
-// produce a trace under this test's session token. Remove that setup traffic before
-// recording the traces whose filtering is asserted below.
-$rr->clearDumpedData();
 
 // Each test case is a separate root span (= separate trace), because trace filters are
 // evaluated per trace (root span properties / tags).

@@ -75,6 +75,7 @@ if (PHP_DDTRACE != 'no') {
 	DDTRACE_TRACER_SOURCES += " tracer_otel_config.c";
 	DDTRACE_TRACER_SOURCES += " profiling.c";
 	DDTRACE_TRACER_SOURCES += " random.c";
+	DDTRACE_TRACER_SOURCES += " normalized_route_cache.c";
 	DDTRACE_TRACER_SOURCES += " routing_cache.c";
 	DDTRACE_TRACER_SOURCES += " rule_matching.c";
 	DDTRACE_TRACER_SOURCES += " serializer.c";
@@ -180,6 +181,8 @@ if (PHP_DDTRACE != 'no') {
 		.concat(recursivelySearchRustFiles(configure_module_dirname + "/sidecar"));
 	rust_files.push(condense_path(configure_module_dirname + "/Cargo.toml"));
 	rust_files.push(condense_path(configure_module_dirname + "/Cargo.lock"));
+	// libdd-trace-semantics compiles it into the archive.
+	rust_files.push(condense_path(configure_module_dirname + "/libdatadog/libdd-trace-semantics/mappings.json"));
 	rust_files.push(condense_path(configure_module_dirname + "/VERSION"));
 
 	var cargo_lib = "$(BUILD_DIR)/target-common/" + ddtrace_cargo_profile + "/datadog_php.lib";

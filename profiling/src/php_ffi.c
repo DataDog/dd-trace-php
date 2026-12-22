@@ -246,6 +246,13 @@ void ddog_php_prof_zend_mm_set_custom_handlers(zend_mm_heap *heap,
 #endif
 }
 
+#if CFG_FRAMELESS
+bool ddog_php_prof_has_disabled_functions(void) {
+    const char *disabled = zend_ini_string("disable_functions", sizeof("disable_functions") - 1, 0);
+    return disabled && *disabled != '\0';
+}
+#endif
+
 zend_execute_data* ddog_php_prof_get_current_execute_data() {
     return EG(current_execute_data);
 }
@@ -366,7 +373,7 @@ uintptr_t *ddog_php_prof_function_run_time_cache(zend_function const *func) {
 #if PHP_VERSION_ID < 80400
     int handle_offset = _user_run_time_cache_handle;
 #else
-    int handle_offset = func->type == ZEND_USER_FUNCTION
+    int handle_offset = ZEND_USER_CODE(func->type)
         ? _user_run_time_cache_handle
         : _internal_run_time_cache_handle;
 #endif

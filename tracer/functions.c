@@ -1717,12 +1717,25 @@ static void ddtrace_ffe_add_attributes(zval *details, zval *attrs_zv) {
     add_assoc_zval(details, "attributes", &attributes);
 }
 
+// Result views borrow Rust-owned bytes; materialize them only after Rust returns.
+static zend_string *ddtrace_ffe_result_string(ddog_CharSlice value) {
+    return value.ptr ? dd_CharSlice_to_zend_string(value) : NULL;
+}
+
+static void ddtrace_ffe_add_nullable_slice(zval *array, const char *key, ddog_CharSlice value) {
+    if (value.ptr) {
+        add_assoc_str(array, key, dd_CharSlice_to_zend_string(value));
+    } else {
+        add_assoc_null(array, key);
+    }
+}
+
 // DD_TRACE_DEBUG logs every native evaluation with its raw inputs and result,
 // so customers can explain a flag value. The PHP SDK maps this result to the
 // value it returns, and logs that outcome separately. JSON keeps control
 // characters from splitting the log line; invalid UTF-8 is substituted rather
 // than dropping the line where PHP supports it.
-static void ddtrace_ffe_log_evaluation(zend_string *flag_key, int32_t type_id, zend_string *targeting_key, zval *attrs_zv, struct ddog_FfeResult *result) {
+static void ddtrace_ffe_log_evaluation(zend_string *flag_key, int32_t type_id, zend_string *targeting_key, zval *attrs_zv, struct ddog_FfeResultView *result) {
     if (!ddog_shall_log(DDOG_LOG_DEBUG)) {
         return;
     }
@@ -1734,9 +1747,9 @@ static void ddtrace_ffe_log_evaluation(zend_string *flag_key, int32_t type_id, z
     add_assoc_string(&details, "valueType", (char *) ddtrace_ffe_type_name(type_id));
     ddtrace_ffe_add_nullable_str(&details, "targetingKey", targeting_key);
     ddtrace_ffe_add_attributes(&details, attrs_zv);
-    ddtrace_ffe_add_nullable_str(&details, "valueJson", result->value_json);
-    ddtrace_ffe_add_nullable_str(&details, "variant", result->variant);
-    ddtrace_ffe_add_nullable_str(&details, "allocationKey", result->allocation_key);
+    ddtrace_ffe_add_nullable_slice(&details, "valueJson", result->value_json);
+    ddtrace_ffe_add_nullable_slice(&details, "variant", result->variant);
+    ddtrace_ffe_add_nullable_slice(&details, "allocationKey", result->allocation_key);
     add_assoc_string(&details, "reason", (char *) ddtrace_ffe_reason_name(ddtrace_ffe_effective_reason(result->reason, result->error_code)));
     if (error_name) {
         add_assoc_string(&details, "errorCode", (char *) error_name);
@@ -1826,7 +1839,7 @@ static zend_string *ddtrace_ffe_features_json(HashTable *features) {
     return smart_str_extract(&buf);
 }
 
-static zend_string *ddtrace_ffe_exposure_features_json(struct ddog_FfeFeatures *features) {
+static zend_string *ddtrace_ffe_exposure_features_json(const struct ddog_FfeFeatures *features) {
     if (!features) {
         return NULL;
     }
@@ -1862,11 +1875,10 @@ static zend_string *ddtrace_ffe_exposure_features_json(struct ddog_FfeFeatures *
 }
 
 // One entry per feature: key, typed value and destinations, in UFC order.
-static void ddtrace_ffe_update_features_property(zval *object, struct ddog_FfeFeatures *features) {
-    zval list;
-    size_t count = ddog_ffe_features_count(features);
+static void ddtrace_ffe_features_value(zval *list, const struct ddog_FfeFeatures *features) {
+    size_t count = features ? ddog_ffe_features_count(features) : 0;
 
-    array_init_size(&list, count);
+    array_init_size(list, count);
     for (size_t i = 0; i < count; i++) {
         struct ddog_FfeFeature feature = ddog_ffe_features_get(features, i);
         zval entry, value, destinations;
@@ -1890,10 +1902,141 @@ static void ddtrace_ffe_update_features_property(zval *object, struct ddog_FfeFe
         add_assoc_str(&entry, "key", dd_CharSlice_to_zend_string(feature.key));
         add_assoc_zval(&entry, "value", &value);
         add_assoc_zval(&entry, "destinations", &destinations);
-        add_next_index_zval(&list, &entry);
+        add_next_index_zval(list, &entry);
     }
+}
+
+static void ddtrace_ffe_update_features_property(zval *object, const struct ddog_FfeFeatures *features) {
+    zval list;
+    ddtrace_ffe_features_value(&list, features);
     ddtrace_ffe_update_property(object, ZEND_STRL("features"), &list);
     zval_ptr_dtor(&list);
+}
+
+static void ddtrace_ffe_add_exposure_candidate(zval *candidates, zend_string *flag_key, struct ddog_FfeResultView *result) {
+    zval candidate;
+    array_init(&candidate);
+    add_assoc_str(&candidate, "flagKey", zend_string_copy(flag_key));
+    add_assoc_str(&candidate, "variant", dd_CharSlice_to_zend_string(result->variant));
+    add_assoc_str(&candidate, "allocationKey", dd_CharSlice_to_zend_string(result->allocation_key));
+    add_assoc_long(&candidate, "serialId", result->serial_id);
+    add_assoc_bool(&candidate, "hasSerialId", result->has_serial_id);
+    zval features;
+    ddtrace_ffe_features_value(&features, result->features);
+    add_assoc_zval(&candidate, "features", &features);
+    add_next_index_zval(candidates, &candidate);
+}
+
+typedef struct {
+    zval observations;
+    zval exposures;
+    zend_string *targeting_key;
+    zval *attributes;
+    zend_string *attributes_json;
+    bool defer_exposures;
+    bool record_exposures;
+} ddtrace_ffe_dependency_context;
+
+static zend_string *ddtrace_ffe_exposure_attributes(ddtrace_ffe_dependency_context *context) {
+    if (!context->attributes_json) {
+        context->attributes_json = ddtrace_ffe_attributes_json(context->attributes);
+    }
+    return context->attributes_json;
+}
+
+static void ddtrace_ffe_record_dependency(ddtrace_ffe_dependency_context *context, struct ddog_FfeDependencyView dependency) {
+    struct ddog_FfeResultView result = dependency.result;
+    zend_string *flag_key = dd_CharSlice_to_zend_string(dependency.key);
+    zend_string *variant = ddtrace_ffe_result_string(result.variant);
+    zend_string *allocation_key = ddtrace_ffe_result_string(result.allocation_key);
+    // OpenFeature records its own root metric, but reached prerequisites have
+    // no public SDK invocation to report their native metrics separately.
+    ddtrace_ffe_record_evaluation_metric_result(flag_key, variant, allocation_key, result.reason, result.error_code);
+    if (context->record_exposures && dependency.exposure_eligible && result.do_log && variant && allocation_key) {
+        if (context->defer_exposures) {
+            ddtrace_ffe_add_exposure_candidate(&context->exposures, flag_key, &result);
+        } else {
+            zend_string *features = ddtrace_ffe_exposure_features_json(result.features);
+            ddtrace_ffe_record_exposure(flag_key, context->targeting_key, ddtrace_ffe_exposure_attributes(context), allocation_key,
+                variant, result.serial_id, result.has_serial_id, features);
+            if (features) zend_string_release(features);
+        }
+    }
+    zval observation;
+    array_init(&observation);
+    add_assoc_str(&observation, "flagKey", flag_key);
+    ddtrace_ffe_add_nullable_str(&observation, "variant", variant);
+    ddtrace_ffe_add_nullable_str(&observation, "allocationKey", allocation_key);
+    const char *error = ddtrace_ffe_error_name(result.error_code);
+    if (error) {
+        add_assoc_string(&observation, "errorCode", (char *)error);
+    } else {
+        add_assoc_null(&observation, "errorCode");
+    }
+    add_assoc_bool(&observation, "observeFullEvaluationData", result.observe_full_evaluation_data);
+    zval features;
+    ddtrace_ffe_features_value(&features, result.features);
+    add_assoc_zval(&observation, "features", &features);
+    add_next_index_zval(&context->observations, &observation);
+    if (variant) zend_string_release(variant);
+    if (allocation_key) zend_string_release(allocation_key);
+}
+
+static void ddtrace_ffe_return_evaluation(zval *return_value, const struct ddog_FfeEvaluation *evaluation,
+        zend_string *flag_key, int32_t type_id, zend_string *targeting_key, zval *attrs_zv,
+        bool record_metric, bool record_exposure, bool defer_exposures) {
+    struct ddog_FfeResultView result = ddog_ffe_evaluation_result(evaluation);
+    ddtrace_ffe_dependency_context dependencies = {
+        .targeting_key = targeting_key, .attributes = attrs_zv,
+        .defer_exposures = defer_exposures, .record_exposures = record_exposure || defer_exposures
+    };
+    array_init(&dependencies.observations);
+    array_init(&dependencies.exposures);
+    size_t count = ddog_ffe_evaluation_dependencies_count(evaluation);
+    for (size_t i = 0; i < count; i++) {
+        ddtrace_ffe_record_dependency(&dependencies, ddog_ffe_evaluation_dependency_get(evaluation, i));
+    }
+    zend_string *variant = ddtrace_ffe_result_string(result.variant);
+    zend_string *allocation_key = ddtrace_ffe_result_string(result.allocation_key);
+    if (record_metric) {
+        ddtrace_ffe_record_evaluation_metric_result(flag_key, variant, allocation_key, result.reason, result.error_code);
+    }
+    // OpenFeature records the root separately after application hooks succeed.
+    if (record_exposure && result.do_log && allocation_key && variant) {
+        if (defer_exposures) {
+            ddtrace_ffe_add_exposure_candidate(&dependencies.exposures, flag_key, &result);
+        } else {
+            zend_string *features_json = ddtrace_ffe_exposure_features_json(result.features);
+            ddtrace_ffe_record_exposure(flag_key, targeting_key, ddtrace_ffe_exposure_attributes(&dependencies),
+                allocation_key, variant, result.serial_id, result.has_serial_id, features_json);
+            if (features_json) zend_string_release(features_json);
+        }
+    } else if (record_exposure) {
+        LOG(DEBUG, "Feature Flags: exposure suppressed; %s",
+            !result.do_log ? "evaluation doLog=false (see native evaluation reason/error)" : "missing allocation key or variant");
+    }
+    if (dependencies.attributes_json) zend_string_release(dependencies.attributes_json);
+    ddtrace_ffe_log_evaluation(flag_key, type_id, targeting_key, attrs_zv, &result);
+
+    object_init_ex(return_value, ddtrace_ce_ffe_result);
+    ddtrace_ffe_update_nullable_string_property(return_value, ZEND_STRL("valueJson"), ddtrace_ffe_result_string(result.value_json));
+    ddtrace_ffe_update_nullable_string_property(return_value, ZEND_STRL("variant"), variant);
+    ddtrace_ffe_update_nullable_string_property(return_value, ZEND_STRL("allocationKey"), allocation_key);
+    ddtrace_ffe_update_long_property(return_value, ZEND_STRL("reason"), ddtrace_ffe_effective_reason(result.reason, result.error_code));
+    ddtrace_ffe_update_long_property(return_value, ZEND_STRL("errorCode"), result.error_code);
+    ddtrace_ffe_update_bool_property(return_value, ZEND_STRL("doLog"), result.do_log);
+    ddtrace_ffe_update_bool_property(return_value, ZEND_STRL("observeFullEvaluationData"), result.observe_full_evaluation_data);
+    // Zero is a valid serial ID; absence must remain distinct from it.
+    if (result.has_serial_id) {
+        ddtrace_ffe_update_long_property(return_value, ZEND_STRL("serialId"), (zend_long)result.serial_id);
+    }
+    ddtrace_ffe_update_property(return_value, ZEND_STRL("dependencyEvaluations"), &dependencies.observations);
+    ddtrace_ffe_update_property(return_value, ZEND_STRL("exposureCandidates"), &dependencies.exposures);
+    zval_ptr_dtor(&dependencies.observations);
+    zval_ptr_dtor(&dependencies.exposures);
+    ddtrace_ffe_update_empty_array_property(return_value, ZEND_STRL("providerState"));
+    // PHP 7 drops array defaults of internal class properties, so set it here.
+    ddtrace_ffe_update_features_property(return_value, result.features);
 }
 
 PHP_FUNCTION(DDTrace_ffe_evaluate) {
@@ -1910,14 +2053,11 @@ PHP_FUNCTION(DDTrace_ffe_evaluate) {
     zend_ulong num_key;
     zend_string *key;
     zval *value;
-    struct ddog_FfeResult result;
     zend_bool record_metric = true;
     zend_bool record_exposure = true;
-    zend_string *value_json;
-    zend_string *variant;
-    zend_string *allocation_key;
+    zend_bool defer_exposures = false;
 
-    ZEND_PARSE_PARAMETERS_START(4, 6)
+    ZEND_PARSE_PARAMETERS_START(4, 7)
         Z_PARAM_STR(flag_key)
         Z_PARAM_LONG(type_id_zl)
         Z_PARAM_STR_OR_NULL(targeting_key)
@@ -1925,6 +2065,7 @@ PHP_FUNCTION(DDTrace_ffe_evaluate) {
         Z_PARAM_OPTIONAL
         Z_PARAM_BOOL(record_metric)
         Z_PARAM_BOOL(record_exposure)
+        Z_PARAM_BOOL(defer_exposures)
     ZEND_PARSE_PARAMETERS_END();
 
     if (!ddtrace_ffe_enabled()) {
@@ -1986,94 +2127,32 @@ PHP_FUNCTION(DDTrace_ffe_evaluate) {
     }
 
     ddtrace_ffe_before_evaluate();
-    result = ddog_ffe_evaluate(
-        dd_zend_string_to_CharSlice(flag_key),
-        type_id,
-        dd_zend_string_to_CharSlice(targeting_key),
-        c_attrs,
-        attrs_count
+    struct ddog_FfeEvaluation *evaluation = ddog_ffe_evaluate(
+        dd_zend_string_to_CharSlice(flag_key), type_id,
+        dd_zend_string_to_CharSlice(targeting_key), c_attrs, attrs_count
     );
-    if (c_attrs) {
-        efree(c_attrs);
-    }
+    if (c_attrs) efree(c_attrs);
     if (owned_attr_keys) {
         for (size_t i = 0; i < attrs_count; i++) {
-            if (owned_attr_keys[i]) {
-                zend_string_release(owned_attr_keys[i]);
-            }
+            if (owned_attr_keys[i]) zend_string_release(owned_attr_keys[i]);
         }
         efree(owned_attr_keys);
     }
-
-    if (!result.valid) {
+    if (!evaluation) {
         LOG(DEBUG, "Feature Flags: evaluation rejected; flag key is not valid UTF-8 or the value type is unknown (valueType=%s)", ddtrace_ffe_type_name(type_id));
-        if (record_metric) {
-            ddtrace_ffe_record_evaluation_metric(flag_key, NULL, "ERROR", "PROVIDER_NOT_READY", NULL);
-        }
+        if (record_metric) ddtrace_ffe_record_evaluation_metric(flag_key, NULL, "ERROR", "PROVIDER_NOT_READY", NULL);
         RETURN_NULL();
     }
-
-    value_json = result.value_json;
-    variant = result.variant;
-    allocation_key = result.allocation_key;
-
-    if (record_metric) {
-        ddtrace_ffe_record_evaluation_metric_result(
-            flag_key,
-            variant,
-            allocation_key,
-            result.reason,
-            result.error_code);
-    }
-
-    // The OpenFeature provider records the exposure once its hooks have run.
-    if (record_exposure && result.do_log && allocation_key && variant) {
-        zend_string *subject_attributes_json = ddtrace_ffe_attributes_json(attrs_zv);
-        zend_string *features_json = ddtrace_ffe_exposure_features_json(result.features);
-        ddtrace_ffe_record_exposure(
-            flag_key,
-            targeting_key,
-            subject_attributes_json,
-            allocation_key,
-            variant,
-            result.serial_id,
-            result.has_serial_id,
-            features_json
-        );
-        zend_string_release(subject_attributes_json);
-        if (features_json) {
-            zend_string_release(features_json);
-        }
-    } else if (record_exposure) {
-        LOG(DEBUG, "Feature Flags: exposure suppressed; %s",
-            !result.do_log ? "evaluation doLog=false (see native evaluation reason/error)" : "missing allocation key or variant");
-    }
-
-    ddtrace_ffe_log_evaluation(flag_key, type_id, targeting_key, attrs_zv, &result);
-
-    object_init_ex(return_value, ddtrace_ce_ffe_result);
-    ddtrace_ffe_update_nullable_string_property(return_value, ZEND_STRL("valueJson"), value_json);
-    ddtrace_ffe_update_nullable_string_property(return_value, ZEND_STRL("variant"), variant);
-    ddtrace_ffe_update_nullable_string_property(return_value, ZEND_STRL("allocationKey"), allocation_key);
-    ddtrace_ffe_update_long_property(return_value, ZEND_STRL("reason"), ddtrace_ffe_effective_reason(result.reason, result.error_code));
-    ddtrace_ffe_update_long_property(return_value, ZEND_STRL("errorCode"), result.error_code);
-    ddtrace_ffe_update_bool_property(return_value, ZEND_STRL("doLog"), result.do_log);
-    ddtrace_ffe_update_bool_property(return_value, ZEND_STRL("observeFullEvaluationData"), result.observe_full_evaluation_data);
-    // serialId is only populated when the native result actually carried one
-    // (has_serial_id). It stays null otherwise so the PHP accumulator can use
-    // the Pattern B "missing variant => runtime default" branch, rather than
-    // mistaking a 0 sentinel for a real serial id.
-    if (result.has_serial_id) {
-        ddtrace_ffe_update_long_property(return_value, ZEND_STRL("serialId"), (zend_long)result.serial_id);
-    }
-    ddtrace_ffe_update_empty_array_property(return_value, ZEND_STRL("providerState"));
-    // PHP 7 drops array defaults of internal class properties, so set it here.
-    if (result.features) {
-        ddtrace_ffe_update_features_property(return_value, result.features);
-        ddog_ffe_features_drop(result.features);
-    } else {
-        ddtrace_ffe_update_empty_array_property(return_value, ZEND_STRL("features"));
-    }
+    // Zend allocation can bail out. No Rust evaluation frame is live here,
+    // and the immutable Rust-owned batch is released before forwarding it.
+    zend_try {
+        ddtrace_ffe_return_evaluation(return_value, evaluation, flag_key, type_id, targeting_key, attrs_zv,
+            record_metric, record_exposure, defer_exposures);
+    } zend_catch {
+        ddog_ffe_evaluation_drop(evaluation);
+        zend_bailout();
+    } zend_end_try();
+    ddog_ffe_evaluation_drop(evaluation);
 }
 
 #define FUNCTION_NAME_MATCHES(function) zend_string_equals_literal(function_val, function)

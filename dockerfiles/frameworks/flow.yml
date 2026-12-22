@@ -6,6 +6,9 @@ services:
     image: 'datadog/dd-trace-ci:php-framework-flow'
     environment:
       DD_LOGS_INJECTION: "false"
+    volumes:
+      - ./contrib/flow:/flow-patches:ro
+      - ./contrib/flow/run.sh:/home/flow/run.sh:ro
     build:
       context: contrib
       target: flow

@@ -12,7 +12,7 @@ use core::cell::Cell;
 use core::ptr;
 use libc::size_t;
 use log::{debug, trace};
-use rand::{rngs::StdRng, SeedableRng};
+use rand::{rngs::SmallRng, SeedableRng};
 use std::ffi::c_void;
 use std::num::{NonZero, NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -38,7 +38,7 @@ pub(crate) fn initialize_page_size() -> bool {
 
 pub(crate) fn allocation_size_class(raw_size: usize) -> Option<usize> {
     // MINIT validates the OS page size before allocation hooks can run.
-    size_class::allocation_size(raw_size, OS_PAGE_SIZE.load(Ordering::Relaxed))
+    size_class::allocation_size(raw_size, || OS_PAGE_SIZE.load(Ordering::Relaxed))
 }
 
 #[cfg(php_zend_mm_set_custom_handlers_ex)]
@@ -135,13 +135,19 @@ pub static ALLOCATION_PROFILING_COUNT: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "debug_stats")]
 pub static ALLOCATION_PROFILING_SIZE: AtomicU64 = AtomicU64::new(0);
 
+/// `#[repr(C)]` keeps `next_sample` at offset 0 (immediately after
+/// `ZendMMState::heap`), and `SmallRng` (`[u64; 4]`) keeps alignment at 8 bytes
+/// on all 64-bit targets (`x86_64` and `aarch64`) so no padding is inserted
+/// between `zend_mm_state` and `next_sample`.
+#[repr(C)]
 pub struct AllocationProfilingStats {
     /// Number of bytes remaining until the next sample collection.
-    next_sample: i64,
+    pub(crate) next_sample: i64,
     mean: f64,
-    // GSHUTDOWN may destroy these globals on another thread. Own the RNG
-    // instead of holding a ThreadRng handle into the creator's native TLS.
-    rng: StdRng,
+    // GSHUTDOWN may destroy these globals on another thread, so own the RNG
+    // instead of holding a ThreadRng handle into native TLS. Sampling intervals
+    // are not security-sensitive, so a fast non-cryptographic SmallRng suffices.
+    rng: SmallRng,
 }
 
 impl AllocationProfilingStats {
@@ -149,16 +155,19 @@ impl AllocationProfilingStats {
         let mut stats = AllocationProfilingStats {
             next_sample: 0,
             mean: sampling_distance.get() as f64,
-            rng: StdRng::from_os_rng(),
+            rng: SmallRng::from_os_rng(),
         };
         stats.next_sampling_interval();
         stats
     }
 
+    #[cold]
+    #[inline(never)]
     fn next_sampling_interval(&mut self) {
         self.next_sample = sample_exponential_interval(&mut self.rng, self.mean) as i64;
     }
 
+    #[inline(always)]
     fn should_collect_allocation(&mut self, len: size_t) -> bool {
         self.next_sample -= len as i64;
         if self.next_sample > 0 {
@@ -186,6 +195,11 @@ pub unsafe fn collect_allocation(
     ptr: *mut c_void,
     len: size_t,
 ) {
+    // Skip samples without a PHP frame before consuming a pending time interrupt.
+    if execute_data.is_null() {
+        return;
+    }
+
     if let Some(profiler) = Profiler::get() {
         // Check if there's a pending time interrupt that we can handle now
         // instead of waiting for an interrupt handler. This is slightly more
@@ -341,7 +355,7 @@ mod tests {
             (4.0, 4),
         ] {
             let mut stats = AllocationProfilingStats::new(NonZeroU64::new(mean as u64).unwrap());
-            stats.rng = StdRng::seed_from_u64(42);
+            stats.rng = SmallRng::seed_from_u64(42);
             stats.next_sampling_interval();
             let sampled = (0..trials)
                 .filter(|_| stats.should_collect_allocation(size))

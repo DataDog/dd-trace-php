@@ -78,6 +78,6 @@ request threads never block on network I/O.
   subprocess mode.
 - The transport type `ddog_SidecarTransport` is opaque, created in Rust.
 - Reconnect happens automatically on sidecar crash.
-- Connection modes are documented only in code comments in `ext/sidecar.c`
-  — there is no `docs/SIDECAR_CONNECTION_MODES.md`.
+- The modes are documented on their enum in `ext/configuration.h`;
+  `ext/sidecar.c` implements the selection and the `auto` fallback.
 - Config defaults live in `ext/configuration.h`.
