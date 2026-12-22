@@ -114,6 +114,10 @@ else()
         DEPENDS libdatadog_stamp
         BUILD_IN_SOURCE TRUE
     )
+    # DEPENDS on a non-ExternalProject target only orders the builds; the
+    # stamp must be a file input of the build step for Cargo to run again.
+    ExternalProject_Add_StepDependencies(components_rs_proj build
+        ${LIBDATADOG_STAMP_FILE})
 
     add_library(components_rs STATIC IMPORTED)
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
