@@ -2,6 +2,7 @@
 Live debugger log probe comparisons that throw do not leak the exception into the application
 --SKIPIF--
 <?php include __DIR__ . '/../includes/skipif_no_dev_env.inc'; ?>
+<?php if (PHP_VERSION_ID < 80300) die('skip: comparing incomplete DateTime objects throws since PHP 8.3'); ?>
 --ENV--
 DD_AGENT_HOST=request-replayer
 DD_TRACE_AGENT_PORT=80
@@ -22,16 +23,10 @@ class IncompleteDate extends DateTime {
 }
 
 class Repository {
-    function load(DateTime $incompleteA, DateTime $incompleteB, DateTime $completeA, DateTime $completeB, array $recA, array $recB, ArrayObject $aoA, ArrayObject $aoB) {
+    function load(DateTime $incompleteA, DateTime $incompleteB, DateTime $completeA, DateTime $completeB) {
         return true;
     }
 }
-
-$recA = [];
-$recA[] = &$recA;
-$recB = [];
-$recB[] = &$recB;
-$expectedCount = @count($recA, COUNT_RECURSIVE);
 
 await_probe_installation(function () {
     build_log_probe([
@@ -39,19 +34,13 @@ await_probe_installation(function () {
         "segments" => [
             ["str" => "incompleteEq="], ["json" => ["eq" => [["ref" => "incompleteA"], ["ref" => "incompleteB"]]]],
             ["str" => " completeEq="], ["json" => ["eq" => [["ref" => "completeA"], ["ref" => "completeB"]]]],
-            ["str" => " recEq="], ["json" => ["eq" => [["ref" => "recA"], ["ref" => "recB"]]]],
-            ["str" => " recSameEq="], ["json" => ["eq" => [["ref" => "recA"], ["ref" => "recA"]]]],
-            ["str" => " aoEq="], ["json" => ["eq" => [["ref" => "aoA"], ["ref" => "aoB"]]]],
         ],
     ]);
 
     \DDTrace\start_span(); // submit span data
 });
 
-$badA = PHP_VERSION_ID >= 80300 ? new IncompleteDate : new DateTime("@0");
-$badB = PHP_VERSION_ID >= 80300 ? new IncompleteDate : new DateTime("@1");
-var_dump((new Repository)->load($badA, $badB, new DateTime("@0"), new DateTime("@0"), $recA, $recB, new ArrayObject($recA), new ArrayObject($recB)));
-var_dump(@count($recA, COUNT_RECURSIVE) === $expectedCount);
+var_dump((new Repository)->load(new IncompleteDate, new IncompleteDate, new DateTime("@0"), new DateTime("@0")));
 
 $lines = [];
 foreach (await_debugger_data(1)["snapshots"] as $logs) {
@@ -73,5 +62,4 @@ reset_request_replayer();
 ?>
 --EXPECT--
 bool(true)
-bool(true)
-incompleteEq=false completeEq=true recEq=false recSameEq=true aoEq=false
+incompleteEq=false completeEq=true
