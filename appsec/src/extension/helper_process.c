@@ -153,6 +153,15 @@ void dd_helper_abandon_request(void)
     }
 }
 
+// For a process forked from one which is connected. The helper only knows the
+// client of the parent, so nothing is sent.
+void dd_helper_forget_conn(void)
+{
+    dd_conn_destroy(&DDAPPSEC_G(conn));
+    _mgr.connected_this_req = false;
+    _mgr.hss = (typeof(_mgr.hss)){0};
+}
+
 dd_conn *nullable dd_helper_mgr_acquire_conn(
     client_init_func nonnull init_func, void *unspecnull ctx)
 {

@@ -285,20 +285,33 @@ static void dd_handle_fork_process_state(void) {
 // run in the parent, and all workers inherit its sidecar connection. They must not share it: each
 // one would consume acks meant for the others, until it considers the sidecar too busy and drops
 // its data.
-static void dd_activate_after_sapi_fork(void) {
+// Returns true in the first request of such a worker.
+static bool dd_activate_after_sapi_fork(void) {
     int64_t pid = (int64_t)getpid();
     int64_t owner = atomic_load(&dd_activated_pid);
     while (owner != pid) {
         // A negative PID owns the reset, other threads of this process wait for it. One inherited
         // from a different process can be reclaimed.
         if (owner != -pid && atomic_compare_exchange_strong(&dd_activated_pid, &owner, -pid)) {
-            dd_handle_fork_process_state();
+#ifdef APPSEC
+            if (datadog_appsec_initialized) {
+                dd_appsec_drop_inherited();
+            }
+#endif
+            if (datadog_disable) {
+                // E.g. ddtrace.disable=1 for a single FPM pool: RINIT and RSHUTDOWN still use an
+                // existing connection.
+                datadog_sidecar_drop_inherited();
+            } else {
+                dd_handle_fork_process_state();
+            }
             atomic_store(&dd_activated_pid, pid);
-            return;
+            return true;
         }
         sched_yield();
         owner = atomic_load(&dd_activated_pid);
     }
+    return false;
 }
 #endif
 #endif
@@ -340,13 +353,23 @@ static void datadog_activate(void) {
 
     // ZAI config is always set up
     pthread_once(&dd_activate_once_control, dd_activate_once);
+#if defined(SIDECAR) && !defined(_WIN32)
+    // Before zai_config_rinit(): applying the environment of the request may use the connection.
+    bool after_sapi_fork = dd_activate_after_sapi_fork();
+#endif
     zai_config_rinit();
 
+#if defined(SIDECAR) && !defined(_WIN32)
+#ifdef APPSEC
+    if (after_sapi_fork && datadog_appsec_initialized) {
+        dd_appsec_check_enabled_after_sapi_fork();
+    }
+#else
+    UNUSED(after_sapi_fork);
+#endif
+#endif
 #ifdef SIDECAR
     if (!datadog_disable) {
-#ifndef _WIN32
-        dd_activate_after_sapi_fork();
-#endif
         datadog_sidecar_ensure_active();
     }
     datadog_sidecar_activate();
@@ -859,6 +882,11 @@ static PHP_MSHUTDOWN_FUNCTION(datadog) {
 #if defined(SIDECAR) && !defined(_WIN32)
     if (atomic_load(&dd_activated_pid) != (int64_t)getpid()) {
         // A worker which never handled a request: do not flush on the connection of its parent.
+#ifdef APPSEC
+        if (datadog_appsec_initialized) {
+            dd_appsec_drop_inherited();
+        }
+#endif
         datadog_sidecar_drop_inherited();
     }
 #endif

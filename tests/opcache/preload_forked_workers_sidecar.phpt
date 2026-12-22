@@ -58,7 +58,8 @@ PHP
 );
 
 $command = 'exec ' . escapeshellarg(getenv('TEST_PHP_EXECUTABLE'))
-    . ' ' . getenv('TEST_PHP_ARGS') . ' ' . getenv('TEST_PHP_EXTRA_ARGS')
+    // run-tests.php already includes TEST_PHP_ARGS in it, apart from its own options.
+    . ' ' . getenv('TEST_PHP_EXTRA_ARGS')
     . ' -d opcache.preload=' . escapeshellarg(__DIR__ . '/include.php')
     // Root must name the preload user. PHP preloads in the server process if it is the same user.
     . (fileowner('/proc/self') === 0 ? ' -d opcache.preload_user=root' : '')

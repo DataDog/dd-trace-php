@@ -142,6 +142,15 @@ void dd_appsec_rinit_once(void)
     pthread_once(&_rinit_once_control, _rinit_once);
 }
 
+void dd_appsec_drop_inherited(void) { dd_helper_forget_conn(); }
+
+void dd_appsec_check_enabled_after_sapi_fork(void)
+{
+    // ddtrace may be disabled in this process only, e.g. for an FPM pool.
+    DDAPPSEC_G(enabled) = APPSEC_UNSET_STATE;
+    _check_enabled();
+}
+
 void dd_appsec_rinit(void)
 {
     // Safety precaution
