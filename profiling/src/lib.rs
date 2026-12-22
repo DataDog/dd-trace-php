@@ -635,53 +635,59 @@ pub extern "C" fn ddog_php_prof_rinit(_type: c_int, _module_number: c_int) -> Ze
                 version: config::version(),
             };
 
-            let git_commit_sha = config::git_commit_sha();
-            let git_repository_url = config::git_repository_url().map(|value| {
-                // Remove potential credentials, customers are encouraged to not send those anyway.
-                if let Some(at_pos) = value.find('@') {
-                    if let Some(proto_pos) = value.find("://") {
-                        format!("{}{}", &value[..(proto_pos + 3)], &value[(at_pos + 1)..])
+            if system_settings.as_ref().profiling_enabled {
+                let git_commit_sha = config::git_commit_sha();
+                let git_repository_url = config::git_repository_url().map(|value| {
+                    // Remove potential credentials, customers are encouraged to not send those anyway.
+                    if let Some(at_pos) = value.find('@') {
+                        if let Some(proto_pos) = value.find("://") {
+                            format!("{}{}", &value[..(proto_pos + 3)], &value[(at_pos + 1)..])
+                        } else {
+                            value[(at_pos + 1)..].to_owned()
+                        }
                     } else {
-                        value[(at_pos + 1)..].to_owned()
+                        value
                     }
-                } else {
-                    value
+                });
+                let mut git = [("", ""); 2];
+                let mut git_len = 0;
+                if let Some(value) = git_commit_sha.as_deref() {
+                    git[git_len] = ("git.commit.sha", value);
+                    git_len += 1;
                 }
-            });
-            let mut git = [("", ""); 2];
-            let mut git_len = 0;
-            if let Some(value) = git_commit_sha.as_deref() {
-                git[git_len] = ("git.commit.sha", value);
-                git_len += 1;
-            }
-            if let Some(value) = git_repository_url.as_deref() {
-                git[git_len] = ("git.repository_url", value);
-                git_len += 1;
-            }
-            locals.git_tags = (git_len != 0)
-                .then(|| ProfileTagSegment::try_from_kv_slice(&git[..git_len]).map(Arc::new))
-                .transpose()?;
-
-            locals.unified_service_tags = Arc::new(UnifiedServiceTagSegment::try_new(
-                locals.identity.service.as_deref().unwrap_or_default(),
-                locals.identity.env.as_deref().unwrap_or_default(),
-                locals.identity.version.as_deref().unwrap_or_default(),
-            )?);
-
-            let mut custom = ProfileTagSegment::default();
-            if let Some(tags) = config::tags() {
-                if let Some(error) = custom.try_push_kv_tags(&tags)? {
-                    // DD_TAGS can change on each request, so this warns on every
-                    // request. Maybe we should cache the error string and only
-                    // emit warnings for new ones?
-                    warn!("{error}");
+                if let Some(value) = git_repository_url.as_deref() {
+                    git[git_len] = ("git.repository_url", value);
+                    git_len += 1;
                 }
+                locals.git_tags = (git_len != 0)
+                    .then(|| ProfileTagSegment::try_from_kv_slice(&git[..git_len]).map(Arc::new))
+                    .transpose()?;
+
+                locals.unified_service_tags = Arc::new(UnifiedServiceTagSegment::try_new(
+                    locals.identity.service.as_deref().unwrap_or_default(),
+                    locals.identity.env.as_deref().unwrap_or_default(),
+                    locals.identity.version.as_deref().unwrap_or_default(),
+                )?);
+
+                let mut custom = ProfileTagSegment::default();
+                if let Some(tags) = config::tags() {
+                    if let Some(error) = custom.try_push_kv_tags(&tags)? {
+                        // DD_TAGS can change on each request, so this warns on every
+                        // request. Maybe we should cache the error string and only
+                        // emit warnings for new ones?
+                        warn!("{error}");
+                    }
+                }
+                locals.custom_tags = (custom.len() != 0).then(|| Arc::new(custom));
+                locals.profiling_experimental_heap_live_enabled = system_settings
+                    .as_ref()
+                    .profiling_experimental_heap_live_enabled
+                    && config::profiling_experimental_heap_live_enabled_current();
+            } else {
+                locals.git_tags = None;
+                locals.custom_tags = None;
+                locals.profiling_experimental_heap_live_enabled = false;
             }
-            locals.custom_tags = (custom.len() != 0).then(|| Arc::new(custom));
-            locals.profiling_experimental_heap_live_enabled = system_settings
-                .as_ref()
-                .profiling_experimental_heap_live_enabled
-                && config::profiling_experimental_heap_live_enabled_current();
         }
         locals.system_settings = system_settings;
         Ok::<(), profile_tags::ProfileTagError>(())
@@ -721,36 +727,37 @@ pub extern "C" fn ddog_php_prof_rinit(_type: c_int, _module_number: c_int) -> Ze
     // enforces mutual exclusion.
     let system_settings = unsafe { system_settings.as_ref() };
 
+    if !system_settings.profiling_enabled {
+        return ZendResult::Success;
+    }
+
     // SAFETY: the once control is not mutable during request.
     let once = unsafe { &*ptr::addr_of!(RINIT_ONCE) };
     once.call_once(|| {
-        if system_settings.profiling_enabled {
-            // SAFETY: sapi_module is initialized by rinit and shouldn't be
-            // modified at this point (safe to read values).
-            let sapi_module = unsafe { &*ptr::addr_of!(zend::sapi_module) };
-            if sapi_module.pretty_name.is_null() {
-                // SAFETY: I'm willing to bet the module name is less than `isize::MAX`.
-                let name = unsafe { CStr::from_ptr(sapi_module.name) }.to_string_lossy();
-                warn!("The SAPI module {name}'s pretty name was not set!")
+        // SAFETY: sapi_module is initialized by rinit and shouldn't be
+        // modified at this point (safe to read values).
+        let sapi_module = unsafe { &*ptr::addr_of!(zend::sapi_module) };
+        if sapi_module.pretty_name.is_null() {
+            // SAFETY: I'm willing to bet the module name is less than `isize::MAX`.
+            let name = unsafe { CStr::from_ptr(sapi_module.name) }.to_string_lossy();
+            warn!("The SAPI module {name}'s pretty name was not set!")
+        } else {
+            // SAFETY: I'm willing to bet the module pretty name is less than `isize::MAX`.
+            let pretty_name = unsafe { CStr::from_ptr(sapi_module.pretty_name) }.to_string_lossy();
+            if *SAPI != Sapi::Unknown {
+                debug!("Recognized SAPI: {pretty_name}.");
             } else {
-                // SAFETY: I'm willing to bet the module pretty name is less than `isize::MAX`.
-                let pretty_name =
-                    unsafe { CStr::from_ptr(sapi_module.pretty_name) }.to_string_lossy();
-                if *SAPI != Sapi::Unknown {
-                    debug!("Recognized SAPI: {pretty_name}.");
-                } else {
-                    warn!("Unrecognized SAPI: {pretty_name}.");
-                }
+                warn!("Unrecognized SAPI: {pretty_name}.");
             }
-            if let Err(err) = cpu_time::ThreadTime::try_now() {
-                if system_settings.profiling_experimental_cpu_time_enabled {
-                    warn!("CPU Time collection was enabled but collection failed: {err}");
-                } else {
-                    debug!("CPU Time collection was not enabled and isn't available: {err}");
-                }
-            } else if system_settings.profiling_experimental_cpu_time_enabled {
-                info!("CPU Time profiling enabled.");
+        }
+        if let Err(err) = cpu_time::ThreadTime::try_now() {
+            if system_settings.profiling_experimental_cpu_time_enabled {
+                warn!("CPU Time collection was enabled but collection failed: {err}");
+            } else {
+                debug!("CPU Time collection was not enabled and isn't available: {err}");
             }
+        } else if system_settings.profiling_experimental_cpu_time_enabled {
+            info!("CPU Time profiling enabled.");
         }
 
         exception::exception_profiling_first_rinit();
@@ -789,30 +796,28 @@ pub extern "C" fn ddog_php_prof_rinit(_type: c_int, _module_number: c_int) -> Ze
         libdd_process_utils::threading::get_current_thread_id()
     });
 
-    if system_settings.profiling_enabled {
-        // Not logging, rinit could be quite spammy.
-        _ = request_locals.try_with_borrow(|locals| {
-            let cpu_time_enabled = system_settings.profiling_experimental_cpu_time_enabled;
-            let wall_time_enabled = system_settings.profiling_wall_time_enabled;
-            CLOCKS.with_borrow_mut(|clocks| clocks.initialize(cpu_time_enabled));
+    // Not logging, rinit could be quite spammy.
+    _ = request_locals.try_with_borrow(|locals| {
+        let cpu_time_enabled = system_settings.profiling_experimental_cpu_time_enabled;
+        let wall_time_enabled = system_settings.profiling_wall_time_enabled;
+        CLOCKS.with_borrow_mut(|clocks| clocks.initialize(cpu_time_enabled));
 
-            // Only add interrupt if cpu- or wall-time is enabled.
-            if !(cpu_time_enabled | wall_time_enabled) {
-                return;
-            }
+        // Only add interrupt if cpu- or wall-time is enabled.
+        if !(cpu_time_enabled | wall_time_enabled) {
+            return;
+        }
 
-            if let Some(profiler) = Profiler::get() {
-                // SAFETY: PHP module globals are initialized for this request thread.
-                let globals = unsafe { module_globals::get_profiler_globals() };
-                let interrupt = VmInterrupt {
-                    // SAFETY: `globals` is valid until this thread's GSHUTDOWN.
-                    interrupt_count_ptr: unsafe { ptr::addr_of!((*globals).interrupt_count) },
-                    engine_ptr: locals.vm_interrupt_addr,
-                };
-                profiler.add_interrupt(interrupt);
-            }
-        });
-    }
+        if let Some(profiler) = Profiler::get() {
+            // SAFETY: PHP module globals are initialized for this request thread.
+            let globals = unsafe { module_globals::get_profiler_globals() };
+            let interrupt = VmInterrupt {
+                // SAFETY: `globals` is valid until this thread's GSHUTDOWN.
+                interrupt_count_ptr: unsafe { ptr::addr_of!((*globals).interrupt_count) },
+                engine_ptr: locals.vm_interrupt_addr,
+            };
+            profiler.add_interrupt(interrupt);
+        }
+    });
 
     allocation::rinit();
 
