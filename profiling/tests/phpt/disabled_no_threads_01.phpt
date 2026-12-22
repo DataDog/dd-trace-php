@@ -4,7 +4,7 @@
 <?php
 if (!(extension_loaded('datadog-profiling') || ini_get('datadog.profiling.enabled') !== false))
     echo "skip: test requires Datadog profiling support\n";
-if (PHP_OS_FAMILY !== 'Linux')
+if (PHP_OS !== 'Linux')
     echo "skip: Linux only\n";
 ?>
 --ENV--
