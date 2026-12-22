@@ -579,7 +579,7 @@ pub static FILE_WRITE_SIZE_PROFILING_INTERVAL: AtomicU64 = AtomicU64::new(1024 *
 #[cold]
 fn collect_socket_read_time(value: u64) {
     if let Some(profiler) = Profiler::get() {
-        // Safety: execute_data was provided by the engine, and the profiler doesn't mutate it.
+        // SAFETY: execute_data was provided by the engine, and the profiler doesn't mutate it.
         unsafe {
             profiler.collect_socket_read_time(
                 zend::ddog_php_prof_get_current_execute_data(),
@@ -592,7 +592,7 @@ fn collect_socket_read_time(value: u64) {
 #[cold]
 fn collect_socket_write_time(value: u64) {
     if let Some(profiler) = Profiler::get() {
-        // Safety: execute_data was provided by the engine, and the profiler doesn't mutate it.
+        // SAFETY: execute_data was provided by the engine, and the profiler doesn't mutate it.
         unsafe {
             profiler.collect_socket_write_time(
                 zend::ddog_php_prof_get_current_execute_data(),
@@ -605,7 +605,7 @@ fn collect_socket_write_time(value: u64) {
 #[cold]
 fn collect_file_read_time(value: u64) {
     if let Some(profiler) = Profiler::get() {
-        // Safety: execute_data was provided by the engine, and the profiler doesn't mutate it.
+        // SAFETY: execute_data was provided by the engine, and the profiler doesn't mutate it.
         unsafe {
             profiler.collect_file_read_time(
                 zend::ddog_php_prof_get_current_execute_data(),
@@ -618,7 +618,7 @@ fn collect_file_read_time(value: u64) {
 #[cold]
 fn collect_file_write_time(value: u64) {
     if let Some(profiler) = Profiler::get() {
-        // Safety: execute_data was provided by the engine, and the profiler doesn't mutate it.
+        // SAFETY: execute_data was provided by the engine, and the profiler doesn't mutate it.
         unsafe {
             profiler.collect_file_write_time(
                 zend::ddog_php_prof_get_current_execute_data(),
@@ -631,7 +631,7 @@ fn collect_file_write_time(value: u64) {
 #[cold]
 fn collect_socket_read_size(value: u64) {
     if let Some(profiler) = Profiler::get() {
-        // Safety: execute_data was provided by the engine, and the profiler doesn't mutate it.
+        // SAFETY: execute_data was provided by the engine, and the profiler doesn't mutate it.
         unsafe {
             profiler.collect_socket_read_size(
                 zend::ddog_php_prof_get_current_execute_data(),
@@ -644,7 +644,7 @@ fn collect_socket_read_size(value: u64) {
 #[cold]
 fn collect_socket_write_size(value: u64) {
     if let Some(profiler) = Profiler::get() {
-        // Safety: execute_data was provided by the engine, and the profiler doesn't mutate it.
+        // SAFETY: execute_data was provided by the engine, and the profiler doesn't mutate it.
         unsafe {
             profiler.collect_socket_write_size(
                 zend::ddog_php_prof_get_current_execute_data(),
@@ -657,7 +657,7 @@ fn collect_socket_write_size(value: u64) {
 #[cold]
 fn collect_file_read_size(value: u64) {
     if let Some(profiler) = Profiler::get() {
-        // Safety: execute_data was provided by the engine, and the profiler doesn't mutate it.
+        // SAFETY: execute_data was provided by the engine, and the profiler doesn't mutate it.
         unsafe {
             profiler.collect_file_read_size(
                 zend::ddog_php_prof_get_current_execute_data(),
@@ -670,7 +670,7 @@ fn collect_file_read_size(value: u64) {
 #[cold]
 fn collect_file_write_size(value: u64) {
     if let Some(profiler) = Profiler::get() {
-        // Safety: execute_data was provided by the engine, and the profiler doesn't mutate it.
+        // SAFETY: execute_data was provided by the engine, and the profiler doesn't mutate it.
         unsafe {
             profiler.collect_file_write_size(
                 zend::ddog_php_prof_get_current_execute_data(),

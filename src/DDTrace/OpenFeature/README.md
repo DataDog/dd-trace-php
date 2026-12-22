@@ -72,7 +72,8 @@ a destination it does not know and logs a warning once for each one.
 
 With `open-feature/sdk` 2.4.0 or later, the provider also writes each `HOOK`
 feature into the flag metadata as `__dd_feature.<key>`. That key is the public
-contract. Other `__dd_` keys are internal and can change.
+contract. For the allocation key, use `ExposureEvaluation::getAllocationKey()`
+in `ExposureHook`. Other flag metadata keys are internal and can change.
 
 The native `DDTrace\FeatureFlags\Client` writes the same `__dd_feature.<key>`
 entries into `EvaluationDetails::getFlagMetadata()`.

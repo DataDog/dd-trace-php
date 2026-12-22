@@ -332,6 +332,10 @@ final class DataDogProvider extends AbstractProvider
                 $metadata[$key] = $value;
             }
         }
+        $allocationKey = $this->allocationKey($details);
+        if ($allocationKey !== null) {
+            $metadata[self::ALLOCATION_KEY_METADATA_KEY] = $allocationKey;
+        }
 
         return $metadata;
     }
@@ -356,8 +360,6 @@ final class DataDogProvider extends AbstractProvider
     private function allocationKey(EvaluationDetails $details): ?string
     {
         $exposure = $details->getExposureData();
-        // This is Datadog-internal evaluator metadata. PHP OpenFeature has no
-        // flagMetadata surface here, so keep the key internal to the provider.
         $key = self::ALLOCATION_KEY_METADATA_KEY;
         if (!is_array($exposure) || !isset($exposure[$key]) || !is_string($exposure[$key])) {
             return null;

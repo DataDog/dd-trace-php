@@ -71,7 +71,7 @@ SIDECAR_RUST_FILES = appsec/recommended.json $(shell find sidecar appsec/helper-
 RUST_SYMBOL_FILES = $(addprefix $(BUILD_DIR)/, \
 	components-rs/libdatadog-php.sym \
 	components-rs/libdatadog-php-unix.sym)
-RUST_FILES = $(BUILD_DIR)/Cargo.toml $(BUILD_DIR)/Cargo.lock $(RUST_SYMBOL_FILES) $(shell find components-rs profiling -name '*.c' -o -name '*.h' -o -name '*.rs' -o -name 'Cargo.toml' | awk '{ printf "$(BUILD_DIR)/%s\n", $$1 }' ) $(shell find tracer -name '*.rs' | awk '{ printf "$(BUILD_DIR)/%s\n", $$1 }' ) $(shell find libdatadog \( -type l -o -type f \) \( -name '*.rs' -o -path '*/src*' -o -path '*/examples*' -o -name 'Cargo.toml' \) -not -path '*/target/*' -not -path '*/.git/*') $(SIDECAR_RUST_FILES)
+RUST_FILES = $(BUILD_DIR)/Cargo.toml $(BUILD_DIR)/Cargo.lock $(RUST_SYMBOL_FILES) $(shell find components-rs profiling -name '*.c' -o -name '*.h' -o -name '*.rs' -o -name 'Cargo.toml' | awk '{ printf "$(BUILD_DIR)/%s\n", $$1 }' ) $(shell find tracer -name '*.rs' | awk '{ printf "$(BUILD_DIR)/%s\n", $$1 }' ) $(shell find libdatadog \( -type l -o -type f \) \( -name '*.rs' -o -path '*/src*' -o -path '*/examples*' -o -name 'Cargo.toml' \) -not -path '*/target/*' -not -path '*/.git/*') libdatadog/libdd-trace-semantics/mappings.json $(SIDECAR_RUST_FILES)
 ALL_OBJECT_FILES = $(C_FILES) $(RUST_FILES) $(BUILD_DIR)/Makefile
 TEST_OPCACHE_FILES = $(shell find tests/opcache -name '*.php*' -o -name '*.inc' -o -name '.gitkeep' | awk '{ printf "$(BUILD_DIR)/%s\n", $$1 }' )
 TEST_STUB_FILES = $(shell find tests/ext -type d -name 'stubs' -exec find '{}' -type f \; | awk '{ printf "$(BUILD_DIR)/%s\n", $$1 }' )
@@ -144,8 +144,6 @@ $(BUILD_DIR)/configure: $(M4_FILES) \
 $(BUILD_DIR)/run-tests.php: $(if $(ASSUME_COMPILED),, $(BUILD_DIR)/configure)
 	$(if $(ASSUME_COMPILED), cp $(shell dirname $(shell realpath $(shell which phpize)))/../lib/php/build/run-tests.php $(BUILD_DIR)/run-tests.php)
 	sed -i 's/\bdl(/(bool)(/' $(BUILD_DIR)/run-tests.php # this dl() stuff in run-tests.php is for --EXTENSIONS-- sections, which we don't use; just strip it away (see https://github.com/php/php-src/issues/15367)
-	test $(PHP_MAJOR_MINOR) -lt 86 || sed -i "s/\$$stat\['stopsig'\]/\$$stat['termsig']/" $(BUILD_DIR)/run-tests.php # 8.6+ only (tests are spawned without a shell there): run-tests prints stopsig (always 0) for signaled tests
-	test $(PHP_MAJOR_MINOR) -lt 86 || sed -i 's/^\( *\)\$$stat = proc_get_status(\$$proc);/\1do { $$stat = proc_get_status($$proc); } while ($$stat["running"] \&\& usleep(1000) === null);/' $(BUILD_DIR)/run-tests.php # 8.6+ only: stdout EOF can precede the exit; wait for it so the exit status/signal is not lost (proc_close waits anyway)
 
 # ensure list of rust files is up to date
 $(BUILD_DIR)/.rust_files_list: $(RUST_FILES)
@@ -540,8 +538,8 @@ generate_cbindgen: cbindgen_binary # Regenerate components-rs/datadog.h componen
 			--config cbindgen.toml \
 			--output $(PROJECT_ROOT)/components-rs/datadog.h; \
 		cd libdatadog; \
-		cbindgen --crate libdd-common-ffi \
-			--config libdd-common-ffi/cbindgen.toml \
+		cbindgen --crate libdd-types-ffi \
+			--config libdd-types-ffi/cbindgen.toml \
 			--output $(PROJECT_ROOT)/components-rs/common.h; \
 		cbindgen --crate libdd-live-debugger-ffi  \
 			--config libdd-live-debugger-ffi/cbindgen.toml \
@@ -1319,7 +1317,6 @@ TEST_WEB_85 := \
 	test_web_custom \
 	test_web_zend_1_21
 
-# No frankenphp on 8.6 yet: FrankenPHP does not build against 8.6's zend_arg_info change; re-add at GA
 TEST_INTEGRATIONS_86 := \
 	test_integrations_amqp2 \
 	test_integrations_amqp_latest \
@@ -1346,13 +1343,14 @@ TEST_INTEGRATIONS_86 := \
 	test_integrations_elasticsearch_latest \
 	test_integrations_predis_2 \
 	test_integrations_predis_latest \
+	test_integrations_frankenphp \
 	test_integrations_ratchet \
 	test_integrations_sqlsrv \
 	test_opentracing_10
 
-# No cakephp_latest on 8.6 yet: laminas-diactoros caps php at ~8.5; re-add at GA
 TEST_WEB_86 := \
 	test_metrics \
+	test_web_cakephp_latest \
 	test_web_codeigniter_22 \
 	test_web_codeigniter_31 \
 	test_web_lumen_100 \

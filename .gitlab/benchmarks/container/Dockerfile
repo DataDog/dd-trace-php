@@ -4,7 +4,7 @@ FROM registry.ddbuild.io/ci/benchmarking-platform:llvm-bolt-align-156483907@sha2
 
 # Pinned by digest; keep in sync with BENCHMARKING_PLATFORM_TOOLS_IMAGE in
 # .gitlab/benchmarks.yml (see README § How to rebuild the CI Docker image).
-FROM registry.ddbuild.io/images/benchmarking-platform-tools-ubuntu@sha256:dbdd7f39672099fca20799a44b38e472a029376c98115b449debe68fb8f38856
+FROM registry.ddbuild.io/images/benchmarking-platform-tools-ubuntu@sha256:1c6d3cb6c9c9532e578b89509b4e349cfa67e39b5e1d8eb05dc047d68f6a1087
 
 ARG CI_JOB_TOKEN
 ARG RUST_VERSION=1.91.1
