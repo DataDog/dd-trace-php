@@ -889,6 +889,14 @@ void datadog_sidecar_handle_fork(void) {
 #endif
 }
 
+void datadog_sidecar_drop_inherited(void) {
+    if (DATADOG_G(sidecar)) {
+        // Only closes our copy of the socket, nothing is sent.
+        ddog_sidecar_transport_drop(DATADOG_G(sidecar));
+        DATADOG_G(sidecar) = NULL;
+    }
+}
+
 void datadog_sidecar_ensure_active(void) {
     if (DATADOG_G(sidecar)) {
         // Restore reconnect_fn cleared during the previous RSHUTDOWN so that automatic

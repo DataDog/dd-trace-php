@@ -35,6 +35,8 @@
 #include <dlfcn.h>
 #include <limits.h>
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #else
 #include <components/pthread_polyfill.h>
 #include "crashtracking_windows.h"
@@ -50,6 +52,11 @@ bool datadog_has_excluded_module;
 zend_module_entry *datadog_module;
 #ifdef SIDECAR
 static int dd_main_pid;
+#ifndef _WIN32
+// The process whose sidecar state is set up. Negative while a forked process replaces the
+// inherited state.
+static _Atomic(int64_t) dd_activated_pid;
+#endif
 #endif
 #if PHP_VERSION_ID >= 80000 && PHP_VERSION_ID < 80200
 static bool dd_has_other_observers;
@@ -252,10 +259,49 @@ static void dd_activate_once(void) {
     // Complete default changes before other threads snapshot configuration.
     ddtrace_activate_once();
 #endif
+#ifndef _WIN32
+    atomic_store(&dd_activated_pid, (int64_t)getpid());
+#endif
 #endif
 }
 
 static pthread_once_t dd_activate_once_control = PTHREAD_ONCE_INIT;
+
+#ifdef SIDECAR
+// The part of fork handling which does not depend on an active request.
+static void dd_handle_fork_process_state(void) {
+    datadog_force_new_instance_id();
+    datadog_sidecar_handle_fork();
+#if defined(__linux__) && defined(TRACER)
+    zend_string *process_tags = datadog_process_tags_get_serialized();
+    datadog_publish_otel_process_context(dd_zend_string_to_CharSlice(process_tags));
+#endif
+}
+
+#ifndef _WIN32
+// SAPIs fork their workers without pcntl_fork(), so no fork handler runs. That is fine as long as
+// the first request runs in the worker. But opcache.preload runs a request during startup: unless
+// PHP preloads in a separate process (opcache.preload_user), dd_activate_once() has then already
+// run in the parent, and all workers inherit its sidecar connection. They must not share it: each
+// one would consume acks meant for the others, until it considers the sidecar too busy and drops
+// its data.
+static void dd_activate_after_sapi_fork(void) {
+    int64_t pid = (int64_t)getpid();
+    int64_t owner = atomic_load(&dd_activated_pid);
+    while (owner != pid) {
+        // A negative PID owns the reset, other threads of this process wait for it. One inherited
+        // from a different process can be reclaimed.
+        if (owner != -pid && atomic_compare_exchange_strong(&dd_activated_pid, &owner, -pid)) {
+            dd_handle_fork_process_state();
+            atomic_store(&dd_activated_pid, pid);
+            return;
+        }
+        sched_yield();
+        owner = atomic_load(&dd_activated_pid);
+    }
+}
+#endif
+#endif
 #ifndef ZTS
 static zend_module_entry *dd_date_module;
 static void dd_clear_stale_date_tzcache(void);
@@ -298,6 +344,9 @@ static void datadog_activate(void) {
 
 #ifdef SIDECAR
     if (!datadog_disable) {
+#ifndef _WIN32
+        dd_activate_after_sapi_fork();
+#endif
         datadog_sidecar_ensure_active();
     }
     datadog_sidecar_activate();
@@ -807,6 +856,13 @@ static PHP_MINIT_FUNCTION(datadog) {
 static PHP_MSHUTDOWN_FUNCTION(datadog) {
     UNUSED(module_number, type);
 
+#if defined(SIDECAR) && !defined(_WIN32)
+    if (atomic_load(&dd_activated_pid) != (int64_t)getpid()) {
+        // A worker which never handled a request: do not flush on the connection of its parent.
+        datadog_sidecar_drop_inherited();
+    }
+#endif
+
 #ifdef APPSEC
     if (datadog_appsec_initialized) {
         dd_appsec_mshutdown();
@@ -1130,12 +1186,10 @@ static PHP_MINFO_FUNCTION(datadog) {
 void datadog_internal_handle_fork(void) {
     // CHILD PROCESS
 #ifdef SIDECAR
-    datadog_force_new_instance_id();
-    datadog_sidecar_handle_fork();
+    dd_handle_fork_process_state();
+#ifndef _WIN32
+    atomic_store(&dd_activated_pid, (int64_t)getpid());
 #endif
-#if defined(__linux__) && defined(TRACER)
-    zend_string *process_tags = datadog_process_tags_get_serialized();
-    datadog_publish_otel_process_context(dd_zend_string_to_CharSlice(process_tags));
 #endif
 
 #ifdef TRACER

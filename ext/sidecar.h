@@ -36,6 +36,7 @@ struct telemetry_rc_info datadog_get_telemetry_rc_info(void);
 void datadog_sidecar_minit(void);
 void datadog_sidecar_setup(ddog_RemoteConfigFlags flags);
 void datadog_sidecar_handle_fork(void);
+void datadog_sidecar_drop_inherited(void);
 bool datadog_sidecar_should_enable(ddog_RemoteConfigFlags *flags);
 void datadog_sidecar_ensure_active(void);
 void datadog_sidecar_check_liveness(void);
