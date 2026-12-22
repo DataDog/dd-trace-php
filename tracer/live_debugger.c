@@ -1699,7 +1699,7 @@ static int dd_compare_zvals_no_lazy_init(const void *pa, const void *pb) {
 }
 #endif
 
-static inline int dd_eval_cmp(struct ddog_IntermediateValue a, struct ddog_IntermediateValue b) {
+static int dd_eval_cmp(struct ddog_IntermediateValue a, struct ddog_IntermediateValue b) {
     zval zva, zvb;
     dd_intermediate_to_zval(a, &zva);
     dd_intermediate_to_zval(b, &zvb);
@@ -1711,25 +1711,49 @@ static inline int dd_eval_cmp(struct ddog_IntermediateValue a, struct ddog_Inter
     zai_sandbox_exception_state_backup(&exception_state);
     zend_replace_error_handling(EH_THROW, NULL, &error_handling);
 
+    volatile int ret = 1;
+    volatile bool bailed = false;
+    zend_try {
 #if PHP_VERSION_ID >= 80400
-    int ret = dd_compare_zvals_no_lazy_init(&zva, &zvb);
+        ret = dd_compare_zvals_no_lazy_init(&zva, &zvb);
 #else
-    bool objectA = Z_TYPE(zva) == IS_OBJECT || (Z_TYPE(zva) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zva)) == IS_OBJECT);
-    bool objectB = Z_TYPE(zvb) == IS_OBJECT || (Z_TYPE(zvb) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zvb)) == IS_OBJECT);
+        bool objectA = Z_TYPE(zva) == IS_OBJECT || (Z_TYPE(zva) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zva)) == IS_OBJECT);
+        bool objectB = Z_TYPE(zvb) == IS_OBJECT || (Z_TYPE(zvb) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zvb)) == IS_OBJECT);
 
-    int ret;
-    if (objectA != objectB) {
-        // Avoid object casting, which may lead to notices
-        ret = objectA - objectB;
-    } else {
-        ret = zend_compare(&zva, &zvb);
-    }
+        if (objectA != objectB) {
+            // Avoid object casting, which may lead to notices
+            ret = objectA - objectB;
+        } else {
+            ret = zend_compare(&zva, &zvb);
+        }
 #endif
+    } zend_catch {
+        bailed = true;
+    } zend_end_try();
+
+    zend_restore_error_handling(&error_handling);
+    if (UNEXPECTED(bailed)) {
+        zend_try {
+            if (EG(exception)) {
+                zend_clear_exception();
+            }
+            if (exception_state.exception) {
+                OBJ_RELEASE(exception_state.exception);
+#if PHP_VERSION_ID < 80600
+                if (exception_state.prev_exception) {
+                    OBJ_RELEASE(exception_state.prev_exception);
+                }
+#endif
+            }
+            zval_ptr_dtor(&zva);
+            zval_ptr_dtor(&zvb);
+        } zend_end_try();
+        zend_bailout();
+    }
 
     if (EG(exception)) {
         ret = 1; // uncomparable
     }
-    zend_restore_error_handling(&error_handling);
     zai_sandbox_exception_state_restore(&exception_state);
 
     zval_ptr_dtor(&zva);
