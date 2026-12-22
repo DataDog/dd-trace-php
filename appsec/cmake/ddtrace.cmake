@@ -41,6 +41,22 @@ else()
     endif()
 endif()
 
+# Like config.m4's --enable-ddtrace-profiling: the profiler in ddtrace.so.
+# Its Rust code is built against this PHP's headers, so it can't come from a
+# prebuilt or split (SSI) library.
+option(DD_APPSEC_DDTRACE_PROFILING "Build the profiler into ddtrace.so" OFF)
+if(DD_APPSEC_DDTRACE_PROFILING)
+    if(DD_APPSEC_SSI OR DD_APPSEC_LIBDATADOG_PHP)
+        message(FATAL_ERROR "DD_APPSEC_DDTRACE_PROFILING can't be combined "
+            "with DD_APPSEC_SSI or DD_APPSEC_LIBDATADOG_PHP")
+    endif()
+    set(CARGO_BUILD_CMD "${CARGO_BUILD_CMD} --no-default-features --features tracer,tracer-runtime,profiling-embedded,profiling-runtime")
+    execute_process(
+        COMMAND ${PhpConfig_EXECUTABLE} --includes
+        OUTPUT_VARIABLE DDTRACE_PHP_INCLUDES
+        OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    list(APPEND CARGO_ENV "DDTRACE_PHP_INCLUDES=${DDTRACE_PHP_INCLUDES}")
+endif()
 set(CARGO_ENV_COMMAND "")
 if(CARGO_ENV)
     set(CARGO_ENV_COMMAND ${CMAKE_COMMAND} -E env ${CARGO_ENV})
@@ -243,6 +259,9 @@ if(${CMAKE_SYSTEM_NAME} STREQUAL "Linux")
 endif()
 target_compile_definitions(ddtrace_objects PRIVATE
     ZEND_ENABLE_STATIC_TSRMLS_CACHE=1 MPACK_HAS_CONFIG=1 COMPILE_DL_DDTRACE=1 TRACER=1 SIDECAR=1 APPSEC=1 TESTING=1)
+if(DD_APPSEC_DDTRACE_PROFILING)
+    target_compile_definitions(ddtrace_objects PRIVATE PROFILING=1)
+endif()
 # Coverage is reported for AppSec only
 maybe_enable_coverage_for_sources(${APPSEC_EXTENSION_SOURCES})
 # config.m4 writes ext/version.h into the source tree, where it is stale if
@@ -279,10 +298,19 @@ if(DD_APPSEC_PHP_SIDECAR_MOCKGEN)
         message(FATAL_ERROR
             "Prebuilt php_sidecar_mockgen does not exist: ${DD_APPSEC_PHP_SIDECAR_MOCKGEN}")
     endif()
+    # With the profiler, its Rust code references PHP symbols too (config.m4
+    # weakens the Rust archive in that case as well).
+    set(DDTRACE_WEAKEN_RUST "")
+    set(DDTRACE_WEAKEN_DEPENDS ddtrace_objects)
+    if(DD_APPSEC_DDTRACE_PROFILING)
+        set(DDTRACE_WEAKEN_RUST "${CARGO_BUILD_LOCATION}/libdatadog_php.a")
+        list(APPEND DDTRACE_WEAKEN_DEPENDS components_rs_proj)
+    endif()
     add_custom_target(ddtrace_weaken_php_symbols
         COMMAND "${DD_APPSEC_PHP_SIDECAR_MOCKGEN}" weaken-dynsym
-            $<TARGET_OBJECTS:ddtrace_objects> "${PhpConfig_PHP_BINARY}"
-        DEPENDS ddtrace_objects
+            $<TARGET_OBJECTS:ddtrace_objects> ${DDTRACE_WEAKEN_RUST}
+            "${PhpConfig_PHP_BINARY}"
+        DEPENDS ${DDTRACE_WEAKEN_DEPENDS}
         COMMAND_EXPAND_LISTS
         VERBATIM)
 endif()

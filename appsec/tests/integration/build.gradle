@@ -408,19 +408,33 @@ def portableBuildVariant = { String variant ->
     variant.replace('-musl', '')
 }
 
+// -PwithProfiler builds the profiler into the tracer, as the released
+// ddtrace.so has it. Its Rust code depends on the PHP ABI, so the tracer then
+// can't link the portable Rust library and builds its own for each target.
+// Changing it rebuilds the tracer in the same build directory.
+def withProfiler = project.hasProperty('withProfiler') &&
+        project.property('withProfiler') != 'false'
+
 def buildTracerTask = { String version, String variant ->
-    buildRunInDockerTask(
+    String rustLibraryOption = withProfiler ?
+            '--enable-ddtrace-profiling' :
+            '--with-ddtrace-rust-library=/portable-rust/libdatadog_php.a'
+    // Like the portable Rust library, link without glibc symbol versions.
+    String rustFlags = withProfiler ?
+            "RUSTFLAGS='-C target-feature=-crt-static -C linker=musl-clang' " : ''
+    def task = buildRunInDockerTask(
             baseName: 'buildTracer',
             imageTag: 'php-buildonly-rust',
             version: version,
             variant: variant,
             needsTracer: false,
             needsBoostCache: false,
-            needsCargoCache: false,
+            needsCargoCache: withProfiler,
             description: 'Build portable tracer extension for PHP',
             inputs: [
                     dirs: [
                             '../../../ext',
+                            '../../../profiling',
                             '../../../m4',
                             '../../src',
                             '../../../src/dogstatsd',
@@ -468,13 +482,24 @@ def buildTracerTask = { String version, String variant ->
                     """
                     cd /project
 
+                    # make reconfigures only when configure changes, and PHP's
+                    # build doesn't recompile objects whose flags changed: start
+                    # over, but for Cargo's target directories, when switching.
+                    buildDir=/project/tmp/build_extension
+                    if [ "\$(cat \$buildDir/.with_profiler 2>/dev/null)" != ${withProfiler} ]; then
+                        mkdir -p \$buildDir
+                        find \$buildDir -mindepth 1 -maxdepth 1 ! -name 'target-*' -exec rm -rf {} +
+                        echo ${withProfiler} > \$buildDir/.with_profiler
+                    fi
+
                     PHPRC= \\
                         PHP_SDK_VERSION=${phpSdkVersion(version, variant)} \\
                         EXTRA_CFLAGS=-DCXA_THREAD_ATEXIT_WRAPPER=1 \\
+                        ${rustFlags}make \\
                         EXTRA_CONFIGURE_OPTIONS="--enable-ddtrace-appsec \\
-                            --with-ddtrace-rust-library=/portable-rust/libdatadog_php.a \\
+                            ${rustLibraryOption} \\
                             --with-ddtrace-sidecar-mockgen=/portable-rust/php_sidecar_mockgen" \\
-                        make /project/tmp/build_extension/modules/ddtrace.so
+                        /project/tmp/build_extension/modules/ddtrace.so
                     TRACER=/project/tmp/build_extension/modules/ddtrace.so
                     # The musl tests reuse this glibc build
                     versionInfo=\$(readelf --version-info "\$TRACER")
@@ -489,22 +514,41 @@ def buildTracerTask = { String version, String variant ->
                     """
             ]
     )
+    task.configure {
+        inputs.property 'withProfiler', withProfiler
+        doFirst {
+            if (withProfiler && version == '7.0') {
+                throw new GradleException('The profiler does not support PHP 7.0')
+            }
+        }
+    }
+    task
 }
 
 def buildTracerCmakeTask = { String version, String variant ->
     def buildType = variant.contains('debug') ? 'Debug' : 'RelWithDebInfo'
-    buildRunInDockerTask(
+    // Both options are cached: set both, so that switching withProfiler
+    // reconfigures the same build directory.
+    String rustLibraryOption = withProfiler ?
+            '-DDD_APPSEC_DDTRACE_PROFILING=ON -DDD_APPSEC_LIBDATADOG_PHP=' :
+            '-DDD_APPSEC_DDTRACE_PROFILING=OFF -DDD_APPSEC_LIBDATADOG_PHP=/portable-rust/libdatadog_php.a'
+    // As in buildTracerTask; on musl, bindgen build scripts (libddwaf-sys)
+    // must also link dynamically to dlopen libclang.
+    String rustFlags = withProfiler ?
+            "export RUSTFLAGS='-C target-feature=-crt-static -C linker=musl-clang'" : ''
+    def task = buildRunInDockerTask(
             baseName: 'buildTracerCmake',
             imageTag: 'php-buildonly-rust',
             version: version,
             variant: variant,
             needsTracer: false,
             needsBoostCache: false,
-            needsCargoCache: false,
+            needsCargoCache: withProfiler,
             description: 'Build tracer for PHP (cmake)',
             inputs: [
                     dirs: [
                             '../../../ext',
+                            '../../../profiling',
                             '../../src',
                             '../../../src/dogstatsd',
                             '../../../tracer',
@@ -554,11 +598,12 @@ def buildTracerCmakeTask = { String version, String variant ->
                     cd /project/tmp
 
                     export PHP_SDK_VERSION=${phpSdkVersion(version, variant)}
+                    ${rustFlags}
                     cmake -DCMAKE_BUILD_TYPE=${buildType} \\
                           -DCMAKE_C_FLAGS=-DCXA_THREAD_ATEXIT_WRAPPER=1 \\
                           -DDD_APPSEC_DDTRACE_ALT=ON \\
                           -DDD_APPSEC_TESTING=OFF \\
-                          -DDD_APPSEC_LIBDATADOG_PHP=/portable-rust/libdatadog_php.a \\
+                          ${rustLibraryOption} \\
                           -DDD_APPSEC_PHP_SIDECAR_MOCKGEN=/portable-rust/php_sidecar_mockgen \\
                           /project/appsec
                     make -j ddtrace
@@ -574,6 +619,15 @@ def buildTracerCmakeTask = { String version, String variant ->
                     """
             ]
     )
+    task.configure {
+        inputs.property 'withProfiler', withProfiler
+        doFirst {
+            if (withProfiler && version == '7.0') {
+                throw new GradleException('The profiler does not support PHP 7.0')
+            }
+        }
+    }
+    task
 }
 
 def buildTracerSsiTask = { String version, String variant ->
