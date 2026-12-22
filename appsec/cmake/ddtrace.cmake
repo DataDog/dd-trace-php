@@ -5,21 +5,45 @@ set(DD_APPSEC_LIBDATADOG_PHP "" CACHE FILEPATH
 set(DD_APPSEC_PHP_SIDECAR_MOCKGEN "" CACHE FILEPATH
     "Path to a prebuilt php_sidecar_mockgen executable")
 
+set(CARGO_RUSTC_ARGS "")
 if(DD_APPSEC_SSI)
     set(CARGO_BUILD_CMD "cargo build")
 else()
     # Only the static library is linked into ddtrace. Building the cdylib as well fails on macOS
     # because it references symbols that are provided by the final ddtrace extension.
     set(CARGO_BUILD_CMD "cargo rustc --lib --crate-type staticlib")
+    # As compile_rust.sh does for a shared extension. Without it, Linux spawns
+    # the sidecar through the trampoline rather than from ddtrace.so, and
+    # AppSec then fails to start in the sidecar.
+    set(CARGO_RUSTC_ARGS "-- --cfg php_shared_build")
 endif()
 # PHP headers are needed by the C target, not this tracer-only Cargo build.
 set(CARGO_BUILD_ENV "")
 
-if(CMAKE_BUILD_TYPE STREQUAL "Release")
-    set(CARGO_BUILD_CMD "${CARGO_BUILD_CMD} --release")
-elseif(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
-    set(CARGO_BUILD_CMD "${CARGO_BUILD_CMD} --release")
-    set(CARGO_BUILD_ENV "${CARGO_BUILD_ENV} RUSTFLAGS='-C\ debuginfo=2'")
+# Variables for cmake -E env, whose values may contain spaces.
+set(CARGO_ENV "")
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    # Abort on panic, as tracer-release does. Before Rust 1.92, rustc then
+    # emits no unwind tables, and RUST_BACKTRACE stops at the panicking frame.
+    # Append to the caller's RUSTFLAGS (e.g. to build bindgen build scripts
+    # without crt-static on musl) rather than replace them.
+    set(CARGO_BUILD_ENV "${CARGO_BUILD_ENV} CARGO_PROFILE_DEV_PANIC=abort")
+    string(STRIP "$ENV{RUSTFLAGS} -C force-unwind-tables=yes" _rustflags)
+    list(APPEND CARGO_ENV "RUSTFLAGS=${_rustflags}")
+    set(CARGO_PROFILE_DIR debug)
+else()
+    # The profile config.m4 builds ddtrace.so with: panic=abort, debug=1.
+    set(CARGO_BUILD_CMD "${CARGO_BUILD_CMD} --profile tracer-release")
+    set(CARGO_PROFILE_DIR tracer-release)
+    if(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
+        set(CARGO_BUILD_ENV
+            "${CARGO_BUILD_ENV} CARGO_PROFILE_TRACER_RELEASE_DEBUG=2")
+    endif()
+endif()
+
+set(CARGO_ENV_COMMAND "")
+if(CARGO_ENV)
+    set(CARGO_ENV_COMMAND ${CMAKE_COMMAND} -E env ${CARGO_ENV})
 endif()
 
 set(LIBDATADOG_DIR "${CMAKE_SOURCE_DIR}/../libdatadog")
@@ -109,7 +133,7 @@ else()
         PREFIX ${CMAKE_BINARY_DIR}/components_rs
         SOURCE_DIR ${CMAKE_SOURCE_DIR}/../components-rs
         CONFIGURE_COMMAND ""
-        BUILD_COMMAND sh -c ${CARGO_BUILD_ENV}\ ${CARGO_BUILD_CMD}\ --target-dir=${CMAKE_BINARY_DIR}/components_rs
+        BUILD_COMMAND ${CARGO_ENV_COMMAND} sh -c ${CARGO_BUILD_ENV}\ ${CARGO_BUILD_CMD}\ --target-dir=${CMAKE_BINARY_DIR}/components_rs\ ${CARGO_RUSTC_ARGS}
         INSTALL_COMMAND ""
         DEPENDS libdatadog_stamp
         BUILD_IN_SOURCE TRUE
@@ -120,11 +144,7 @@ else()
         ${LIBDATADOG_STAMP_FILE})
 
     add_library(components_rs STATIC IMPORTED)
-    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-        set(CARGO_BUILD_LOCATION ${CMAKE_BINARY_DIR}/components_rs/debug)
-    else()
-        set(CARGO_BUILD_LOCATION ${CMAKE_BINARY_DIR}/components_rs/release)
-    endif()
+    set(CARGO_BUILD_LOCATION ${CMAKE_BINARY_DIR}/components_rs/${CARGO_PROFILE_DIR})
     set_property(TARGET components_rs PROPERTY IMPORTED_LOCATION
         ${CARGO_BUILD_LOCATION}/libdatadog_php.a)
     add_dependencies(components_rs components_rs_proj)
