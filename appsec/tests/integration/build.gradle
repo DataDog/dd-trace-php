@@ -188,6 +188,18 @@ def volumeFileTimes = { String volumeName, List files ->
     times.size() == files.size() ? times : null
 }
 
+// Rust builds skip fat LTO and parallelize codegen unless -PwithFatLTO is
+// given: with codegen-units=1, the large datadog-php crate compiles on one
+// thread, and LTO alone takes minutes after each edit. The tests rarely need
+// the release-optimized libraries. The overrides cover the release profile and
+// tracer-release, which sets both explicitly.
+def withFatLto = project.hasProperty('withFatLTO') &&
+        project.property('withFatLTO') != 'false'
+def cargoProfileOverrides = withFatLto ? [] : ['RELEASE', 'TRACER_RELEASE'].collectMany { profile ->
+    ['-e', "CARGO_PROFILE_${profile}_LTO=off".toString(),
+     '-e', "CARGO_PROFILE_${profile}_CODEGEN_UNITS=16".toString()]
+}
+
 def buildRunInDockerTask = { Map options ->
     String baseName = options.get('baseName')
     def version = options.get('version')
@@ -254,6 +266,7 @@ def buildRunInDockerTask = { Map options ->
     }
 
     def t = tasks.register("$baseName$suffix", Exec) {
+        inputs.property 'withFatLTO', withFatLto
         if (options['description']) {
             description = hasVersionVariant ? "${options['description']} for PHP $version $variant" : options['description']
 
@@ -339,6 +352,7 @@ def buildRunInDockerTask = { Map options ->
             if (System.getenv('GITLAB_CI') != null) {
                 commandLine.addAll(['-e', 'GITLAB_CI'])
             }
+            commandLine.addAll(cargoProfileOverrides)
             if (System.getenv('CODEGEN_PODMAN_ENABLED') == '1') {
                 // Bits Code sandboxes intercept the containers' TLS traffic
                 // with a CA that only the host's bundle includes.
@@ -491,6 +505,12 @@ def buildTracerTask = { String version, String variant ->
                         find \$buildDir -mindepth 1 -maxdepth 1 ! -name 'target-*' -exec rm -rf {} +
                         echo ${withProfiler} > \$buildDir/.with_profiler
                     fi
+                    # Make can't see Cargo's profile overrides (withFatLTO): the
+                    # Rust library depends on the Makefile, so touch it instead.
+                    if [ "\$(cat \$buildDir/.with_fat_lto 2>/dev/null)" != ${withFatLto} ]; then
+                        [ ! -f \$buildDir/Makefile ] || touch \$buildDir/Makefile
+                        echo ${withFatLto} > \$buildDir/.with_fat_lto
+                    fi
 
                     PHPRC= \\
                         PHP_SDK_VERSION=${phpSdkVersion(version, variant)} \\
@@ -596,6 +616,11 @@ def buildTracerCmakeTask = { String version, String variant ->
                     '-e', '-c',
                     """
                     cd /project/tmp
+                    # Nor can CMake's Rust stamp see Cargo's profile overrides.
+                    if [ "\$(cat .with_fat_lto 2>/dev/null)" != ${withFatLto} ]; then
+                        [ ! -f libdatadog.stamp ] || touch libdatadog.stamp
+                        echo ${withFatLto} > .with_fat_lto
+                    fi
 
                     export PHP_SDK_VERSION=${phpSdkVersion(version, variant)}
                     ${rustFlags}

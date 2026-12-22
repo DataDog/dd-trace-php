@@ -204,7 +204,7 @@ stages:
       fi
 
       # Gradle forwards the appsec CMake output: a Depot 503 in its FetchContent exits 75, which is retried.
-      TERM=dumb ../../../.gitlab/run-with-retryable-download.sh ./gradlew $targets --info -Pbuildscan --scan -PcheckCoreDumps || exit $?
+      TERM=dumb ../../../.gitlab/run-with-retryable-download.sh ./gradlew $targets --info -Pbuildscan --scan -PcheckCoreDumps -PwithFatLTO || exit $?
       TERM=dumb ./gradlew saveCaches --info
   after_script:
     - mkdir -p "${CI_PROJECT_DIR}/artifacts"
@@ -287,7 +287,7 @@ stages:
         echo "Loading cache from $CACHE_PATH"
         TERM=dumb ./gradlew loadCaches --info
       fi
-      TERM=dumb ./gradlew testHelperRust testAppsecBody --info -Pbuildscan --scan
+      TERM=dumb ./gradlew testHelperRust testAppsecBody --info -Pbuildscan --scan -PwithFatLTO
       TERM=dumb ./gradlew saveCaches --info
   cache:
     - key: "appsec int test cache"
@@ -322,7 +322,7 @@ stages:
         TERM=dumb ./gradlew loadCaches --info
       fi
       # Run unit tests with coverage instrumentation
-      TERM=dumb ./gradlew coverageHelperRust coverageAppsecBody --info -Pbuildscan --scan
+      TERM=dumb ./gradlew coverageHelperRust coverageAppsecBody --info -Pbuildscan --scan -PwithFatLTO
       TERM=dumb ./gradlew saveCaches --info
     - |
       echo "Extracting coverage data from Docker volume"
@@ -385,7 +385,7 @@ stages:
       # Keep the exit status but always report disk after the build: an
       # exhausted loopback is the hypothesis these numbers exist to settle.
       TERM=dumb ./gradlew buildPortableLibdatadogPhp \
-        --info -Pbuildscan --scan -PuseHelperRustCoverage && rc=0 || rc=$?
+        --info -Pbuildscan --scan -PuseHelperRustCoverage -PwithFatLTO && rc=0 || rc=$?
 
       echo "=== disk after buildPortableLibdatadogPhp (gradle exit $rc) ==="
       df -h /
@@ -406,7 +406,7 @@ stages:
         rm -rf /vol/cargo-target
       # Gradle forwards the appsec CMake output: a Depot 503 in its FetchContent exits 75, which is retried.
       TERM=dumb ../../../.gitlab/run-with-retryable-download.sh ./gradlew test8.3-release-ssi test8.4-release-zts-ssi \
-        --info -Pbuildscan --scan -PcheckCoreDumps -PuseHelperRustCoverage || exit $?
+        --info -Pbuildscan --scan -PcheckCoreDumps -PuseHelperRustCoverage -PwithFatLTO || exit $?
       TERM=dumb ./gradlew saveCaches --info
     - |
       cd "$CI_PROJECT_DIR"
