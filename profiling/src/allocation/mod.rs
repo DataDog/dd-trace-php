@@ -203,10 +203,14 @@ pub unsafe fn collect_allocation(
     ptr: *mut c_void,
     len: size_t,
 ) {
-    // Skip samples without a PHP frame before consuming a pending time interrupt.
-    if execute_data.is_null() {
+    // Skip samples without a PHP frame, failed allocations, or sizes that do
+    // not fit in signed pprof values before consuming a pending time interrupt.
+    if execute_data.is_null() || ptr.is_null() {
         return;
     }
+    let Ok(len) = i64::try_from(len) else {
+        return;
+    };
 
     if let Some(profiler) = Profiler::get() {
         // Check if there's a pending time interrupt that we can handle now
@@ -221,7 +225,7 @@ pub unsafe fn collect_allocation(
                 execute_data,
                 ptr,
                 1_i64,
-                len as i64,
+                len,
                 (pending_interrupts > 0).then_some(pending_interrupts),
             )
         };
