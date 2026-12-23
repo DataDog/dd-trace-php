@@ -11,6 +11,8 @@
 
 #define DD_INTEGRATIONS                                                                                                  \
     INTEGRATION(AMQP, "amqp")                                                                                            \
+    INTEGRATION(AWSSDK, "awssdk")                                                                                        \
+    INTEGRATION(BREF, "bref")                                                                                            \
     INTEGRATION(CAKEPHP, "cakephp")                                                                                      \
     INTEGRATION(CODEIGNITER, "codeigniter")                                                                              \
     INTEGRATION(EXEC, "exec")                                                                                            \
