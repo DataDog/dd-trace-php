@@ -59,10 +59,16 @@ class Helper {
             $esc_resp .= " " . escapeshellarg(json_encode($response));
         }
 
-        $cmd = "'{$this->mock_helper_path}' --lock {$this->lock_path}" .
+        // exec, so that proc_get_status() and SIGTERM target mock_helper
+        // rather than the shell
+        $cmd = "exec '{$this->mock_helper_path}' --lock {$this->lock_path}" .
             ($continuous ? ' --continuous ' : '') .
             ($no_wait_shutdown ? ' --no-wait-shutdown ' : '') . ' ' . $esc_resp;
 
+        // Truncating a reused log makes ext4 flush it on the last close, which
+        // can stall mock_helper's exit for seconds under I/O load
+        @unlink(STDOUT_PATH);
+        @unlink(STDERR_PATH);
         $this->process = proc_open($cmd, $this->descriptors, $pipes, null,
             array('GLOG_logtostderr' => '1', 'GLOG_v' => '1'));
         $this->command_pipe = end($pipes);
@@ -85,9 +91,9 @@ class Helper {
         // redirecting verdict).  A shutdown function runs early in request
         // shutdown in all cases (including after a fatal error), while the mock
         // is still alive, so we use it to deliver the goodbye and let the mock
-        // ack it and exit cleanly.  Does not capture $this, so it doesn't keep
-        // the Helper alive.
-        register_shutdown_function(function () {
+        // ack it and exit cleanly.  Static, so that it does not bind $this and
+        // keep the Helper (and the mock) alive past unset().
+        register_shutdown_function(static function () {
             if (function_exists('datadog\\appsec\\testing\\close_helper_connection')) {
                 @\datadog\appsec\testing\close_helper_connection();
             }
