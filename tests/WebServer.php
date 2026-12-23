@@ -86,6 +86,7 @@ final class WebServer
     private $phpFpmGroup = null;
     private $phpFpmSudo = false;
     private $phpFpmMasterInis = [];
+    private $phpFpmMaxRequests = 0;
     private $forceSapi = null;
 
     private $defaultInis = [
@@ -172,6 +173,14 @@ final class WebServer
         $this->phpFpmMasterInis = $inis;
     }
 
+    /**
+     * @param int $maxRequests Requests after which FPM replaces a worker.
+     */
+    public function setPhpFpmMaxRequests($maxRequests)
+    {
+        $this->phpFpmMaxRequests = $maxRequests;
+    }
+
     public function setForceSapi($sapi)
     {
         $this->forceSapi = $sapi;
@@ -244,7 +253,8 @@ final class WebServer
                         $this->phpFpmUser,
                         $this->phpFpmGroup,
                         $this->phpFpmSudo,
-                        $this->phpFpmMasterInis
+                        $this->phpFpmMasterInis,
+                        $this->phpFpmMaxRequests
                     );
                     break;
                 case 'apache2handler':
