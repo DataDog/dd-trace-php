@@ -403,11 +403,18 @@ class PreloadMasterForkTests {
         HttpResponse<String> resp = CONTAINER.httpClient.send(
                 CONTAINER.buildReq('/preload_fork_crash.php').GET().build(), ofString())
         log.info('Crash request answered with {}', resp.statusCode())
-        String crashed = exec(
-                "grep -o 'child [0-9]* exited on signal 11' /tmp/logs/php_fpm_error.log | tail -1 | awk '{print \$2}'")
-                .stdout.trim()
-        assert crashed: 'no worker crashed'
-        crashed
+        // Nginx can respond before the FPM master reaps and logs the worker.
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+        while (System.nanoTime() < deadline) {
+            List<String> crashes = exec(
+                    '''sed -nE 's/.*child ([0-9]+) exited on signal 11([^0-9]|$).*/\\1/p' /tmp/logs/php_fpm_error.log''')
+                    .stdout.readLines()
+            if (crashes) {
+                return crashes.last()
+            }
+            Thread.sleep(100)
+        }
+        throw new AssertionError('FPM did not log a worker SIGSEGV within 5 seconds' as Object)
     }
 
     private static boolean waitForCrashReport(int timeoutSec) {
