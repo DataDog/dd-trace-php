@@ -89,10 +89,6 @@ function system_tests_run_scenarios(string $scenarios): void
 <?php
 }
 
-// Files a PR branch changed since its merge-base with master, listed by generate-templates.
-// No list (master, releases, tags, schedules, web/api runs, or a git failure) means every job runs.
-$branch_changed_files = array_filter(explode("\n", (string)@file_get_contents(__DIR__ . "/changed-files.txt")));
-
 // Shipping builds keep tracer-release's single codegen unit (#2696).
 $pr_branch_build = (string)getenv('CI_COMMIT_TAG') === ''
     && !preg_match('(^(master|ddtrace-.*|release-.*)$)', (string)getenv('CI_COMMIT_BRANCH'));
@@ -116,13 +112,8 @@ $verify_paths = array_merge($installer_test_paths, ["package/*", "dockerfiles/pa
 function manual_unless_changed(array $globs, array $never_if = []): string
 {
     global $branch_changed_files;
-    if (!$branch_changed_files) {
+    if (!$branch_changed_files || branch_changed($globs)) {
         return "";
-    }
-    foreach ($globs as $glob) {
-        if (preg_grep('(^' . str_replace('\*', '.*', preg_quote($glob)) . '$)', $branch_changed_files)) {
-            return "";
-        }
     }
     $rules = "  rules:\n";
     foreach ($never_if as $condition) {
