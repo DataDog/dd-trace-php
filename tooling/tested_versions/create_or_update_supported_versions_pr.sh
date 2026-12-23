@@ -20,6 +20,19 @@ jq -s 'reduce .[] as $item ({};
   )
 ) | to_entries | sort_by(.key) | from_entries' temp_versions/*.json > aggregated_tested_versions.json
 
+# Same data keyed by PHP version, for supported_versions.json (tooling/tested_versions/generate_supported_versions.py).
+# Artifacts are named tested_versions_<target>_<PHP major.minor>_<sapi>_<seconds>_<nanoseconds>.json (see above and
+# .gitlab/generate-tracer.php). Files without a PHP version in their name are skipped.
+jq -n 'reduce inputs as $item ({};
+  (input_filename | (capture("_(?<php>[0-9]+\\.[0-9]+)_[a-z0-9-]+_[0-9]+_[0-9]+\\.json$") | .php) // null) as $php |
+  if $php == null then . else
+    reduce ($item | to_entries[]) as $entry (.;
+      .[$entry.key][$php] = ((.[$entry.key][$php] // []) + [$entry.value] | flatten | unique)
+    )
+  end
+) | to_entries | sort_by(.key) | map(.value |= (to_entries | sort_by(.key) | from_entries)) | from_entries' \
+  temp_versions/*.json > aggregated_tested_versions_by_runtime.json
+
 echo "Generating markdown table with bash/jq..."
 echo "| Library                     | Min. Supported Version | Max. Supported Version |" > integration_versions.md
 echo "|-----------------------------|------------------------|------------------------|" >> integration_versions.md
@@ -43,10 +56,10 @@ jq -r 'to_entries | sort_by(.key) | .[] | @base64' aggregated_tested_versions.js
 done
 
 echo "Markdown table generated successfully"
-ls -la aggregated_tested_versions.json integration_versions.md
+ls -la aggregated_tested_versions.json aggregated_tested_versions_by_runtime.json integration_versions.md
 cat integration_versions.md
 
-if [[ -z "$(git status --porcelain -- aggregated_tested_versions.json integration_versions.md)" ]]; then
+if [[ -z "$(git status --porcelain -- aggregated_tested_versions.json aggregated_tested_versions_by_runtime.json integration_versions.md)" ]]; then
   echo "No changes detected, exiting."
   exit 0
 fi
@@ -78,7 +91,7 @@ if [[ "${CI_COMMIT_REF_NAME}" == "master" ]]; then
   git reset $BASE_SHA
 
   # Add and commit changes
-  git add aggregated_tested_versions.json integration_versions.md
+  git add aggregated_tested_versions.json aggregated_tested_versions_by_runtime.json integration_versions.md
   git commit -m "chore: Update supported versions" --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>" || {
     echo "No changes detected, exiting."
     exit 0
