@@ -545,12 +545,7 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
             File scriptFile = new File(tagMappings)
             shell.evaluate(scriptFile)
             String sha = binding['ext']['tag_mappings'][tag]
-            if (!sha) {
-                log.info("No sha256 found for tag $tag in $tagMappings, using tag as is")
-                this.imageName = "$imageRepo:$sha"
-            } else {
-                this.imageName = "$imageRepo@$sha"
-            }
+            this.imageName = "$imageRepo@$sha"
          } else {
             this.imageName = "$imageRepo:$tag"
         }

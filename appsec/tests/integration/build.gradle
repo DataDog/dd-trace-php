@@ -143,6 +143,7 @@ def passImageMirrors = { task ->
     task.systemProperty 'APPSEC_IMAGE_MIRROR', appsecImageMirror
     // Testcontainers' own images (Ryuk) come from Docker Hub too
     task.environment 'TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX', "$dockerMirror/"
+    task.environment 'TESTCONTAINERS_TINYIMAGE_CONTAINER_IMAGE', "$dockerLibraryMirror/alpine:3.17"
     // AppSecContainer passes it on to the containers
     task.environment 'GITHUB_RELEASES_MIRROR', githubReleases
 }

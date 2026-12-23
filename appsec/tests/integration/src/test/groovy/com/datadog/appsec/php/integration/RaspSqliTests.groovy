@@ -52,7 +52,7 @@ class RaspSqliTests {
 
     @Container
     private static MySQLContainer MYSQL = new MySQLContainer(
-            DockerImageName.parse("${System.getProperty('DOCKER_LIBRARY_MIRROR')}/mysql:5.7")
+            DockerImageName.parse("${System.getProperty('DOCKER_LIBRARY_MIRROR') ?: 'docker.io/library'}/mysql:5.7")
                     .asCompatibleSubstituteFor('mysql'))
             .withDatabaseName('testdb')
             .withUsername('testuser')
