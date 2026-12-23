@@ -16,6 +16,7 @@ static zif_handler dd_pcntl_forkx_handler = NULL;
 
 
 static void dd_prefork() {
+    datadog_internal_handle_prefork();
 #ifdef TRACER
     ddtrace_internal_handle_prefork();
 #endif
