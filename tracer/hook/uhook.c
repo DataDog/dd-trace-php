@@ -87,46 +87,121 @@ typedef struct {
     zend_class_entry *called_scope;
 } dd_uhook_dynamic;
 
-#if PHP_VERSION_ID < 70400
-#define ZEND_MAP_PTR(x) x
+// The object a closure is bound to, or NULL if it is unbound.
+// zend_get_closure_this_ptr() is unusable here: its signature keeps changing during the 8.6
+// development cycle (zval *(zval *), then zend_object *(zval *), then zend_object *(zend_object *)),
+// so no PHP_VERSION_ID gate can match every 8.6 snapshot. The get_closure handler has been stable
+// since 8.0 and already reports the bound object as a zend_object * on PHP 7 as well.
+static zend_object *dd_uhook_closure_bound_object(zend_object *closure) {
+    zend_class_entry *ce;
+    zend_function *func;
+    zend_object *bound = NULL;
+#if PHP_VERSION_ID >= 80000
+    if (closure->handlers->get_closure(closure, &ce, &func, &bound, /* check_only */ true) != SUCCESS) {
+        return NULL;
+    }
+#else
+    zval closure_zv;
+    ZVAL_OBJ(&closure_zv, closure);
+    if (Z_OBJ_HANDLER(closure_zv, get_closure)(&closure_zv, &ce, &func, &bound) != SUCCESS) {
+        return NULL;
+    }
 #endif
+    return bound;
+}
 
 // Only called on first call or scope change
 void dd_uhook_callback_apply_scope(dd_uhook_callback *cb, zend_class_entry *scope) {
     if (!cb->fcc.function_handler) {
         zend_function *func = (zend_function *) zend_get_closure_method_def(cb->closure);
-        cb->is_static = !scope || (func->common.fn_flags & ZEND_ACC_STATIC);
-        if (!cb->is_static) {
-            memcpy(&cb->func, func, sizeof(zend_function));
-            int cache_size = func->op_array.cache_size;
-            func = &cb->func;
-            func->op_array.fn_flags &= ~ZEND_ACC_CLOSURE; // Otherwise we run into ZEND_CLOSURE_OBJECT() out-of-bounds reads
-            if (cache_size) {
-                func->op_array.fn_flags |= ZEND_ACC_HEAP_RT_CACHE;
-                ZEND_MAP_PTR(cb->func.op_array.run_time_cache) = emalloc(cache_size);
-            }
-        }
-        cb->fcc.function_handler = func;
-#if PHP_VERSION_ID < 70300
-        cb->fcc.initialized = 1;
-#endif
+        // A closure over an internal function (e.g. strlen(...) or Closure::fromCallable([$obj, 'internalMethod']))
+        // must never be detached from its zend_closure: it has no op_array (op_array.cache_size aliases
+        // zend_internal_function.handler) and zend_closure_internal_handler() recovers the closure object through
+        // ZEND_CLOSURE_OBJECT(EX(func)), which is out of bounds for our copy. There is no scope-dependent compiled
+        // state to rebind either, so call the closure's own zend_function, with the object it is bound to.
+        bool is_internal = func->type != ZEND_USER_FUNCTION;
+        // A closure cannot be rebound to another object after creation, so look its own up once.
+        cb->bound_object = dd_uhook_closure_bound_object(cb->closure);
+        cb->is_static = !scope || (func->common.fn_flags & ZEND_ACC_STATIC) || is_internal;
         if (cb->is_static) {
+            cb->fcc.function_handler = func;
+#if PHP_VERSION_ID < 70300
+            cb->fcc.initialized = 1;
+#endif
             cb->fcc.called_scope = func->common.scope;
+            // def is emalloc'd, so fcc.object must be defined here. The callback runs the way its own
+            // closure would be called: a static closure has no bound object and the lookup yields NULL,
+            // while a closure bound to an object keeps it. Dropping that object instead would run a
+            // scoped non-static op_array without $this, which PHP 8.4+ compiles as FETCH_OBJ_R THIS
+            // with no runtime check (this_guaranteed_exists() now walks out to the enclosing method),
+            // so the VM reads the called scope's class entry as the object (ET-28121).
+            cb->fcc.object = cb->bound_object;
             return;
         }
+        // def is emalloc'd: the scope -> rebound closure map starts out empty.
+        cb->rebound = NULL;
     }
-    int cache_size = cb->func.op_array.cache_size;
-    cb->func.common.scope = scope;
+
+    // Rebind the closure to the hooked scope through a real zend_closure, never by copying its
+    // zend_function out of the closure object. Such a copy keeps the persistent op_array.opcodes of
+    // the original closure (and with them opcache's JIT extension) while it has to drop
+    // ZEND_ACC_CLOSURE, so it looks to the engine like an ordinary non-static method, and the
+    // tracing JIT then relies on invariants the copy does not hold:
+    //   - zend_jit_fetch_this() skips the "$this is an object" check for a scoped non-static
+    //     non-closure op_array, because the engine guarantees such a function is never called
+    //     without $this; we do call it that way whenever the hooked function has none.
+    //   - zend_jit_trace_hot_root() only canonicalizes closures to jit_extension->op_array, so each
+    //     copy becomes its own trace root on the opcodes it shares with every other instance of the
+    //     same closure; the trace compiled for one of them is then entered by all of them.
+    // Both end in a SIGSEGV inside the callback's JIT'd code (ET-28121).
+    //
+    // One closure is created and kept per scope: with late static binding the same callback keeps
+    // alternating between the scopes it is called on (a hook on a parent method called on two
+    // subclasses), and rebinding on every call would allocate a closure per call and, because
+    // zend_create_closure() gives each closure its own copy of the static variables, reset the
+    // callback's static variables every time.
+    zend_object *rebound = cb->rebound ? zend_hash_index_find_ptr(cb->rebound, (zend_ulong) (uintptr_t) scope) : NULL;
+    if (!rebound) {
+        zval closure_zv;
+        // No bound object: $this is the hooked object, which dd_uhook_callback_ensure_scope() sets
+        // as fcc.object on every call. NULL also keeps this call portable, as the parameter is a
+        // zval * up to PHP 8.5 and a zend_object * on 8.6.
+        zend_create_closure(&closure_zv, (zend_function *) zend_get_closure_method_def(cb->closure), scope, scope, NULL);
+        rebound = Z_OBJ(closure_zv);
+        if (!cb->rebound) {
+            ALLOC_HASHTABLE(cb->rebound);
+            zend_hash_init(cb->rebound, 2, NULL, NULL, 0);
+        }
+        zend_hash_index_add_new_ptr(cb->rebound, (zend_ulong) (uintptr_t) scope, rebound);
+    }
+    cb->fcc.function_handler = (zend_function *) zend_get_closure_method_def(rebound);
+#if PHP_VERSION_ID < 70300
+    cb->fcc.initialized = 1;
+#endif
     cb->fcc.called_scope = scope;
-    if (cache_size) {
-        memset(ZEND_MAP_PTR(cb->func.op_array.run_time_cache), 0, cache_size);
-    }
+    cb->applied_scope = scope;
 }
 
-#if PHP_VERSION_ID < 70400
-#undef ZEND_MAP_PTR
-#endif
-
+// The hooked frame has no $this (a hook on a static method). A callback closure bound to an object
+// cannot be called without it: PHP only lets a closure that uses $this exist bound, so it compiles
+// its $this accesses as unchecked fetches of EX(This) (PHP 8.4+, see the comment above), and the
+// rebound closure the scope cache holds has no object. Run the callback's own closure instead, with
+// its own scope - rebinding the object to the hooked scope would make the engine, and the JIT,
+// resolve its properties against a class the object is not an instance of - while keeping the
+// hooked late static binding, so get_called_class() and static:: in the callback are unchanged.
+// Returns false for an unbound callback: that one has no $this to lose and stays rebound.
+bool dd_uhook_callback_use_closure(dd_uhook_callback *cb, zend_class_entry *called_scope) {
+    if (cb->applied_scope) {
+        if (!cb->bound_object) {
+            return false;
+        }
+        cb->fcc.function_handler = (zend_function *) zend_get_closure_method_def(cb->closure);
+        cb->fcc.object = cb->bound_object;
+        cb->applied_scope = NULL;
+    }
+    cb->fcc.called_scope = called_scope;
+    return true;
+}
 
 static zend_object *dd_hook_data_create(zend_class_entry *class_type) {
     dd_hook_data *hook_data = ecalloc(1, offsetof(dd_hook_data, std) + sizeof(zend_object) + zend_object_properties_size(class_type));
