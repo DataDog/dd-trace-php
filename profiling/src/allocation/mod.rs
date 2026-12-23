@@ -11,11 +11,55 @@ use crate::profiling::{sample_exponential_interval, RequestLocals};
 use core::cell::Cell;
 use core::ptr;
 use libc::size_t;
+#[cfg(php_debug)]
+use libc::{c_char, c_uint};
 use log::{debug, trace};
 use rand::{rngs::SmallRng, SeedableRng};
 use std::ffi::c_void;
 use std::num::{NonZero, NonZeroU32, NonZeroU64};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+#[cfg(not(php_debug))]
+pub(super) type ZendMmAllocFn =
+    unsafe extern "C" fn(heap: *mut zend::zend_mm_heap, size: size_t) -> *mut c_void;
+#[cfg(php_debug)]
+pub(super) type ZendMmAllocFn = unsafe extern "C" fn(
+    heap: *mut zend::zend_mm_heap,
+    size: size_t,
+    file: *const c_char,
+    line: c_uint,
+    orig_file: *const c_char,
+    orig_line: c_uint,
+) -> *mut c_void;
+
+#[cfg(not(php_debug))]
+pub(super) type ZendMmFreeFn = unsafe extern "C" fn(heap: *mut zend::zend_mm_heap, p: *mut c_void);
+#[cfg(php_debug)]
+pub(super) type ZendMmFreeFn = unsafe extern "C" fn(
+    heap: *mut zend::zend_mm_heap,
+    p: *mut c_void,
+    file: *const c_char,
+    line: c_uint,
+    orig_file: *const c_char,
+    orig_line: c_uint,
+);
+
+#[cfg(not(php_debug))]
+pub(super) type ZendMmReallocFn = unsafe extern "C" fn(
+    heap: *mut zend::zend_mm_heap,
+    p: *mut c_void,
+    size: size_t,
+) -> *mut c_void;
+#[cfg(php_debug)]
+pub(super) type ZendMmReallocFn = unsafe extern "C" fn(
+    heap: *mut zend::zend_mm_heap,
+    p: *mut c_void,
+    size: size_t,
+    file: *const c_char,
+    line: c_uint,
+    orig_file: *const c_char,
+    orig_line: c_uint,
+) -> *mut c_void;
 
 // Initialized during MINIT, before allocation samples can be collected.
 static OS_PAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
@@ -136,9 +180,9 @@ pub static ALLOCATION_PROFILING_COUNT: AtomicU64 = AtomicU64::new(0);
 pub static ALLOCATION_PROFILING_SIZE: AtomicU64 = AtomicU64::new(0);
 
 /// `#[repr(C)]` keeps `next_sample` at offset 0 (immediately after
-/// `ZendMMState::heap`), and `SmallRng` (`[u64; 4]`) keeps alignment at 8 bytes
-/// on all 64-bit targets (`x86_64` and `aarch64`) so no padding is inserted
-/// between `zend_mm_state` and `next_sample`.
+/// `ZendMMState`'s hot fields), and `SmallRng` (`[u64; 4]`) keeps alignment at
+/// 8 bytes on all 64-bit targets (`x86_64` and `aarch64`) so no padding is
+/// inserted between `zend_mm_state` and `next_sample`.
 #[repr(C)]
 pub struct AllocationProfilingStats {
     /// Number of bytes remaining until the next sample collection.
