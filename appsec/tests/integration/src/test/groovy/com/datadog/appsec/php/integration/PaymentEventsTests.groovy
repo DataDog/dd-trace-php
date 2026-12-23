@@ -53,7 +53,7 @@ class PaymentEventsTests {
                 @Override
                 void configure() {
                     super.configure()
-                    org.testcontainers.Testcontainers.exposeHostPorts(mockStripeServer.port)
+                    exposeHostPorts(mockStripeServer.port)
                     withEnv('STRIPE_API_BASE', "http://host.testcontainers.internal:${mockStripeServer.port}")
                 }
             }

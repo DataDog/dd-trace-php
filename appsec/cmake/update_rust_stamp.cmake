@@ -11,7 +11,29 @@ file(GLOB_RECURSE _sources
     "${LIBDATADOG}/Cargo.toml"
     "${LIBDATADOG}/Cargo.lock"
 )
-list(APPEND _sources "${COMPONENTS_RS}/../Cargo.lock")
+# The datadog-php crate (rooted at components-rs) also compiles these: the
+# profiler through #[path] modules, the rest as path dependencies.
+foreach(_dir profiling sidecar appsec/helper-rust appsec/third_party/libddwaf-rust)
+    file(GLOB_RECURSE _dir_sources
+        "${COMPONENTS_RS}/../${_dir}/*.rs"
+        "${COMPONENTS_RS}/../${_dir}/Cargo.toml")
+    list(APPEND _sources ${_dir_sources})
+endforeach()
+# Non-Rust inputs: declared by the build scripts with rerun-if-changed, or
+# embedded with include_bytes!/include_str!.
+file(GLOB_RECURSE _native_sources
+    "${COMPONENTS_RS}/../profiling/*.c"
+    "${COMPONENTS_RS}/../profiling/*.h"
+    "${COMPONENTS_RS}/appsec_body/*")
+list(APPEND _sources ${_native_sources}
+    "${COMPONENTS_RS}/../Cargo.lock" "${COMPONENTS_RS}/../Cargo.toml"
+    "${COMPONENTS_RS}/../VERSION"
+    "${COMPONENTS_RS}/../ext/handlers_api.h"
+    "${COMPONENTS_RS}/../ext/configuration.h"
+    "${COMPONENTS_RS}/../ext/configuration_helpers.h"
+    "${COMPONENTS_RS}/../tracer/configuration.h"
+    "${COMPONENTS_RS}/../appsec/recommended.json"
+    "${COMPONENTS_RS}/../appsec/helper-rust/coverage_init.c")
 list(FILTER _sources EXCLUDE REGEX ".*/target/.*")
 set(_newest "")
 foreach(_src ${_sources})

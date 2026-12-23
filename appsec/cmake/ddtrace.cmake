@@ -5,21 +5,61 @@ set(DD_APPSEC_LIBDATADOG_PHP "" CACHE FILEPATH
 set(DD_APPSEC_PHP_SIDECAR_MOCKGEN "" CACHE FILEPATH
     "Path to a prebuilt php_sidecar_mockgen executable")
 
+set(CARGO_RUSTC_ARGS "")
 if(DD_APPSEC_SSI)
     set(CARGO_BUILD_CMD "cargo build")
 else()
     # Only the static library is linked into ddtrace. Building the cdylib as well fails on macOS
     # because it references symbols that are provided by the final ddtrace extension.
     set(CARGO_BUILD_CMD "cargo rustc --lib --crate-type staticlib")
+    # As compile_rust.sh does for a shared extension. Without it, Linux spawns
+    # the sidecar through the trampoline rather than from ddtrace.so, and
+    # AppSec then fails to start in the sidecar.
+    set(CARGO_RUSTC_ARGS "-- --cfg php_shared_build")
 endif()
 # PHP headers are needed by the C target, not this tracer-only Cargo build.
 set(CARGO_BUILD_ENV "")
 
-if(CMAKE_BUILD_TYPE STREQUAL "Release")
-    set(CARGO_BUILD_CMD "${CARGO_BUILD_CMD} --release")
-elseif(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
-    set(CARGO_BUILD_CMD "${CARGO_BUILD_CMD} --release")
-    set(CARGO_BUILD_ENV "${CARGO_BUILD_ENV} RUSTFLAGS='-C\ debuginfo=2'")
+# Variables for cmake -E env, whose values may contain spaces.
+set(CARGO_ENV "")
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    # Abort on panic, as tracer-release does. Before Rust 1.92, rustc then
+    # emits no unwind tables, and RUST_BACKTRACE stops at the panicking frame.
+    # Append to the caller's RUSTFLAGS (e.g. to build bindgen build scripts
+    # without crt-static on musl) rather than replace them.
+    set(CARGO_BUILD_ENV "${CARGO_BUILD_ENV} CARGO_PROFILE_DEV_PANIC=abort")
+    string(STRIP "$ENV{RUSTFLAGS} -C force-unwind-tables=yes" _rustflags)
+    list(APPEND CARGO_ENV "RUSTFLAGS=${_rustflags}")
+    set(CARGO_PROFILE_DIR debug)
+else()
+    # The profile config.m4 builds ddtrace.so with: panic=abort, debug=1.
+    set(CARGO_BUILD_CMD "${CARGO_BUILD_CMD} --profile tracer-release")
+    set(CARGO_PROFILE_DIR tracer-release)
+    if(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
+        set(CARGO_BUILD_ENV
+            "${CARGO_BUILD_ENV} CARGO_PROFILE_TRACER_RELEASE_DEBUG=2")
+    endif()
+endif()
+
+# Like config.m4's --enable-ddtrace-profiling: the profiler in ddtrace.so.
+# Its Rust code is built against this PHP's headers, so it can't come from a
+# prebuilt or split (SSI) library.
+option(DD_APPSEC_DDTRACE_PROFILING "Build the profiler into ddtrace.so" OFF)
+if(DD_APPSEC_DDTRACE_PROFILING)
+    if(DD_APPSEC_SSI OR DD_APPSEC_LIBDATADOG_PHP)
+        message(FATAL_ERROR "DD_APPSEC_DDTRACE_PROFILING can't be combined "
+            "with DD_APPSEC_SSI or DD_APPSEC_LIBDATADOG_PHP")
+    endif()
+    set(CARGO_BUILD_CMD "${CARGO_BUILD_CMD} --no-default-features --features tracer,tracer-runtime,profiling-embedded,profiling-runtime")
+    execute_process(
+        COMMAND ${PhpConfig_EXECUTABLE} --includes
+        OUTPUT_VARIABLE DDTRACE_PHP_INCLUDES
+        OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    list(APPEND CARGO_ENV "DDTRACE_PHP_INCLUDES=${DDTRACE_PHP_INCLUDES}")
+endif()
+set(CARGO_ENV_COMMAND "")
+if(CARGO_ENV)
+    set(CARGO_ENV_COMMAND ${CMAKE_COMMAND} -E env ${CARGO_ENV})
 endif()
 
 set(LIBDATADOG_DIR "${CMAKE_SOURCE_DIR}/../libdatadog")
@@ -109,18 +149,18 @@ else()
         PREFIX ${CMAKE_BINARY_DIR}/components_rs
         SOURCE_DIR ${CMAKE_SOURCE_DIR}/../components-rs
         CONFIGURE_COMMAND ""
-        BUILD_COMMAND sh -c ${CARGO_BUILD_ENV}\ ${CARGO_BUILD_CMD}\ --target-dir=${CMAKE_BINARY_DIR}/components_rs
+        BUILD_COMMAND ${CARGO_ENV_COMMAND} sh -c ${CARGO_BUILD_ENV}\ ${CARGO_BUILD_CMD}\ --target-dir=${CMAKE_BINARY_DIR}/components_rs\ ${CARGO_RUSTC_ARGS}
         INSTALL_COMMAND ""
         DEPENDS libdatadog_stamp
         BUILD_IN_SOURCE TRUE
     )
+    # DEPENDS on a non-ExternalProject target only orders the builds; the
+    # stamp must be a file input of the build step for Cargo to run again.
+    ExternalProject_Add_StepDependencies(components_rs_proj build
+        ${LIBDATADOG_STAMP_FILE})
 
     add_library(components_rs STATIC IMPORTED)
-    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-        set(CARGO_BUILD_LOCATION ${CMAKE_BINARY_DIR}/components_rs/debug)
-    else()
-        set(CARGO_BUILD_LOCATION ${CMAKE_BINARY_DIR}/components_rs/release)
-    endif()
+    set(CARGO_BUILD_LOCATION ${CMAKE_BINARY_DIR}/components_rs/${CARGO_PROFILE_DIR})
     set_property(TARGET components_rs PROPERTY IMPORTED_LOCATION
         ${CARGO_BUILD_LOCATION}/libdatadog_php.a)
     add_dependencies(components_rs components_rs_proj)
@@ -219,6 +259,9 @@ if(${CMAKE_SYSTEM_NAME} STREQUAL "Linux")
 endif()
 target_compile_definitions(ddtrace_objects PRIVATE
     ZEND_ENABLE_STATIC_TSRMLS_CACHE=1 MPACK_HAS_CONFIG=1 COMPILE_DL_DDTRACE=1 TRACER=1 SIDECAR=1 APPSEC=1 TESTING=1)
+if(DD_APPSEC_DDTRACE_PROFILING)
+    target_compile_definitions(ddtrace_objects PRIVATE PROFILING=1)
+endif()
 # Coverage is reported for AppSec only
 maybe_enable_coverage_for_sources(${APPSEC_EXTENSION_SOURCES})
 # config.m4 writes ext/version.h into the source tree, where it is stale if
@@ -255,10 +298,19 @@ if(DD_APPSEC_PHP_SIDECAR_MOCKGEN)
         message(FATAL_ERROR
             "Prebuilt php_sidecar_mockgen does not exist: ${DD_APPSEC_PHP_SIDECAR_MOCKGEN}")
     endif()
+    # With the profiler, its Rust code references PHP symbols too (config.m4
+    # weakens the Rust archive in that case as well).
+    set(DDTRACE_WEAKEN_RUST "")
+    set(DDTRACE_WEAKEN_DEPENDS ddtrace_objects)
+    if(DD_APPSEC_DDTRACE_PROFILING)
+        set(DDTRACE_WEAKEN_RUST "${CARGO_BUILD_LOCATION}/libdatadog_php.a")
+        list(APPEND DDTRACE_WEAKEN_DEPENDS components_rs_proj)
+    endif()
     add_custom_target(ddtrace_weaken_php_symbols
         COMMAND "${DD_APPSEC_PHP_SIDECAR_MOCKGEN}" weaken-dynsym
-            $<TARGET_OBJECTS:ddtrace_objects> "${PhpConfig_PHP_BINARY}"
-        DEPENDS ddtrace_objects
+            $<TARGET_OBJECTS:ddtrace_objects> ${DDTRACE_WEAKEN_RUST}
+            "${PhpConfig_PHP_BINARY}"
+        DEPENDS ${DDTRACE_WEAKEN_DEPENDS}
         COMMAND_EXPAND_LISTS
         VERBATIM)
 endif()

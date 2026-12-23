@@ -204,7 +204,7 @@ stages:
       fi
 
       # Gradle forwards the appsec CMake output: a Depot 503 in its FetchContent exits 75, which is retried.
-      TERM=dumb ../../../.gitlab/run-with-retryable-download.sh ./gradlew $targets --info -Pbuildscan --scan -PcheckCoreDumps || exit $?
+      TERM=dumb ../../../.gitlab/run-with-retryable-download.sh ./gradlew $targets --info -Pbuildscan --scan -PcheckCoreDumps -PwithFatLTO || exit $?
       TERM=dumb ./gradlew saveCaches --info
   after_script:
     - mkdir -p "${CI_PROJECT_DIR}/artifacts"
@@ -287,7 +287,7 @@ stages:
         echo "Loading cache from $CACHE_PATH"
         TERM=dumb ./gradlew loadCaches --info
       fi
-      TERM=dumb ./gradlew testHelperRust testAppsecBody --info -Pbuildscan --scan
+      TERM=dumb ./gradlew testHelperRust testAppsecBody --info -Pbuildscan --scan -PwithFatLTO
       TERM=dumb ./gradlew saveCaches --info
   cache:
     - key: "appsec int test cache"
@@ -322,7 +322,7 @@ stages:
         TERM=dumb ./gradlew loadCaches --info
       fi
       # Run unit tests with coverage instrumentation
-      TERM=dumb ./gradlew coverageHelperRust coverageAppsecBody --info -Pbuildscan --scan
+      TERM=dumb ./gradlew coverageHelperRust coverageAppsecBody --info -Pbuildscan --scan -PwithFatLTO
       TERM=dumb ./gradlew saveCaches --info
     - |
       echo "Extracting coverage data from Docker volume"
@@ -385,7 +385,7 @@ stages:
       # Keep the exit status but always report disk after the build: an
       # exhausted loopback is the hypothesis these numbers exist to settle.
       TERM=dumb ./gradlew buildPortableLibdatadogPhp \
-        --info -Pbuildscan --scan -PuseHelperRustCoverage && rc=0 || rc=$?
+        --info -Pbuildscan --scan -PuseHelperRustCoverage -PwithFatLTO && rc=0 || rc=$?
 
       echo "=== disk after buildPortableLibdatadogPhp (gradle exit $rc) ==="
       df -h /
@@ -406,7 +406,7 @@ stages:
         rm -rf /vol/cargo-target
       # Gradle forwards the appsec CMake output: a Depot 503 in its FetchContent exits 75, which is retried.
       TERM=dumb ../../../.gitlab/run-with-retryable-download.sh ./gradlew test8.3-release-ssi test8.4-release-zts-ssi \
-        --info -Pbuildscan --scan -PcheckCoreDumps -PuseHelperRustCoverage || exit $?
+        --info -Pbuildscan --scan -PcheckCoreDumps -PuseHelperRustCoverage -PwithFatLTO || exit $?
       TERM=dumb ./gradlew saveCaches --info
     - |
       cd "$CI_PROJECT_DIR"
@@ -530,6 +530,37 @@ stages:
 <?php foreach ($appsecImageTagGroups as $group => $tags): ?>
 "publish appsec docker images: <?= $group ?>":
   extends: .appsec_image_publish
+  variables:
+    TAGS: >-
+<?php foreach ($tags as $tag): ?>
+      <?= $tag, "\n" ?>
+<?php endforeach; ?>
+<?php endforeach; ?>
+
+# Publishing rewrites the multi-arch indexes, so their Docker Hub digests,
+# which tag_mappings.gradle pins, only exist there. Copy them back next to the
+# per-arch images they list, for environments that can't pull from Docker Hub.
+.appsec_image_dockerhub_index_copy:
+  extends: .docker_push_job
+  stage: docker-publish
+  tags: [ "arch:amd64" ]
+  variables:
+    KUBERNETES_CPU_REQUEST: 1
+    KUBERNETES_MEMORY_REQUEST: 2Gi
+    KUBERNETES_MEMORY_LIMIT: 4Gi
+    ARCH: amd64
+  before_script:
+<?php echo $ecrLoginSnippet, "\n"; ?>
+  script:
+    - |
+      read -r -a tags <<< "${TAGS}"
+      .gitlab/copy-appsec-dockerhub-indexes.sh "${APPSEC_IMAGE_REPO}" "${tags[@]}"
+
+<?php foreach ($appsecImageTagGroups as $group => $tags): ?>
+"copy appsec docker hub indexes: <?= $group ?>":
+  extends: .appsec_image_dockerhub_index_copy
+  needs:
+    - "publish appsec docker images: <?= $group ?>"
   variables:
     TAGS: >-
 <?php foreach ($tags as $tag): ?>
