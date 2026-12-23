@@ -38,7 +38,8 @@ foreach (file('/proc/net/unix') as $line) {
 }
 
 $attributes = [];
-if (extension_loaded('ffi')) {
+$ffi = extension_loaded('ffi');
+if ($ffi) {
     require __DIR__ . '/../../../ext/includes/otel_thread_context.inc';
     $attributes = (new OtelThreadContext())->attributes();
 }
@@ -47,5 +48,6 @@ echo json_encode([
     'pid' => getmypid(),
     'preloaded' => function_exists('dd_tests_preloaded'),
     'connections' => $connections,
+    'ffi' => $ffi,
     'otel_thread_id' => isset($attributes[4]) ? $attributes[4] : null,
 ]);

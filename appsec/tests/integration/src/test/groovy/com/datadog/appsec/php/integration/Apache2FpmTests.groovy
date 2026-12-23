@@ -150,24 +150,26 @@ class Apache2FpmTests implements CommonTests, SamplingTestsInFpm, EndpointFallba
         // With preload_user=root, the FPM master runs the preload script itself:
         // its workers inherit AppSec's state. The first request of a worker must
         // not disable AppSec for all others, even if it is not traced.
-        assumeTrue(TestParams.phpVersionAtLeast('7.4'))
+        // PHP < 8.3 forks a process for the preload script whenever
+        // preload_user is set, so that the master has no state to inherit.
+        assumeTrue(TestParams.phpVersionAtLeast('8.3'))
 
         def fpm = new PhpFpm(container)
         fpm.backupPoolConfig()
-        fpm.setPoolValue('pm.max_children', '1')
-        ExecResult res = container.execInContainer('bash', '-ec', """
-            echo '<?php function preloaded() {}' > /tmp/preload.php
-            cp /etc/php/php.ini /tmp/preload.ini
-            ${TestParams.phpVersionAtLeast('8.5') ? '' : 'echo zend_extension=opcache.so >> /tmp/preload.ini'}
-            echo opcache.enable=1 >> /tmp/preload.ini
-            echo opcache.preload=/tmp/preload.php >> /tmp/preload.ini
-            echo opcache.preload_user=root >> /tmp/preload.ini
-            echo 'SetEnvIf X-Untraced 1 DD_TRACE_ENABLED=0' > /etc/apache2/conf-enabled/untraced.conf
-            apache2ctl graceful""".toString())
-        assert res.exitCode == 0 : res.stderr
-        fpm.restart([:], '/tmp/preload.ini')
-
         try {
+            fpm.setPoolValue('pm.max_children', '1')
+            ExecResult res = container.execInContainer('bash', '-ec', """
+                echo '<?php function preloaded() {}' > /tmp/preload.php
+                cp /etc/php/php.ini /tmp/preload.ini
+                ${TestParams.phpVersionAtLeast('8.5') ? '' : 'echo zend_extension=opcache.so >> /tmp/preload.ini'}
+                echo opcache.enable=1 >> /tmp/preload.ini
+                echo opcache.preload=/tmp/preload.php >> /tmp/preload.ini
+                echo opcache.preload_user=root >> /tmp/preload.ini
+                echo 'SetEnvIf X-Untraced 1 DD_TRACE_ENABLED=0' > /etc/apache2/conf-enabled/untraced.conf
+                apache2ctl graceful""".toString())
+            assert res.exitCode == 0 : res.stderr
+            fpm.restart([:], '/tmp/preload.ini')
+
             HttpRequest untraced = container.buildReq('/hello.php').header('X-Untraced', '1').GET().build()
             assert container.httpClient.send(untraced, ofString()).statusCode() == 200
 
@@ -179,7 +181,7 @@ class Apache2FpmTests implements CommonTests, SamplingTestsInFpm, EndpointFallba
             assert_blocked_span(trace.first())
         } finally {
             container.execInContainer('bash', '-c',
-                    'rm /etc/apache2/conf-enabled/untraced.conf; apache2ctl graceful')
+                    'rm -f /etc/apache2/conf-enabled/untraced.conf; apache2ctl graceful')
             fpm.restorePoolConfig()
             resetFpm()
         }

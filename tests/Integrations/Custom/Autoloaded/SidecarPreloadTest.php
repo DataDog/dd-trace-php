@@ -25,11 +25,11 @@ final class SidecarPreloadTest extends SidecarPreloadTestCase
      */
     public function testReplacedWorkersExitPromptlyAndConnectAgain()
     {
-        $this->requestUntilAllWorkersAreUsed();
-        // The second time, none of the workers has handled a request
-        foreach (['used', 'unused'] as $workers) {
-            $this->assertLessThan(5, $this->replaceWorkers(), "Seconds until the $workers workers exited");
-        }
+        $elapsed = $this->replaceWorkers($this->requestUntilAllWorkersAreUsed());
+        $this->assertLessThan(5, $elapsed, 'Seconds until the used workers exited');
+        // None of the new workers has handled a request
+        $elapsed = $this->replaceWorkers($this->workerPids());
+        $this->assertLessThan(5, $elapsed, 'Seconds until the unused workers exited');
 
         $this->assertWorkersDoNotShareConnections($this->requestConcurrently(10 * self::WORKERS));
     }
@@ -39,11 +39,10 @@ final class SidecarPreloadTest extends SidecarPreloadTestCase
      */
     public function testWorkersPublishTheirOwnThreadId()
     {
-        if (!\extension_loaded('ffi')) {
-            $this->markTestSkipped('Reads the OTel thread context with FFI');
-        }
-
         foreach ($this->requestConcurrently(10 * self::WORKERS) as $report) {
+            if (!$report['ffi']) {
+                $this->markTestSkipped('The workers read the OTel thread context with FFI');
+            }
             $this->assertSame((string) $report['pid'], $report['otel_thread_id']);
         }
     }
@@ -76,25 +75,32 @@ final class SidecarPreloadTest extends SidecarPreloadTestCase
         return \count($subjects);
     }
 
+    /**
+     * @return int[] The PIDs of the workers, each of which has handled a request.
+     */
     private function requestUntilAllWorkersAreUsed()
     {
         $used = [];
-        for ($i = 0; $i < 50; ++$i) {
+        $start = \microtime(true);
+        do {
             $used += $this->connectionsByWorker($this->requestConcurrently(2 * self::WORKERS));
-            $unused = \array_diff($this->workerPids(), \array_keys($used));
-            if (!$unused) {
-                return;
+            $workers = $this->workerPids();
+            $unused = \array_diff($workers, \array_keys($used));
+            // There are fewer workers while FPM replaces one which reached its request limit
+            if (!$unused && \count($workers) === self::WORKERS) {
+                return $workers;
             }
-        }
-        $this->fail('Workers without a request: ' . \implode(', ', $unused));
+            // A worker from before the first request here may still be exiting, and then never handles one
+        } while (\microtime(true) - $start < 30);
+        $this->fail('Workers: ' . \implode(', ', $workers) . '; without a request: ' . \implode(', ', $unused));
     }
 
     /**
-     * @return float Seconds until all current workers have exited, and FPM has forked others.
+     * @param int[] $workers The PIDs of all current workers.
+     * @return float Seconds until they have exited, and FPM has forked others.
      */
-    private function replaceWorkers()
+    private function replaceWorkers(array $workers)
     {
-        $workers = $this->workerPids();
         $this->assertCount(self::WORKERS, $workers);
         $start = \microtime(true);
         foreach ($workers as $pid) {
