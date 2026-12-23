@@ -1,5 +1,5 @@
 --TEST--
-AppSec is enabled in the first request after the preload request
+AppSec is disabled in preload and enabled in the first real request
 --DESCRIPTION--
 The preload request runs with tracing disabled. AppSec must not decide its state there: it latches it once per process.
 Needs OPcache, so it only runs where OPcache is built in (PHP 8.5+): the appsec test runner loads no opcache.so.
@@ -18,8 +18,14 @@ datadog.appsec.cli_start_on_rinit=0
 --FILE--
 <?php
 var_dump(function_exists('preload_appsec_enabled_preloaded'));
+echo file_get_contents(__DIR__ . '/inc/preload_appsec_enabled.state'), "\n";
 var_dump(\datadog\appsec\is_enabled());
+?>
+--CLEAN--
+<?php
+@unlink(__DIR__ . '/inc/preload_appsec_enabled.state');
 ?>
 --EXPECT--
 bool(true)
+false
 bool(true)
