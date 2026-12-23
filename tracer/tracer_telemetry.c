@@ -132,7 +132,8 @@ static void ddtrace_telemetry_flush_context_extraction(ddog_SidecarActionsBuffer
         "context_header_style.extracted", "context_header_style.missing",
         "context_header_style.malformed", "context_header_style.mismatch",
     };
-    static const ddog_CharSlice style_tags[] = {
+    // Not static: DDOG_CHARSLICE_C is not a constant initializer on MSVC.
+    const ddog_CharSlice style_tags[] = {
         DDOG_CHARSLICE_C("header_style:datadog"), DDOG_CHARSLICE_C("header_style:tracecontext"),
     };
     // "extracted" and "malformed" are registered above together with the baggage points.

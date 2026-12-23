@@ -24,7 +24,7 @@ zend.assertions=1
 require __DIR__ . '/../includes/telemetry_file.inc';
 
 // The request headers (see --ENV--) carry datadog trace id 1234 and a different tracecontext trace id:
-// datadog extracted, tracecontext mismatch, and the root span continues the extracted trace.
+// datadog extracted, tracecontext extracted and mismatch, and the root span continues the extracted trace.
 
 // No headers at all: both styles missing
 \DDTrace\consume_distributed_tracing_headers([]);
@@ -35,14 +35,15 @@ require __DIR__ . '/../includes/telemetry_file.inc';
     "x-datadog-trace-id" => "42",
     "traceparent" => "00-0000000000000000000000000000002a-000000000000002a-01",
 ]);
-// Different trace ids: datadog extracted, tracecontext mismatch
+// Different trace ids: datadog extracted, tracecontext extracted and mismatch
 \DDTrace\consume_distributed_tracing_headers([
     "x-datadog-trace-id" => "42",
     "traceparent" => "00-0000000000000000000000000000002b-000000000000002a-01",
 ]);
 
 // A local root without a distributed parent
-\DDTrace\close_span(\DDTrace\start_trace_span());
+\DDTrace\start_trace_span();
+\DDTrace\close_span();
 
 dd_trace_internal_fn("finalize_telemetry");
 
@@ -77,7 +78,7 @@ if ($i == 300) {
 ?>
 --EXPECT--
 tracers count context_header_style.extracted header_style:datadog = 3
-tracers count context_header_style.extracted header_style:tracecontext = 1
+tracers count context_header_style.extracted header_style:tracecontext = 3
 tracers count context_header_style.malformed header_style:datadog = 1
 tracers count context_header_style.malformed header_style:tracecontext = 1
 tracers count context_header_style.mismatch header_style:tracecontext = 2

@@ -527,14 +527,15 @@ static ddtrace_distributed_tracing_result ddtrace_read_distributed_tracing_ids_t
 // Telemetry: count what happened to this style's headers during an extraction. `existing` is the context that was
 // already extracted from a previous style, if any; a different trace id from it means this style's context is dropped.
 static void dd_count_extraction_outcome(int style, ddtrace_distributed_tracing_result *res, ddtrace_distributed_tracing_result *existing) {
-    int outcome;
     if (res->trace_id.low || res->trace_id.high) {
-        outcome = existing && (res->trace_id.low != existing->trace_id.low || res->trace_id.high != existing->trace_id.high)
-                  ? DDTRACE_CONTEXT_MISMATCH : DDTRACE_CONTEXT_EXTRACTED;
+        // A mismatching style still yielded a context, so it counts as extracted too (same as the other tracers).
+        DDTRACE_G(context_extract_counts)[style][DDTRACE_CONTEXT_EXTRACTED] += 1;
+        if (existing && (res->trace_id.low != existing->trace_id.low || res->trace_id.high != existing->trace_id.high)) {
+            DDTRACE_G(context_extract_counts)[style][DDTRACE_CONTEXT_MISMATCH] += 1;
+        }
     } else {
-        outcome = res->header_present ? DDTRACE_CONTEXT_MALFORMED : DDTRACE_CONTEXT_MISSING;
+        DDTRACE_G(context_extract_counts)[style][res->header_present ? DDTRACE_CONTEXT_MALFORMED : DDTRACE_CONTEXT_MISSING] += 1;
     }
-    DDTRACE_G(context_extract_counts)[style][outcome] += 1;
 }
 
 static void dd_destroy_unused_result(ddtrace_distributed_tracing_result *res) {
