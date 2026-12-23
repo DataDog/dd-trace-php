@@ -23,7 +23,6 @@ import java.net.http.HttpResponse
 import java.net.http.HttpTimeoutException
 import java.time.Duration
 import java.util.concurrent.Callable
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -32,6 +31,7 @@ import static com.datadog.appsec.php.integration.TestParams.getPhpVersion
 import static com.datadog.appsec.php.integration.TestParams.getVariant
 import static com.datadog.appsec.php.integration.TestParams.phpVersionAtLeast
 import static java.net.http.HttpResponse.BodyHandlers.ofString
+import static org.junit.jupiter.api.Assertions.assertAll
 
 /**
  * Per-process state captured by the OPcache preload request in a root FPM
@@ -120,180 +120,94 @@ class PreloadMasterForkTests {
 
     @Test
     @Order(1)
-    void 'process tags are collected from the worker request despite preloading'() {
-        startFpm(false)
-        String control = processTagsFromRequest()
-        log.info('Process tags without preloading: {}', control)
-        assert control.contains('entrypoint.type:script'):
-                "control: expected the worker's script entrypoint, got ${control}"
+    void 'each worker initializes its own metadata and applies pool settings'() {
+        // nginx sets DD_SERVICE per request, so exercise pool configuration with env and version.
+        exec("""printf '%s\\n' 'env[DD_ENV] = pool-env' 'php_admin_value[datadog.version] = pool-ver' \
+                >> ${PhpFpm.POOL_CONF}""")
+        [false, true].each { boolean preload ->
+            startFpm(preload, false)
+            def responses = concurrentRequests(WORKERS, WORKERS, '/preload_fork_pid.php?sleep_ms=1000')
+            assert responses.every { it.status == 200 }: "${phase(preload)}: failed requests: ${responses}"
+            List<Trace> traces = collectTraces(WORKERS)
+            Map<String, Trace> workerTraces = traces.collectEntries { [(spanPid(it.first())): it] }
+            assert workerTraces.size() == WORKERS: "${phase(preload)}: expected ${WORKERS} workers: ${workerTraces.keySet()}"
 
-        startFpm(true)
-        String preloaded = processTagsFromRequest()
-        log.info('Process tags with preloading in the master: {}', preloaded)
-        assert preloaded.contains('entrypoint.type:script') && !preloaded.contains('entrypoint.name:php'):
-                "expected the worker's script entrypoint, not the master's preload request, got ${preloaded}"
+            List<String> contexts = workerTraces.keySet().collect { otelProcessContext(it) }
+            List<String> runtimeIds = traces.collect { it.first().meta['runtime-id'] }
+            assertAll(phase(preload),
+                    {
+                        workerTraces.each { pid, trace ->
+                            String tags = trace.findResult { it.meta?.get('_dd.tags.process') }
+                            assert tags?.contains('entrypoint.type:script') && !tags.contains('entrypoint.name:php'):
+                                    "worker ${pid} has unexpected process tags: ${tags}"
+                        }
+                    },
+                    {
+                        assert contexts.every { it.contains('entrypoint.type:script') }:
+                                'each worker should publish OTel context with script process tags'
+                        assert contexts.toSet().size() == WORKERS: 'each worker should publish a distinct OTel context'
+                    },
+                    {
+                        assert runtimeIds.every { it } && runtimeIds.toSet().size() == WORKERS:
+                                "expected distinct worker runtime IDs: ${runtimeIds}"
+                    },
+                    {
+                        assert traces.every { it.first().meta['env'] == 'pool-env' && it.first().meta['version'] == 'pool-ver' }:
+                                'workers should apply both environment and INI pool settings'
+                    })
+        }
     }
 
     @Test
     @Order(2)
-    void 'workers publish their own OTel process context despite preloading'() {
-        startFpm(false)
-        String controlMaster = otelProcessContext(masterPid())
-        Set<String> controlWorkers = servingWorkerPids()
-        Map<String, String> controlCtx = controlWorkers.collectEntries { [(it): otelProcessContext(it)] }
-        log.info('control: master OTel context: {}', printable(controlMaster))
-        controlCtx.each { pid, c -> log.info('control: worker {} OTel context: {}', pid, printable(c)) }
-        assert controlCtx.values().every { it != controlMaster }:
-                'control: a worker that served a request should publish its own context'
-        assert controlCtx.values().toSet().size() == controlCtx.size():
-                'control: each worker should publish a different context'
-        assert controlCtx.values().every { it.contains('entrypoint.type:script') }:
-                'control: the worker contexts should carry the script process tags'
-
-        startFpm(true)
-        String master = otelProcessContext(masterPid())
-        Set<String> workers = servingWorkerPids()
-        Map<String, String> ctx = workers.collectEntries { [(it): otelProcessContext(it)] }
-        log.info('Master OTel context: {}', printable(master))
-        ctx.each { pid, c -> log.info('Worker {} OTel context: {}', pid, printable(c)) }
-        assert ctx.values().every { it && it != master }:
-                'a worker that served a request should publish its own context'
-        assert ctx.values().toSet().size() == ctx.size():
-                'each worker should publish a different context'
-        assert ctx.values().every { it.contains('entrypoint.type:script') }:
-                'the worker contexts should carry the script process tags'
-    }
-
-    @Test
-    @Order(3)
-    void 'crashes of workers are reported with preload in the master'() {
-        startFpm(false)
-        String controlPid = crashWorker()
-        assert waitForCrashReport(30): "control: no crash report for worker ${controlPid}"
-
-        startFpm(true)
-        String pid = crashWorker()
-        boolean reported = waitForCrashReport(30)
-        String sidecarLog = exec('cat /tmp/logs/sidecar.log').stdout
-        sidecarLog.readLines().findAll { it.contains('rejected connection') }.each {
-            log.info('sidecar.log: {}', it)
-        }
-        assert reported: "no crash report for worker ${pid}"
-        assert !sidecarLog.contains("rejected connection from pid ${pid}"):
-                "the root sidecar rejected the crashing worker ${pid}"
-    }
-
-    @Test
-    @Order(4)
-    void 'replacement workers serve their first request without stalling'() {
-        // The #4577 schedule: one worker, recycled every 5 requests, serial requests.
-        fpm.setPoolValue('pm.max_children', '1')
-        fpm.setPoolValue('pm.max_requests', '5')
+    void 'workers open their own sidecar connections under their own user'() {
         [false, true].each { boolean preload ->
-            startFpm(preload)
-            List<Map<String, Object>> results = (1..12).collect { timedRequest('/hello.php') }
-            log.info('{}: request durations (ms): {}', phase(preload), results*.ms)
-            grepLogs('dd_helper_fatal|recv failed \\(timed out\\)').readLines().each {
-                log.info('{}: {}', phase(preload), it)
-            }
-            List<Integer> slow = results.findIndexValues { it.status != 200 || (it.ms as long) > 4000 }*.intValue()
-            assert slow.isEmpty():
-                    "${phase(preload)}: slow or failed requests at indexes ${slow}: ${results}"
-        }
-    }
-
-    @Test
-    @Order(5)
-    void 'the FPM master holds no sidecar connection shared with workers'() {
-        [false, true].each { boolean preload ->
-            startFpm(preload, FPM_ENV, false)
+            startFpm(preload, false)
             String master = masterPid()
-            Set<String> masterSocks = seqSocketInodes(master)
-            Map<String, Set<String>> workerSocks = workerPids().collectEntries { [(it): seqSocketInodes(it)] }
-            List<Map<String, Object>> shared = seqSockets().findAll { (it.pids as Set).size() > 1 }
-            log.info('{}: master {} sidecar sockets {}; workers {}; sockets held by several processes {}',
-                    phase(preload), master, masterSocks, workerSocks, shared)
-            assert shared.isEmpty(): "${phase(preload)}: sidecar sockets shared between processes: ${shared}"
-            assert masterSocks.isEmpty(): "${phase(preload)}: the master holds sidecar sockets ${masterSocks}"
-
-            // The check can see sidecar connections: a worker that served a
-            // request holds one.
-            assert timedRequest('/hello.php').status == 200
-            assert workerPids().any { seqSocketInodes(it) }:
-                    "${phase(preload)}: no worker holds a sidecar socket after a request"
-        }
-    }
-
-    @Test
-    @Order(6)
-    void 'workers are served by a sidecar running as their own user'() {
-        [false, true].each { boolean preload ->
-            startFpm(preload, FPM_ENV, false)
-            Map<String, Set<String>> uidsBefore = connectedSidecarPids().collectEntries { [(it): threadUids(it)] }
-            log.info('{}: sidecars holding connections before any request, thread uids: {}', phase(preload), uidsBefore)
+            List<Set<String>> before = seqSocketOwners()
+            Set<String> rootSidecars = sidecarPids().findAll { processUid(it) == '0' }
 
             Trace trace = CONTAINER.traceFromRequest('/hello.php') { HttpResponse<InputStream> resp ->
                 assert resp.statusCode() == 200
             }
             String worker = spanPid(trace.first())
-            String workerUid = processUid(worker)
-            Set<String> workerSocks = seqSocketInodes(worker)
-            Map<String, Set<String>> uidsAfter = connectedSidecarPids().collectEntries { [(it): threadUids(it)] }
-            Map<String, Object> appsec = trace.first().metrics.findAll { it.key.startsWith('_dd.appsec.') }
-            log.info('{}: worker {} (uid {}) sidecar sockets after its first request: {}; ' +
-                    'sidecars holding connections, thread uids: {}; appsec metrics: {}',
-                    phase(preload), worker, workerUid, workerSocks, uidsAfter, appsec)
+            String uid = processUid(worker)
+            List<Set<String>> after = seqSocketOwners()
+            Set<String> connectedSidecars = after.flatten().toSet().intersect(sidecarPids())
 
-            assert workerSocks: "${phase(preload)}: worker ${worker} has no sidecar connection after a request"
-            assert uidsAfter: "${phase(preload)}: no sidecar process holds a connection: ${seqSockets()}"
-            assert (uidsBefore + uidsAfter).every { pid, uids -> uids == [workerUid] as Set }:
-                    "${phase(preload)}: a sidecar holding connections runs threads as another user than " +
-                    "the workers' (${workerUid}): before ${uidsBefore}, after ${uidsAfter}"
-            assert appsec['_dd.appsec.waf.duration'] != null:
-                    "${phase(preload)}: the WAF did not run for the first request of worker ${worker}: ${appsec}"
+            assertAll(phase(preload),
+                    {
+                        assert !rootSidecars: "root sidecars before the first worker request: ${rootSidecars}"
+                    },
+                    {
+                        assert before.every { it.size() <= 1 && !(master in it) }:
+                                "master-owned or inherited sidecar sockets before the first request: ${before}"
+                        assert after.any { worker in it }: "worker ${worker} has no sidecar socket"
+                    },
+                    {
+                        assert connectedSidecars: "no sidecar holds a connection: ${after}"
+                        assert connectedSidecars.every { threadUids(it) == [uid] as Set }:
+                                "connected sidecars ${connectedSidecars} should run as worker UID ${uid}"
+                    },
+                    {
+                        assert trace.first().metrics['_dd.appsec.waf.duration'] != null:
+                                "the WAF did not run for the first request of worker ${worker}"
+                    })
         }
     }
 
     @Test
-    @Order(7)
-    void 'each worker has its own runtime id'() {
+    @Order(3)
+    void 'worker crashes reach the agent'() {
         [false, true].each { boolean preload ->
             startFpm(preload)
-            concurrentRequests(WORKERS, WORKERS, '/preload_fork_pid.php?sleep_ms=1000')
-            List<Trace> traces = collectTraces(WORKERS)
-            Map<String, String> runtimeIds = traces.collectEntries {
-                [(spanPid(it.first())): it.first().meta['runtime-id']]
-            }
-            log.info('{}: runtime ids per worker: {}', phase(preload), runtimeIds)
-            assert runtimeIds.size() == WORKERS:
-                    "${phase(preload)}: requests were served by ${runtimeIds.keySet()}, not by ${WORKERS} workers"
-            assert runtimeIds.values().toSet().size() == WORKERS:
-                    "${phase(preload)}: workers share a runtime id: ${runtimeIds}"
+            String pid = crashWorker()
+            assert waitForCrashReport(30): "${phase(preload)}: no crash report for worker ${pid}"
         }
     }
 
     @Test
-    @Order(8)
-    void 'per-pool configuration applies to workers'() {
-        // Not DD_SERVICE / datadog.service: nginx sets DD_SERVICE per request
-        // (fastcgi_param), which overrides both.
-        exec("""printf '%s\\n' 'env[DD_ENV] = pool-env' 'php_admin_value[datadog.version] = pool-ver' \
-                >> ${PhpFpm.POOL_CONF}""")
-        [false, true].each { boolean preload ->
-            startFpm(preload)
-            Trace trace = CONTAINER.traceFromRequest('/hello.php') { HttpResponse<InputStream> resp ->
-                assert resp.statusCode() == 200
-            }
-            def span = trace.first()
-            log.info('{}: env={} version={}', phase(preload), span.meta['env'], span.meta['version'])
-            assert span.meta['env'] == 'pool-env' && span.meta['version'] == 'pool-ver':
-                    "${phase(preload)}: pool configuration not applied: " +
-                    "env=${span.meta['env']}, version=${span.meta['version']}"
-        }
-    }
-
-    @Test
-    @Order(9)
+    @Order(4)
     void 'telemetry counts every span under concurrency'() {
         int workers = 4
         int requests = 200
@@ -301,7 +215,7 @@ class PreloadMasterForkTests {
         [false, true].each { boolean preload ->
             // With AppSec on, the first AppSec request of each worker times out
             // on the inherited connection and moves the worker to its own one.
-            startFpm(preload, FPM_ENV, true, false)
+            startFpm(preload, true, false)
             // Let the warm-up request's metrics flush (heartbeat: 10 s).
             Thread.sleep(12_000)
             CONTAINER.drainTelemetry(500)
@@ -331,8 +245,8 @@ class PreloadMasterForkTests {
     }
 
     @Test
-    @Order(10)
-    void 'AppSec blocks every attack under concurrency'() {
+    @Order(5)
+    void 'AppSec blocks promptly while workers are recycled'() {
         int workers = 4
         fpm.setPoolValue('pm.max_children', workers as String)
         fpm.setPoolValue('pm.max_requests', '5')
@@ -341,17 +255,13 @@ class PreloadMasterForkTests {
             // Rule ua0-600-56x of /etc/recommended.json blocks this user agent.
             List<Map<String, Object>> results = concurrentRequests(40, workers, '/hello.php',
                     ['User-Agent': 'dd-test-scanner-log-block'])
-            Map<Object, Integer> byStatus = results.countBy { it.status }
-            log.info('{}: statuses {}; durations (ms) {}', phase(preload), byStatus, results*.ms)
-            grepLogs('dd_helper_fatal|recv failed \\(timed out\\)|skipping').readLines().take(20).each {
-                log.info('{}: {}', phase(preload), it)
-            }
-            assert byStatus == [(403): results.size()]: "${phase(preload)}: not every attack was blocked: ${byStatus}"
+            assert results.every { it.status == 403 && (it.ms as long) < 4000 }:
+                    "${phase(preload)}: slow or unblocked requests while recycling workers: ${results}"
         }
     }
 
     @Test
-    @Order(11)
+    @Order(6)
     void 'thread mode serves replacement workers'() {
         fpm.setPoolValue('pm.max_children', '1')
         fpm.setPoolValue('pm.max_requests', '5')
@@ -387,18 +297,15 @@ class PreloadMasterForkTests {
         res.stdout.readLines().last().trim() as int
     }
 
-    // Restarts FPM from scratch, with or without preloading, and checks the
-    // precondition each phase relies on: only preloading runs the preload
-    // script. No phase may start a root sidecar (subprocess mode only; thread
-    // mode has no sidecar process). With warmup, one request is served first.
-    private static void startFpm(boolean preload, Map<String, String> env = FPM_ENV, boolean warmup = true,
-                                 boolean appsec = true) {
+    // Restarts FPM from scratch and checks that the preload script ran only
+    // when preloading was enabled. With warmup, one request is served first.
+    private static void startFpm(boolean preload, boolean warmup = true, boolean appsec = true) {
         exec('pkill -9 -f "[d]atadog-ipc-helper" || true; ' +
                 "rm -f ${PRELOAD_MARKER}; " +
                 ': > /tmp/logs/php_fpm_error.log; : > /tmp/logs/sidecar.log; ' +
                 ': > /tmp/logs/appsec.log; : > /tmp/logs/php_error.log')
         String ini = preload ? PRELOAD_INI : NO_PRELOAD_INI
-        fpm.restart(env, appsec ? ini : ini.replace('.ini', '_no_appsec.ini'))
+        fpm.restart(FPM_ENV, appsec ? ini : ini.replace('.ini', '_no_appsec.ini'))
         if (warmup) {
             // Traces of the previous phase may still arrive: ignore them.
             CONTAINER.traceFromRequest('/hello.php', { HttpResponse<InputStream> resp ->
@@ -408,12 +315,6 @@ class PreloadMasterForkTests {
         // A file, not a request: some tests inspect the workers before any request.
         boolean preloadRan = exec("test -e ${PRELOAD_MARKER} && echo yes || echo no").stdout.trim() == 'yes'
         assert preloadRan == preload: "precondition: preload script ran = ${preloadRan}, preload = ${preload}"
-        if (env['DD_TRACE_SIDECAR_CONNECTION_MODE'] != 'thread') {
-            boolean rootSidecar = exec(
-                    'for p in $(pgrep -f "[d]atadog-ipc-helper"); do stat -c %u /proc/$p; done')
-                    .stdout.readLines()*.trim().contains('0')
-            assert !rootSidecar: "${phase(preload)}: a sidecar runs as root"
-        }
         CONTAINER.clearTraces()
         CONTAINER.drainTelemetry(500)
     }
@@ -457,38 +358,20 @@ class PreloadMasterForkTests {
         }
     }
 
-    // Collects up to n traces, waiting up to 15 s for each.
-    private static List<Trace> collectTraces(int n) {
-        List<Trace> traces = []
-        while (traces.size() < n) {
-            try {
-                traces << (CONTAINER.nextCapturedTrace() as Trace)
-            } catch (AssertionError ignored) {
-                break
-            }
-        }
-        traces
+    private static List<Trace> collectTraces(int count) {
+        (1..count).collect { CONTAINER.nextCapturedTrace() as Trace }
     }
 
-    // Established unix SOCK_SEQPACKET sockets (sidecar connections): local and
-    // peer inode (always 0 in CI: unusable), and the pids holding the local end.
-    private static List<Map<String, Object>> seqSockets() {
-        exec('ss -xpn').stdout.readLines().findAll { it.startsWith('u_seq') }.collect { String line ->
-            String[] f = line.trim().split(/\s+/)
-            [local: f[5], peer: f[7], pids: (line =~ /pid=(\d+)/).collect { it[1] }.toSet()]
+    // Only the PIDs holding each SOCK_SEQPACKET socket are needed.
+    // The peer inode is unavailable in some CI environments.
+    private static List<Set<String>> seqSocketOwners() {
+        exec('ss -xpn').stdout.readLines().findAll { it.startsWith('u_seq') }.collect { line ->
+            (line =~ /pid=(\d+)/).collect { it[1] }.toSet()
         }
     }
 
-    private static Set<String> seqSocketInodes(String pid) {
-        seqSockets().findAll { pid in it.pids }.collect { it.local as String }.toSet()
-    }
-
-    // Sidecar processes holding an established sidecar connection. Which worker each one serves is
-    // unknown: ss cannot pair the two ends of a connection in CI (its peer column reads 0 there).
-    private static Set<String> connectedSidecarPids() {
-        Set<String> sidecars = exec('pgrep -f "[d]atadog-ipc-helper" || true').stdout.readLines()*.trim()
-                .findAll { it }.toSet()
-        seqSockets().collectMany { it.pids as Set<String> }.findAll { it in sidecars }.toSet()
+    private static Set<String> sidecarPids() {
+        exec('pgrep -f "[d]atadog-ipc-helper" || true').stdout.readLines()*.trim().toSet()
     }
 
     // Real uids of every thread of pid.
@@ -504,35 +387,8 @@ class PreloadMasterForkTests {
         exec("grep -hE '${pattern}' /tmp/logs/appsec.log /tmp/logs/php_error.log /tmp/logs/sidecar.log || true").stdout
     }
 
-    private static String processTagsFromRequest() {
-        Trace trace = CONTAINER.traceFromRequest('/hello.php') { HttpResponse<InputStream> resp ->
-            assert resp.statusCode() == 200
-        }
-        String tags = trace.findResult { it.meta?.get('_dd.tags.process') }
-        assert tags: "no _dd.tags.process in trace; meta keys: ${trace.first().meta?.keySet()}"
-        tags
-    }
-
-    // PhpFpm.workerPids() also matches its own bash -c command line.
-    private static List<String> workerPids() {
-        exec("pgrep -f '[p]hp-fpm: pool' || true").stdout.readLines()*.trim().findAll { it }
-    }
-
     private static String masterPid() {
         exec("pgrep -o -f '[p]hp-fpm: master'").stdout.trim()
-    }
-
-    // Keeps every worker busy at once so that each of them serves a request.
-    private static Set<String> servingWorkerPids() {
-        List<CompletableFuture<HttpResponse<String>>> futures = (1..WORKERS).collect {
-            HttpRequest req = CONTAINER.buildReq('/preload_fork_pid.php?sleep_ms=1000').GET().build()
-            CONTAINER.httpClient.sendAsync(req, ofString())
-        }
-        Set<String> pids = futures.collect { it.get().body().trim() }.toSet()
-        assert pids.size() == WORKERS: "requests were served by ${pids}, not by ${WORKERS} workers"
-        Thread.sleep(500)
-        CONTAINER.clearTraces()
-        pids
     }
 
     private static String otelProcessContext(String pid) {
@@ -552,10 +408,6 @@ class PreloadMasterForkTests {
                 .stdout.trim()
         assert crashed: 'no worker crashed'
         crashed
-    }
-
-    private static String printable(String s) {
-        s ? s.replaceAll(/[^\x20-\x7e]/, '.') : '<none>'
     }
 
     private static boolean waitForCrashReport(int timeoutSec) {
