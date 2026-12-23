@@ -6,6 +6,12 @@ if [[ -n ${BASH_ENV:-} ]]; then
     source "$BASH_ENV"
 fi
 
+# shellcheck source=.gitlab/sccache.sh
+source "$(dirname "${BASH_SOURCE[0]}")/sccache.sh"
+if [[ -n ${DD_SCCACHE_CC:-} ]]; then
+    export CC="${CC:-$DD_SCCACHE_CC}" CXX="${CXX:-$DD_SCCACHE_CXX}"
+fi
+
 if [ -d '/opt/rh/devtoolset-7' ] ; then
     set +eo pipefail
     source scl_source enable devtoolset-7
