@@ -20,6 +20,7 @@ typedef struct {
     uint8_t trace_flags;
     enum dd_sampling_mechanism sampling_mechanism;
     bool conflicting_sampling_priority; // propagated priority does not match tracestate priority
+    bool header_present; // the style's primary header (x-datadog-trace-id / traceparent) was found; used for telemetry only
     zend_string *context_headers; // name of the extractor that produced the trace context (e.g. "datadog", "tracecontext")
 } ddtrace_distributed_tracing_result;
 

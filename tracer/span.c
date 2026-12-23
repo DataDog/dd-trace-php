@@ -300,7 +300,9 @@ ddtrace_span_data *ddtrace_open_span(enum ddtrace_span_dataype type) {
             root->trace_id = DDTRACE_G(distributed_trace_id);
             root->parent_id = DDTRACE_G(distributed_parent_trace_id);
             root->trace_flags = DDTRACE_G(distributed_trace_flags) & DDTRACE_TRACE_FLAG_RANDOM;
+            DDTRACE_G(trace_segments_continued) += 1;
         } else {
+            DDTRACE_G(trace_segments_new) += 1;
             root->trace_id = (datadog_trace_id) {
                     .low = span->span_id,
                     .time = get_DD_TRACE_128_BIT_TRACEID_GENERATION_ENABLED() ? span->start / ZEND_NANO_IN_SEC : 0,

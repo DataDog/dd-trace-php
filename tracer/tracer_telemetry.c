@@ -127,6 +127,39 @@ static void ddtrace_telemetry_flush_ffe_rejections(ddog_SidecarActionsBuffer *bu
     }
 }
 
+static void ddtrace_telemetry_flush_context_extraction(ddog_SidecarActionsBuffer *buffer) {
+    static const char *const names[] = {
+        "context_header_style.extracted", "context_header_style.missing",
+        "context_header_style.malformed", "context_header_style.mismatch",
+    };
+    // Not static: DDOG_CHARSLICE_C is not a constant initializer on MSVC.
+    const ddog_CharSlice style_tags[] = {
+        DDOG_CHARSLICE_C("header_style:datadog"), DDOG_CHARSLICE_C("header_style:tracecontext"),
+    };
+    // "extracted" and "malformed" are registered above together with the baggage points.
+    for (int outcome = 0; outcome < 4; ++outcome) {
+        ddog_CharSlice name = {.ptr = names[outcome], .len = strlen(names[outcome])};
+        if (outcome == DDTRACE_CONTEXT_MISSING || outcome == DDTRACE_CONTEXT_MISMATCH) {
+            ddog_sidecar_telemetry_register_metric(&DATADOG_G(sidecar), name, DDOG_METRIC_TYPE_COUNT, DDOG_METRIC_NAMESPACE_TRACERS);
+        }
+        for (int style = 0; style < 2; ++style) {
+            uint32_t count = DDTRACE_G(context_extract_counts)[style][outcome];
+            if (count) {
+                ddog_sidecar_telemetry_add_span_metric_point_buffer(buffer, name, count, style_tags[style]);
+            }
+        }
+    }
+
+    ddog_CharSlice segments = DDOG_CHARSLICE_C("trace_segments_created");
+    ddog_sidecar_telemetry_register_metric(&DATADOG_G(sidecar), segments, DDOG_METRIC_TYPE_COUNT, DDOG_METRIC_NAMESPACE_TRACERS);
+    if (DDTRACE_G(trace_segments_new)) {
+        ddog_sidecar_telemetry_add_span_metric_point_buffer(buffer, segments, DDTRACE_G(trace_segments_new), DDOG_CHARSLICE_C("new_continued:new"));
+    }
+    if (DDTRACE_G(trace_segments_continued)) {
+        ddog_sidecar_telemetry_add_span_metric_point_buffer(buffer, segments, DDTRACE_G(trace_segments_continued), DDOG_CHARSLICE_C("new_continued:continued"));
+    }
+}
+
 void ddtrace_telemetry_finalize(void) {
     ddog_SidecarActionsBuffer *buffer = datadog_telemetry_buffer();
     // Send information about explicitly disabled integrations
@@ -161,6 +194,8 @@ void ddtrace_telemetry_finalize(void) {
     ddog_sidecar_telemetry_register_metric(&DATADOG_G(sidecar), DDOG_CHARSLICE_C("context_header_style.malformed"), DDOG_METRIC_TYPE_COUNT, DDOG_METRIC_NAMESPACE_TRACERS);
     ddog_sidecar_telemetry_add_span_metric_point_buffer(buffer, DDOG_CHARSLICE_C("context_header_style.malformed"), DDTRACE_G(baggage_malformed_count), DDOG_CHARSLICE_C("header_style:baggage"));
 
+    ddtrace_telemetry_flush_context_extraction(buffer);
+
     ddtrace_telemetry_flush_ffe_rejections(buffer);
 
     // Flush any accumulated BGS (background sender) metrics if enough time has passed.
@@ -177,6 +212,9 @@ void ddtrace_telemetry_rinit(void) {
     DDTRACE_G(baggage_max_byte_count) = 0;
     DDTRACE_G(baggage_extract_max_item_count) = 0;
     DDTRACE_G(baggage_extract_max_byte_count) = 0;
+    memset(DDTRACE_G(context_extract_counts), 0, sizeof(DDTRACE_G(context_extract_counts)));
+    DDTRACE_G(trace_segments_new) = 0;
+    DDTRACE_G(trace_segments_continued) = 0;
 }
 
 void ddtrace_telemetry_rshutdown(void) {
