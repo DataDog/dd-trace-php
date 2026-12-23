@@ -142,7 +142,7 @@ pub static ALLOCATION_PROFILING_SIZE: AtomicU64 = AtomicU64::new(0);
 #[repr(C)]
 pub struct AllocationProfilingStats {
     /// Number of bytes remaining until the next sample collection.
-    pub(crate) next_sample: i64,
+    pub(crate) next_sample: u64,
     mean: f64,
     // GSHUTDOWN may destroy these globals on another thread, so own the RNG
     // instead of holding a ThreadRng handle into native TLS. Sampling intervals
@@ -164,13 +164,21 @@ impl AllocationProfilingStats {
     #[cold]
     #[inline(never)]
     fn next_sampling_interval(&mut self) {
-        self.next_sample = sample_exponential_interval(&mut self.rng, self.mean) as i64;
+        self.next_sample = sample_exponential_interval(&mut self.rng, self.mean) as u64;
+    }
+
+    #[inline(always)]
+    fn consume_budget(&mut self, len: size_t) -> bool {
+        if self.next_sample <= len as u64 {
+            return true;
+        }
+        self.next_sample -= len as u64;
+        false
     }
 
     #[inline(always)]
     fn should_collect_allocation(&mut self, len: size_t) -> bool {
-        self.next_sample -= len as i64;
-        if self.next_sample > 0 {
+        if !self.consume_budget(len) {
             return false;
         }
 
@@ -195,10 +203,14 @@ pub unsafe fn collect_allocation(
     ptr: *mut c_void,
     len: size_t,
 ) {
-    // Skip samples without a PHP frame before consuming a pending time interrupt.
-    if execute_data.is_null() {
+    // Skip samples without a PHP frame, failed allocations, or sizes that do
+    // not fit in signed pprof values before consuming a pending time interrupt.
+    if execute_data.is_null() || ptr.is_null() {
         return;
     }
+    let Ok(len) = i64::try_from(len) else {
+        return;
+    };
 
     if let Some(profiler) = Profiler::get() {
         // Check if there's a pending time interrupt that we can handle now
@@ -213,7 +225,7 @@ pub unsafe fn collect_allocation(
                 execute_data,
                 ptr,
                 1_i64,
-                len as i64,
+                len,
                 (pending_interrupts > 0).then_some(pending_interrupts),
             )
         };
@@ -368,5 +380,22 @@ mod tests {
                 "mean={mean}, size={size}: sampled {sampled}, expected {expected}"
             );
         }
+    }
+
+    #[test]
+    fn consume_budget_boundaries_and_huge_sizes() {
+        let mut stats = AllocationProfilingStats::new(NonZeroU64::new(1024).unwrap());
+        stats.next_sample = 64;
+
+        assert!(!stats.consume_budget(0));
+        assert_eq!(stats.next_sample, 64);
+
+        assert!(!stats.consume_budget(24));
+        assert_eq!(stats.next_sample, 40);
+
+        assert!(stats.consume_budget(40));
+        assert!(stats.consume_budget(41));
+        assert!(stats.consume_budget(1usize << (usize::BITS - 1)));
+        assert!(stats.consume_budget(usize::MAX));
     }
 }

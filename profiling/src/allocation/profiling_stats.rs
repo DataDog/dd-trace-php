@@ -23,6 +23,27 @@ impl ProfilerGlobals {
         let stats = unsafe { (*(*globals).allocation_profiling_stats.get()).assume_init_mut() };
         stats.should_collect_allocation(len)
     }
+
+    /// Consumes sampling budget without refilling. Call
+    /// [`Self::refill_sampling_interval`] when this returns `true`.
+    ///
+    /// # Safety
+    /// Same as [`Self::should_collect`].
+    #[inline(always)]
+    pub unsafe fn consume_sampling_budget(globals: *mut ProfilerGlobals, len: size_t) -> bool {
+        let stats = unsafe { (*(*globals).allocation_profiling_stats.get()).assume_init_mut() };
+        stats.consume_budget(len)
+    }
+
+    /// Draws the distance to the next sample.
+    ///
+    /// # Safety
+    /// Same as [`Self::should_collect`].
+    #[inline(always)]
+    pub unsafe fn refill_sampling_interval(globals: *mut ProfilerGlobals) {
+        let stats = unsafe { (*(*globals).allocation_profiling_stats.get()).assume_init_mut() };
+        stats.next_sampling_interval();
+    }
 }
 
 /// Initializes the allocation profiler's globals.
