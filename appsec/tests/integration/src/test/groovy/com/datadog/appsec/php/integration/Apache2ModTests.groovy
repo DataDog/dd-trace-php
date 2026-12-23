@@ -149,7 +149,8 @@ class Apache2ModTests implements CommonTests {
 
         // The parent only reads its environment when it starts
         String restart = 'PARENT=$(cat /var/run/apache2/apache2.pid); apache2ctl stop; ' +
-                'while kill -0 $PARENT 2>/dev/null; do sleep 0.05; done; apache2ctl start'
+                'timeout 30 tail -s 0.05 --pid=$PARENT -f /dev/null || ' +
+                '{ echo "Apache did not stop within 30 seconds" >&2; exit 1; }; apache2ctl start'
         CONTAINER.execInContainer('cp', '/etc/php/php.ini', '/etc/apache2/envvars', '/tmp/')
         try {
             ExecResult res = CONTAINER.execInContainer('bash', '-ec', """
