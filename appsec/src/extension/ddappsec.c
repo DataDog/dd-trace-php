@@ -134,12 +134,13 @@ void dd_appsec_mshutdown(void)
 
 void dd_appsec_zend_startup(void) { dd_request_abort_zend_ext_startup(); }
 
-static bool _disabled_at_first_rinit;
+static bool _not_configured;
 
 static void _rinit_once(void)
 {
     _check_enabled();
-    _disabled_at_first_rinit = DDAPPSEC_G(enabled) == APPSEC_FULLY_DISABLED;
+    _not_configured =
+        !dd_cfg_enable_via_remcfg() && !get_global_DD_APPSEC_ENABLED();
 }
 
 void dd_appsec_rinit_once(void)
@@ -151,9 +152,10 @@ void dd_appsec_rinit_once(void)
 bool dd_appsec_fully_disabled(void)
 {
     // "enabled" is per thread. After a fork by the SAPI, a new thread connects
-    // to the sidecar before its RINIT: use what the parent determined.
+    // to the sidecar before its RINIT, which enables AppSec if that request is
+    // traced: whether the request of the parent was traced does not matter.
     if (DDAPPSEC_G(enabled) == APPSEC_UNSET_STATE) {
-        return _disabled_at_first_rinit;
+        return _not_configured;
     }
     return DDAPPSEC_G(enabled) == APPSEC_FULLY_DISABLED;
 }
