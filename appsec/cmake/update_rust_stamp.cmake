@@ -19,7 +19,8 @@ foreach(_dir profiling sidecar appsec/helper-rust appsec/third_party/libddwaf-ru
         "${COMPONENTS_RS}/../${_dir}/Cargo.toml")
     list(APPEND _sources ${_dir_sources})
 endforeach()
-# Non-Rust inputs the build scripts declare with rerun-if-changed.
+# Non-Rust inputs: declared by the build scripts with rerun-if-changed, or
+# embedded with include_bytes!/include_str!.
 file(GLOB_RECURSE _native_sources
     "${COMPONENTS_RS}/../profiling/*.c"
     "${COMPONENTS_RS}/../profiling/*.h"
@@ -31,6 +32,7 @@ list(APPEND _sources ${_native_sources}
     "${COMPONENTS_RS}/../ext/configuration.h"
     "${COMPONENTS_RS}/../ext/configuration_helpers.h"
     "${COMPONENTS_RS}/../tracer/configuration.h"
+    "${COMPONENTS_RS}/../appsec/recommended.json"
     "${COMPONENTS_RS}/../appsec/helper-rust/coverage_init.c")
 list(FILTER _sources EXCLUDE REGEX ".*/target/.*")
 set(_newest "")

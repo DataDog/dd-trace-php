@@ -90,6 +90,10 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
             // Containers reach the host directly; host-gateway is the address
             // of host.containers.internal.
             withExtraHost 'host.testcontainers.internal', 'host-gateway'
+            // The sandbox intercepts the containers' TLS traffic with a CA
+            // that only the host's bundle includes.
+            String caBundle = '/etc/ssl/certs/ca-certificates.crt'
+            withFileSystemBind caBundle, caBundle, BindMode.READ_ONLY
         }
         exposeHostPorts(mockDatadogAgent.port)
         withEnv 'DD_AGENT_HOST', 'host.testcontainers.internal'
