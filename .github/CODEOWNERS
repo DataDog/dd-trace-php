@@ -29,3 +29,7 @@ compile_rust.sh @Datadog/libdatadog-apm @DataDog/apm-php-core
 Cargo.lock @DataDog/apm-php @DataDog/profiling-php @Datadog/libdatadog-apm @DataDog/apm-php-core
 package.xml @DataDog/apm-php @DataDog/profiling-php @Datadog/asm-php @DataDog/apm-php-core
 VERSION @DataDog/apm-php @DataDog/profiling-php @Datadog/asm-php @DataDog/apm-php-core
+
+# Instrumentation manifests
+/src/DDTrace/Integrations/**/*.manifest.yaml @DataDog/apm-idm-php
+/tracer/integrations/*.manifest.yaml @DataDog/apm-idm-php
