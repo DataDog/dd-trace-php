@@ -11,6 +11,9 @@ void ddtrace_integration_error_telemetryf(ddog_Log source, const char *format, .
 void ddtrace_telemetry_notify_integration(const char *name, size_t name_len);
 void ddtrace_telemetry_notify_integration_version(const char *name, size_t name_len, const char *version, size_t version_len);
 
+enum { DDTRACE_CONTEXT_STYLE_DATADOG, DDTRACE_CONTEXT_STYLE_TRACECONTEXT };
+enum { DDTRACE_CONTEXT_EXTRACTED, DDTRACE_CONTEXT_MISSING, DDTRACE_CONTEXT_MALFORMED, DDTRACE_CONTEXT_MISMATCH };
+
 void ddtrace_telemetry_inc_spans_created(ddtrace_span_data *span);
 // Fixed request-local counters only; no logging, allocation, or sidecar calls.
 void ddtrace_telemetry_count_ffe_rejection(ddog_FfeSubmissionStatus status);

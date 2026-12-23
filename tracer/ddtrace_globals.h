@@ -80,6 +80,10 @@ typedef struct {
     uint32_t baggage_max_byte_count;
     uint32_t baggage_extract_max_item_count;
     uint32_t baggage_extract_max_byte_count;
+    // [style][outcome] counts, see ddtrace_context_header_style / ddtrace_context_extract_outcome
+    uint32_t context_extract_counts[2][4];
+    uint32_t trace_segments_new;
+    uint32_t trace_segments_continued;
     uint32_t closed_spans_count;
     uint32_t dropped_spans_count;
     int64_t compile_time_microseconds;

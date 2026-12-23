@@ -8,6 +8,7 @@
 #include "tracer_tag_propagation/tracer_tag_propagation.h"
 #include "serializer.h"
 #include "trace_context.h"
+#include "tracer_telemetry.h"
 #include "tracestate.h"
 #include "zend_string.h"
 #include <config/config_ini.h>
@@ -272,6 +273,7 @@ static ddtrace_distributed_tracing_result ddtrace_read_distributed_tracing_ids_d
     read_header((zai_str)ZAI_STRL("X_DATADOG_ORIGIN"), "x-datadog-origin", &result.origin, data);
 
     if (read_header((zai_str)ZAI_STRL("X_DATADOG_TRACE_ID"), "x-datadog-trace-id", &trace_id_str, data)) {
+        result.header_present = true;
         zval trace_zv;
         ZVAL_STR(&trace_zv, trace_id_str);
         result.trace_id = (datadog_trace_id) {.low = ddtrace_parse_userland_span_id(&trace_zv)};
@@ -397,6 +399,7 @@ static ddtrace_distributed_tracing_result ddtrace_read_distributed_tracing_ids_t
 
     // "{version:2}-{trace-id:32}-{parent-id:16}-{trace-flags:2}"
     if (read_header((zai_str)ZAI_STRL("TRACEPARENT"), "traceparent", &traceparent, data)) {
+        result.header_present = true;
         // skip whitespace
         char *ws = ZSTR_VAL(traceparent), *wsend = ws + ZSTR_LEN(traceparent);
         while (ws < wsend && isspace(*ws)) {
@@ -521,6 +524,33 @@ static ddtrace_distributed_tracing_result ddtrace_read_distributed_tracing_ids_t
     return result;
 }
 
+// Telemetry: count what happened to this style's headers during an extraction. `existing` is the context that was
+// already extracted from a previous style, if any; a different trace id from it means this style's context is dropped.
+static void dd_count_extraction_outcome(int style, ddtrace_distributed_tracing_result *res, ddtrace_distributed_tracing_result *existing) {
+    int outcome;
+    if (res->trace_id.low || res->trace_id.high) {
+        outcome = existing && (res->trace_id.low != existing->trace_id.low || res->trace_id.high != existing->trace_id.high)
+                  ? DDTRACE_CONTEXT_MISMATCH : DDTRACE_CONTEXT_EXTRACTED;
+    } else {
+        outcome = res->header_present ? DDTRACE_CONTEXT_MALFORMED : DDTRACE_CONTEXT_MISSING;
+    }
+    DDTRACE_G(context_extract_counts)[style][outcome] += 1;
+}
+
+static void dd_destroy_unused_result(ddtrace_distributed_tracing_result *res) {
+    if (res->tracestate) {
+        zend_string_release(res->tracestate);
+    }
+    if (res->origin) {
+        zend_string_release(res->origin);
+    }
+    zend_hash_destroy(&res->attributes);
+    zend_hash_destroy(&res->propagated_tags);
+    zend_hash_destroy(&res->tracestate_unknown_dd_keys);
+    zend_hash_destroy(&res->baggage);
+    ddtrace_otel_sampling_clear(&res->otel_sampling);
+}
+
 ddtrace_distributed_tracing_result ddtrace_read_distributed_tracing_ids(ddtrace_read_header *read_header, void *data) {
     ddtrace_distributed_tracing_result result = {.otel_sampling = DDTRACE_OTEL_SAMPLING_STATE_INIT};
 
@@ -533,6 +563,21 @@ ddtrace_distributed_tracing_result ddtrace_read_distributed_tracing_ids(ddtrace_
 
     ZEND_HASH_FOREACH_STR_KEY(extract, extraction_style) {
         bool has_trace = result.trace_id.low || result.trace_id.high;
+        int telemetry_style = -1;
+
+        if (zend_string_equals_literal(extraction_style, "datadog")) {
+            telemetry_style = DDTRACE_CONTEXT_STYLE_DATADOG;
+        } else if (zend_string_equals_literal(extraction_style, "tracecontext")) {
+            telemetry_style = DDTRACE_CONTEXT_STYLE_TRACECONTEXT;
+        }
+
+        if (has_trace && telemetry_style == DDTRACE_CONTEXT_STYLE_DATADOG) {
+            // A context was already extracted; the datadog headers are not merged, but still read them for telemetry.
+            ddtrace_distributed_tracing_result other = ddtrace_read_distributed_tracing_ids_datadog(read_header, data);
+            dd_count_extraction_outcome(telemetry_style, &other, &result);
+            dd_destroy_unused_result(&other);
+            continue;
+        }
 
         if (!has_trace && zend_string_equals_literal(extraction_style, "datadog")) {
             func = ddtrace_read_distributed_tracing_ids_datadog;
@@ -561,6 +606,9 @@ ddtrace_distributed_tracing_result ddtrace_read_distributed_tracing_ids(ddtrace_
 
             ddtrace_otel_sampling_clear(&result.otel_sampling);
             result = func(read_header, data);
+            if (telemetry_style >= 0) {
+                dd_count_extraction_outcome(telemetry_style, &result, NULL);
+            }
             if (result.trace_id.low || result.trace_id.high) {
                 result.context_headers = zend_string_copy(extraction_style);
             }
@@ -578,6 +626,7 @@ ddtrace_distributed_tracing_result ddtrace_read_distributed_tracing_ids(ddtrace_
             }
         } else {
             ddtrace_distributed_tracing_result new_result = func(read_header, data);
+            dd_count_extraction_outcome(telemetry_style, &new_result, &result);
 
             if (result.trace_id.low == new_result.trace_id.low && result.trace_id.high == new_result.trace_id.high) {
                 result.trace_flags |= new_result.trace_flags & DDTRACE_TRACE_FLAG_RANDOM;
