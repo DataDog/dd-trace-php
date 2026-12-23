@@ -586,6 +586,15 @@ thread_local! {
 // using it for catastrophic errors only.
 #[no_mangle]
 pub extern "C" fn ddog_php_prof_rinit(_type: c_int, _module_number: c_int) -> ZendResult {
+    // FPM can preload in the master before forking workers. Leave the once
+    // guards untouched so that each worker reads its own configuration and
+    // starts its own profiler after the fork.
+    #[cfg(php_preload)]
+    if !unsafe { bindings::ddog_php_prof_is_post_startup() } {
+        debug!("zend_post_startup_cb hasn't happened yet; not enabling profiler.");
+        return ZendResult::Success;
+    }
+
     #[cfg(feature = "tracing")]
     REQUEST_SPAN.set(Some(tracing::info_span!("request").entered()));
 
@@ -697,23 +706,6 @@ pub extern "C" fn ddog_php_prof_rinit(_type: c_int, _module_number: c_int) -> Ze
             error!("failed to borrow request locals in rinit: {error}");
             return ZendResult::Failure;
         }
-    }
-
-    // Preloading happens before zend_post_startup_cb is called for the first
-    // time. When preloading is enabled and a non-root user is used for
-    // php-fpm, there is fork that happens. In the past, having the profiler
-    // enabled at this time would cause php-fpm eventually hang once the
-    // Profiler's channels were full; this has been fixed. See:
-    // https://github.com/DataDog/dd-trace-php/issues/1919
-    //
-    // There are a few ways to handle this preloading scenario with the fork,
-    // but the  simplest is to not enable the profiler until the engine's
-    // startup is complete. This means the preloading will not be profiled,
-    // but this should be okay.
-    #[cfg(php_preload)]
-    if !unsafe { bindings::ddog_php_prof_is_post_startup() } {
-        debug!("zend_post_startup_cb hasn't happened yet; not enabling profiler.");
-        return ZendResult::Success;
     }
 
     // SAFETY: safe to dereference in rinit after first_rinit. It's important
