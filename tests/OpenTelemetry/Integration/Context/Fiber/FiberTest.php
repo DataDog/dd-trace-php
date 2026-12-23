@@ -159,12 +159,14 @@ final class FiberTest extends BaseTestCase
                 SpanAssertion::exists('fiber.start')->withChildren([
                     SpanAssertion::exists('inFiber')->withChildren([
                         SpanAssertion::exists('internal', 'otel.inFiber')->withChildren([
-                            SpanAssertion::exists('otherFiber')->withChildren([
-                                SpanAssertion::exists('dd.otherFiber')->withChildren([
-                                    SpanAssertion::exists('fiber.suspend')
-                                ])
-                            ])->withExistingAttributeNames([
-                                Tag::ERROR_TYPE, Tag::ERROR_STACK, Tag::ERROR_MSG
+                            SpanAssertion::exists('fiber.start')->withChildren([
+                                SpanAssertion::exists('otherFiber')->withChildren([
+                                    SpanAssertion::exists('dd.otherFiber')->withChildren([
+                                        SpanAssertion::exists('fiber.suspend')
+                                    ])
+                                ])->withExistingAttributeNames([
+                                    Tag::ERROR_TYPE, Tag::ERROR_STACK, Tag::ERROR_MSG
+                                ]),
                             ]),
                             SpanAssertion::exists('fiber.suspend')
                         ])
