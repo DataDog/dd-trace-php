@@ -267,18 +267,7 @@ static void dd_activate_once(void) {
 
 static pthread_once_t dd_activate_once_control = PTHREAD_ONCE_INIT;
 
-#ifdef SIDECAR
-// The part of fork handling which does not depend on an active request.
-static void dd_handle_fork_process_state(void) {
-    datadog_force_new_instance_id();
-    datadog_sidecar_handle_fork();
-#if defined(__linux__) && defined(TRACER)
-    zend_string *process_tags = datadog_process_tags_get_serialized();
-    datadog_publish_otel_process_context(dd_zend_string_to_CharSlice(process_tags));
-#endif
-}
-
-#ifndef _WIN32
+#if defined(SIDECAR) && !defined(_WIN32)
 // SAPIs fork their workers without pcntl_fork(), so no fork handler runs. That is fine as long as
 // the first request runs in the worker. But opcache.preload runs a request during startup: unless
 // PHP preloads in a separate process (opcache.preload_user), dd_activate_once() has then already
@@ -303,7 +292,8 @@ static bool dd_activate_after_sapi_fork(void) {
                 // existing connection.
                 datadog_sidecar_drop_inherited();
             } else {
-                dd_handle_fork_process_state();
+                datadog_force_new_instance_id();
+                datadog_sidecar_handle_fork();
             }
             atomic_store(&dd_activated_pid, pid);
             return true;
@@ -313,7 +303,6 @@ static bool dd_activate_after_sapi_fork(void) {
     }
     return false;
 }
-#endif
 #endif
 #ifndef ZTS
 static zend_module_entry *dd_date_module;
@@ -360,9 +349,13 @@ static void datadog_activate(void) {
     zai_config_rinit();
 
 #if defined(SIDECAR) && !defined(_WIN32)
-#ifdef APPSEC
-    if (after_sapi_fork && datadog_appsec_initialized) {
-        dd_appsec_check_enabled_after_sapi_fork();
+#if defined(__linux__) && defined(TRACER)
+    if (after_sapi_fork && !datadog_disable) {
+        // The parent published its own context in its first RINIT. Like there, the process tags
+        // depend on the configuration of the request.
+        ddtrace_otel_tid_fork_handler();
+        zend_string *process_tags = datadog_process_tags_get_serialized();
+        datadog_publish_otel_process_context(dd_zend_string_to_CharSlice(process_tags));
     }
 #else
     UNUSED(after_sapi_fork);
@@ -1214,10 +1207,15 @@ static PHP_MINFO_FUNCTION(datadog) {
 void datadog_internal_handle_fork(void) {
     // CHILD PROCESS
 #ifdef SIDECAR
-    dd_handle_fork_process_state();
+    datadog_force_new_instance_id();
+    datadog_sidecar_handle_fork();
 #ifndef _WIN32
     atomic_store(&dd_activated_pid, (int64_t)getpid());
 #endif
+#endif
+#if defined(__linux__) && defined(TRACER)
+    zend_string *process_tags = datadog_process_tags_get_serialized();
+    datadog_publish_otel_process_context(dd_zend_string_to_CharSlice(process_tags));
 #endif
 
 #ifdef TRACER

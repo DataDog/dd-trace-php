@@ -134,7 +134,13 @@ void dd_appsec_mshutdown(void)
 
 void dd_appsec_zend_startup(void) { dd_request_abort_zend_ext_startup(); }
 
-static void _rinit_once(void) { _check_enabled(); }
+static bool _disabled_at_first_rinit;
+
+static void _rinit_once(void)
+{
+    _check_enabled();
+    _disabled_at_first_rinit = DDAPPSEC_G(enabled) == APPSEC_FULLY_DISABLED;
+}
 
 void dd_appsec_rinit_once(void)
 {
@@ -142,13 +148,26 @@ void dd_appsec_rinit_once(void)
     pthread_once(&_rinit_once_control, _rinit_once);
 }
 
-void dd_appsec_drop_inherited(void) { dd_helper_forget_conn(); }
-
-void dd_appsec_check_enabled_after_sapi_fork(void)
+bool dd_appsec_fully_disabled(void)
 {
+    // "enabled" is per thread. After a fork by the SAPI, a new thread connects
+    // to the sidecar before its RINIT: use what the parent determined.
+    if (DDAPPSEC_G(enabled) == APPSEC_UNSET_STATE) {
+        return _disabled_at_first_rinit;
+    }
+    return DDAPPSEC_G(enabled) == APPSEC_FULLY_DISABLED;
+}
+
+void dd_appsec_drop_inherited(void)
+{
+    dd_helper_forget_conn();
+
     // ddtrace may be disabled in this process only, e.g. for an FPM pool.
-    DDAPPSEC_G(enabled) = APPSEC_UNSET_STATE;
-    _check_enabled();
+    // Otherwise, keep what the parent determined: the sidecar is set up for it.
+    if (datadog_disable == 1) {
+        DDAPPSEC_G(enabled) = APPSEC_UNSET_STATE;
+        _check_enabled();
+    }
 }
 
 void dd_appsec_rinit(void)

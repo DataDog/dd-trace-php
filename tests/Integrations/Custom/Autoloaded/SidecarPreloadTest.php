@@ -25,12 +25,27 @@ final class SidecarPreloadTest extends SidecarPreloadTestCase
      */
     public function testReplacedWorkersExitPromptlyAndConnectAgain()
     {
+        $this->requestUntilAllWorkersAreUsed();
         // The second time, none of the workers has handled a request
         foreach (['used', 'unused'] as $workers) {
             $this->assertLessThan(5, $this->replaceWorkers(), "Seconds until the $workers workers exited");
         }
 
         $this->assertWorkersDoNotShareConnections($this->requestConcurrently(10 * self::WORKERS));
+    }
+
+    /**
+     * The master determined its own thread ID in the preload request.
+     */
+    public function testWorkersPublishTheirOwnThreadId()
+    {
+        if (!\extension_loaded('ffi')) {
+            $this->markTestSkipped('Reads the OTel thread context with FFI');
+        }
+
+        foreach ($this->requestConcurrently(10 * self::WORKERS) as $report) {
+            $this->assertSame((string) $report['pid'], $report['otel_thread_id']);
+        }
     }
 
     private function assertWorkersDoNotShareConnections(array $reports)
@@ -59,6 +74,19 @@ final class SidecarPreloadTest extends SidecarPreloadTestCase
             return \count($subjects) >= $expected;
         });
         return \count($subjects);
+    }
+
+    private function requestUntilAllWorkersAreUsed()
+    {
+        $used = [];
+        for ($i = 0; $i < 50; ++$i) {
+            $used += $this->connectionsByWorker($this->requestConcurrently(2 * self::WORKERS));
+            $unused = \array_diff($this->workerPids(), \array_keys($used));
+            if (!$unused) {
+                return;
+            }
+        }
+        $this->fail('Workers without a request: ' . \implode(', ', $unused));
     }
 
     /**

@@ -25,6 +25,9 @@ void ddtrace_recreate_agent_config_reader(void);
 void ddtrace_internal_handle_fork(void);
 void ddtrace_internal_handle_prefork(void);
 void ddtrace_internal_handle_postfork(void);
+#ifdef __linux__
+void ddtrace_otel_tid_fork_handler(void);
+#endif
 
 // telemetry lifecycle stuff
 void ddtrace_telemetry_first_init(void);

@@ -54,6 +54,8 @@ abstract class SidecarPreloadTestCase extends WebFrameworkTestCase
         $server->setPhpFpmMasterIni([
             'opcache.enable' => '1',
             'opcache.preload' => dirname(static::getAppIndexScript()) . '/preload.php',
+            // To read the OTel thread context
+            'ffi.enable' => '1',
             'datadog.trace.sidecar_connection_mode' => 'subprocess',
             // The default if the FPM master is PID 1, as it usually is in a container
             'datadog.trace.force_flush_on_shutdown' => '1',

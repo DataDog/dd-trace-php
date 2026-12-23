@@ -229,8 +229,7 @@ bool dd_appsec_maybe_enable_helper(
 {
     dd_appsec_rinit_once();
 
-    if (DDAPPSEC_G(enabled) == APPSEC_FULLY_DISABLED ||
-        get_global_DD_APPSEC_TESTING()) {
+    if (dd_appsec_fully_disabled() || get_global_DD_APPSEC_TESTING()) {
         *appsec_activation = false;
         *appsec_conf = false;
         return false;
