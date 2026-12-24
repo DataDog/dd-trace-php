@@ -149,8 +149,8 @@ stages:
   script:
     - |
       if ! command -v cc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1; then
-        sudo apt-get update
-        sudo apt-get install -y build-essential
+        <?= apt_get_retry("update -qq") ?>
+        <?= apt_get_retry("install -y build-essential") ?>
       fi
     - |
       GENERATED_CONFIG_INPUTS="$(bash tooling/generate-supported-configurations.sh --print-input-files | tr '\n' ' ')"

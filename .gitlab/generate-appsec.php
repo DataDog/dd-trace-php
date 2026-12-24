@@ -74,7 +74,7 @@ stages:
     - when: on_success
   before_script:
 <?php unset_dd_runner_env_vars() ?>
-    - sudo apt install -y clang-tidy-21 libc++-21-dev libc++abi-21-dev
+    - <?= apt_get_retry("install -y clang-tidy-21 libc++-21-dev libc++abi-21-dev") ?>
     - mkdir -p appsec/build boost-cache boost-cache
   cache:
     - key: "appsec boost cache"
@@ -446,7 +446,8 @@ stages:
   script:
     - |
       echo "Installing dependencies"
-      sudo apt-get update && sudo apt-get install -y jq gcovr llvm-21 clang-21
+      <?= apt_get_retry("update -qq") ?>
+      <?= apt_get_retry("install -y jq gcovr llvm-21 clang-21") ?>
     - cd appsec/build
     - |
       ../../.gitlab/run-with-retryable-download.sh cmake .. -DCMAKE_BUILD_TYPE=Debug -DDD_APPSEC_ENABLE_COVERAGE=ON \
@@ -578,7 +579,7 @@ stages:
     KUBERNETES_MEMORY_LIMIT: 10Gi
     ARCH: amd64
   script:
-    - sudo apt install -y clang-format-21
+    - <?= apt_get_retry("install -y clang-format-21") ?>
     - cd appsec/build
     - |
       cmake .. -DCMAKE_BUILD_TYPE=Debug -DDD_APPSEC_ENABLE_COVERAGE=OFF \
