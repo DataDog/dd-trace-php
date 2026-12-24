@@ -185,6 +185,7 @@ ext/standard/tests/strings/gh15613.phpt
 ext/standard/tests/strings/sprintf_variation54.phpt
 ext/zend_test/tests/
 sapi/cli/tests/bug80092.phpt
+sapi/cli/tests/gh16137_duplicate_headers.phpt
 sapi/cli/tests/gh8827-001.phpt
 sapi/cli/tests/gh8827-003.phpt
 sapi/cli/tests/upload_2G.phpt
@@ -220,6 +221,7 @@ ext/standard/tests/http/bug38802.phpt
 ext/standard/tests/http/bug65634.phpt
 ext/standard/tests/http/bug79265.phpt
 ext/standard/tests/http/bug79265_2.phpt
+ext/standard/tests/http/ghsa-fpwc-w8rq-cr92.phpt
 ext/standard/tests/http/ghsa-hgf5-96fm-v528-003.phpt
 ext/standard/tests/http/ghsa-hgf5-96fm-v528-002.phpt
 ext/standard/tests/http/ghsa-hgf5-96fm-v528-001.phpt

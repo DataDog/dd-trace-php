@@ -301,8 +301,9 @@ typedef struct _zend_string _zend_string;
 #define ddog_DSM_CONTEXT_MAX_LEN 36
 
 /**
- * Number of gRPC status-code keys checked by the stats aggregation (must match
- * `GRPC_STATUS_CODE_FIELD` in libdd-trace-stats/src/span_concentrator/aggregation.rs).
+ * Number of gRPC status-code keys checked by the stats aggregation (must match the
+ * `rpc.grpc.status_code` concept in libdd-trace-semantics/mappings.json, as read by
+ * `get_grpc_status_code` in libdd-trace-stats/src/span_concentrator/aggregation.rs).
  */
 #define ddog_PHP_GRPC_KEY_COUNT 4
 
@@ -534,6 +535,8 @@ typedef struct ddog_DslString ddog_DslString;
  */
 typedef struct ddog_FfeCdnConfig ddog_FfeCdnConfig;
 
+typedef struct ddog_FfeEvaluation ddog_FfeEvaluation;
+
 typedef struct ddog_FfeFeatures ddog_FfeFeatures;
 
 /**
@@ -599,6 +602,30 @@ typedef struct ddog_DsmIdentity {
   ddog_CharSlice base_hash;
 } ddog_DsmIdentity;
 
+/**
+ * All slices and features are borrowed until ddog_ffe_evaluation_drop.
+ * NULL slices mean absent strings; non-NULL empty slices mean empty strings.
+ */
+typedef struct ddog_FfeResultView {
+  ddog_CharSlice value_json;
+  ddog_CharSlice variant;
+  ddog_CharSlice allocation_key;
+  int32_t reason;
+  int32_t error_code;
+  int32_t serial_id;
+  bool has_serial_id;
+  bool do_log;
+  bool observe_full_evaluation_data;
+  bool valid;
+  const struct ddog_FfeFeatures *features;
+} ddog_FfeResultView;
+
+typedef struct ddog_FfeDependencyView {
+  ddog_CharSlice key;
+  struct ddog_FfeResultView result;
+  bool exposure_eligible;
+} ddog_FfeDependencyView;
+
 typedef struct ddog_FfeFeature {
   ddog_CharSlice key;
   /**
@@ -610,39 +637,6 @@ typedef struct ddog_FfeFeature {
   bool bool_value;
   uintptr_t destinations_count;
 } ddog_FfeFeature;
-
-typedef struct ddog_FfeExposureKey {
-  /**
-   * Destinations, such as test agent sessions, that must not suppress each other's exposures.
-   */
-  ddog_CharSlice scope;
-  ddog_CharSlice service;
-  ddog_CharSlice env;
-  ddog_CharSlice version;
-  ddog_CharSlice flag_key;
-  ddog_CharSlice subject_id;
-  ddog_CharSlice allocation_key;
-  ddog_CharSlice variant;
-  int32_t serial_id;
-  bool has_serial_id;
-} ddog_FfeExposureKey;
-
-typedef struct ddog_FfeResult {
-  _zend_string * value_json;
-  _zend_string * variant;
-  _zend_string * allocation_key;
-  int32_t reason;
-  int32_t error_code;
-  int32_t serial_id;
-  bool has_serial_id;
-  bool do_log;
-  bool observe_full_evaluation_data;
-  bool valid;
-  /**
-   * NULL when the selected split has no features. Release with ddog_ffe_features_drop.
-   */
-  struct ddog_FfeFeatures *features;
-} ddog_FfeResult;
 
 typedef struct ddog_FfeAttribute {
   ddog_CharSlice key;
@@ -1294,6 +1288,24 @@ typedef enum ddog_TelemetryWorkerBuilderStrProperty {
   DDOG_TELEMETRY_WORKER_BUILDER_STR_PROPERTY_ROOT_SESSION_ID,
 } ddog_TelemetryWorkerBuilderStrProperty;
 
+/**
+ * An owned [`Worker`] trait object that can cross the C ABI.
+ *
+ * `Box<dyn Worker>` is a fat pointer, so it cannot cross the C ABI as a single value.
+ * Wrapping it in a plain struct gives FFI callers a thin, opaque pointer: an FFI module
+ * builds the worker (for example the telemetry FFI), and
+ * [`ddog_shared_runtime_spawn_worker`] unwraps it and spawns it on the runtime.
+ *
+ * The module that builds the worker and this one must be linked into the same Rust
+ * artifact (as in `libdatadog_profiling`): the box and its vtable are only valid inside the
+ * library that created them. Passing a `DynWorker` between two separately built Rust
+ * libraries is undefined behavior.
+ *
+ * C only ever handles it through pointers, so it has no `#[repr(C)]` layout to keep stable.
+ * cbindgen emits it as an opaque forward declaration, like the runtime and handle types.
+ */
+typedef struct ddog_DynWorker ddog_DynWorker;
+
 typedef struct ddog_TelemetryWorkerBuilder ddog_TelemetryWorkerBuilder;
 
 /**
@@ -1341,6 +1353,48 @@ typedef struct ddog_Option_Bool {
     };
   };
 } ddog_Option_Bool;
+
+typedef enum ddog_Option_Method_Tag {
+  DDOG_OPTION_METHOD_SOME_METHOD,
+  DDOG_OPTION_METHOD_NONE_METHOD,
+} ddog_Option_Method_Tag;
+
+typedef struct ddog_Option_Method {
+  ddog_Option_Method_Tag tag;
+  union {
+    struct {
+      enum ddog_Method some;
+    };
+  };
+} ddog_Option_Method;
+
+typedef struct ddog_Slice_CharSlice {
+  /**
+   * Should be non-null and suitably aligned for the underlying type. It is
+   * allowed but not recommended for the pointer to be null when the len is
+   * zero.
+   */
+  const ddog_CharSlice *ptr;
+  /**
+   * The number of elements (not bytes) that `.ptr` points to. Must be less
+   * than or equal to [isize::MAX].
+   */
+  uintptr_t len;
+} ddog_Slice_CharSlice;
+
+typedef struct ddog_Slice_U32 {
+  /**
+   * Should be non-null and suitably aligned for the underlying type. It is
+   * allowed but not recommended for the pointer to be null when the len is
+   * zero.
+   */
+  const uint32_t *ptr;
+  /**
+   * The number of elements (not bytes) that `.ptr` points to. Must be less
+   * than or equal to [isize::MAX].
+   */
+  uintptr_t len;
+} ddog_Slice_U32;
 
 typedef struct ddog_ContextKey {
   uint32_t _0;
@@ -1716,6 +1770,16 @@ typedef struct ddog_FfeSnapshotState {
   bool targeting_key_invalid;
 } ddog_FfeSnapshotState;
 
+/**
+ * The schema version this receiver reads.
+ */
+#define ddog_crasht_SpansToClose_VERSION 1
+
+/**
+ * The longest block line a receiver accepts.
+ */
+#define ddog_crasht_SpansToClose_MAX_LEN (64 * 1024)
+
 typedef enum ddog_crasht_BuildIdType {
   DDOG_CRASHT_BUILD_ID_TYPE_GNU,
   DDOG_CRASHT_BUILD_ID_TYPE_GO,
@@ -1804,6 +1868,34 @@ typedef enum ddog_crasht_SiCodes {
   DDOG_CRASHT_SI_CODES_SYS_SECCOMP,
   DDOG_CRASHT_SI_CODES_UNKNOWN,
 } ddog_crasht_SiCodes;
+
+/**
+ * What the crashtracker signal handler does after a signal filter callback returns.
+ *
+ * The "previous handler" is the signal handler that was installed for this signal before
+ * crashtracker was initialized (for example the runtime's own `SIGSEGV` handler). Crashtracker
+ * saves it and normally calls it ("chains" to it) after writing the crash report.
+ */
+typedef enum ddog_crasht_SignalFilterAction {
+  /**
+   * Not a recoverable signal: the normal crash flow. Crashtracker writes a crash report, then
+   * chains to the previous handler.
+   */
+  DDOG_CRASHT_SIGNAL_FILTER_ACTION_REPORT_CRASH = 0,
+  /**
+   * The previous handler recovers from this signal: no crash report, chain to the previous
+   * handler. Example: CRuby, whose own `SIGSEGV` handler turns a stack overflow into a
+   * `SystemStackError`.
+   */
+  DDOG_CRASHT_SIGNAL_FILTER_ACTION_SKIP_AND_CHAIN = 1,
+  /**
+   * The callback itself recovered from this signal, for example by rewriting `ucontext`: no
+   * crash report, no chaining, return from the signal handler at once so that execution
+   * resumes with the fixed context. Example: V8's `TryHandleWebAssemblyTrapPosix`, which
+   * redirects a WebAssembly out-of-bounds trap to its landing pad.
+   */
+  DDOG_CRASHT_SIGNAL_FILTER_ACTION_HANDLED_RETURN_IMMEDIATELY = 2,
+} ddog_crasht_SignalFilterAction;
 
 /**
  * See <https://man7.org/linux/man-pages/man7/signal.7.html>
@@ -2278,20 +2370,6 @@ typedef struct ddog_CStr {
    */
   uintptr_t length;
 } ddog_CStr;
-
-typedef struct ddog_Slice_CharSlice {
-  /**
-   * Should be non-null and suitably aligned for the underlying type. It is
-   * allowed but not recommended for the pointer to be null when the len is
-   * zero.
-   */
-  const ddog_CharSlice *ptr;
-  /**
-   * The number of elements (not bytes) that `.ptr` points to. Must be less
-   * than or equal to [isize::MAX].
-   */
-  uintptr_t len;
-} ddog_Slice_CharSlice;
 
 typedef struct ddog_ProcessInfo {
   struct ddog_Slice_CharSlice args;

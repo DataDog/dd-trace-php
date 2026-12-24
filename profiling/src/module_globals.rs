@@ -25,7 +25,15 @@ use crate::profiling::allocation::allocation_le83::ZendMMState;
 pub struct ProfilerGlobals {
     /// Wrapped in `Cell` to prevent torn reads/writes when allocation hooks
     /// are called re-entrantly during `rinit()`/`rshutdown()`.
+    /// Placed first (with `heap` last) so `zend_mm_state.heap` and
+    /// `allocation_profiling_stats.next_sample` share one cache line.
     pub zend_mm_state: Cell<ZendMMState>,
+
+    /// Per-thread allocation sampling state. Kept in PHP globals so allocator
+    /// hooks can reuse an already-resolved TSRM cache instead of accessing Rust TLS,
+    /// and placed immediately after `zend_mm_state` so `next_sample` sits right
+    /// after `zend_mm_state.heap`.
+    pub allocation_profiling_stats: UnsafeCell<MaybeUninit<allocation::AllocationProfilingStats>>,
 
     /// Number of profiler time interrupts pending for this PHP thread.
     ///
@@ -45,10 +53,6 @@ pub struct ProfilerGlobals {
     #[cfg(target_os = "linux")]
     pub(crate) process_context: RefCell<ProcessContextCache>,
 
-    /// Per-thread allocation sampling state. Kept in PHP globals so allocator
-    /// hooks can reuse an already-resolved TSRM cache instead of accessing Rust TLS.
-    pub allocation_profiling_stats: UnsafeCell<MaybeUninit<allocation::AllocationProfilingStats>>,
-
     /// Whether this globals allocation has reported its thread-start event.
     #[cfg(php_zts)]
     pub(crate) thread_started: Cell<bool>,
@@ -57,6 +61,20 @@ pub struct ProfilerGlobals {
     #[cfg(php_run_time_cache)]
     pub cached_strings: UnsafeCell<MaybeUninit<RefCell<StringSet>>>,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    // Cell, UnsafeCell, and MaybeUninit are all #[repr(transparent)].
+    let heap_offset = core::mem::offset_of!(ProfilerGlobals, zend_mm_state)
+        + core::mem::offset_of!(ZendMMState, heap);
+    let next_sample_offset = core::mem::offset_of!(ProfilerGlobals, allocation_profiling_stats)
+        + core::mem::offset_of!(allocation::AllocationProfilingStats, next_sample);
+
+    // Ensure `heap` and `next_sample` occupy one 16-byte-aligned 16-byte block
+    // so any 16-byte-aligned `pemalloc` allocation keeps them in one cache line.
+    assert!(heap_offset % 16 == 0);
+    assert!(next_sample_offset == heap_offset + 8);
+};
 
 #[cfg(php_zts)]
 mod zts {

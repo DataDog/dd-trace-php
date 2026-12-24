@@ -5,7 +5,7 @@ use crate::profiling::bindings::{
 };
 use crate::profiling::module_globals::{self, ProfilerGlobals};
 use crate::profiling::{RequestLocals, PROFILER_NAME};
-use core::ptr;
+use core::ptr::{self, NonNull};
 use libc::{c_char, c_int, c_void, size_t};
 use log::{debug, trace, warn};
 use std::sync::atomic::Ordering::Relaxed;
@@ -22,13 +22,11 @@ static mut GC_MEM_CACHES_HANDLER: zend::InternalFunctionHandler = None;
 type ZendHeapPrepareFn = unsafe fn(heap: *mut zend::_zend_mm_heap) -> c_int;
 type ZendHeapRestoreFn = unsafe fn(heap: *mut zend::_zend_mm_heap, custom_heap: c_int);
 
+/// `#[repr(C)]` keeps `heap` last at a 16-byte-aligned offset so it shares
+/// a cache line with `ProfilerGlobals::allocation_profiling_stats.next_sample`.
+#[repr(C)]
 #[derive(Copy, Clone)]
 pub struct ZendMMState {
-    /// The heap installed in ZendMM at the time we install our custom
-    /// handlers, this is also the heap our custom handlers are installed in.
-    /// We need this in case there is no custom handlers installed prior to us,
-    /// in order to forward our allocation calls to this heap.
-    heap: Option<*mut zend::zend_mm_heap>,
     /// Selects the free/realloc handlers installed for this request.
     heap_live_enabled: bool,
     /// The engine's previous custom allocation function, if there is one.
@@ -38,18 +36,23 @@ pub struct ZendMMState {
     /// The engine's previous custom free function, if there is one.
     prev_custom_mm_free: Option<zend::VmMmCustomFreeFn>,
     prepare_restore_zend_heap: (ZendHeapPrepareFn, ZendHeapRestoreFn),
+    /// The heap installed in ZendMM at the time we install our custom
+    /// handlers, this is also the heap our custom handlers are installed in.
+    /// We need this in case there is no custom handlers installed prior to us,
+    /// in order to forward our allocation calls to this heap.
+    pub(crate) heap: Option<NonNull<zend::zend_mm_heap>>,
 }
 
 impl ZendMMState {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> ZendMMState {
         ZendMMState {
-            heap: None,
             heap_live_enabled: false,
             prev_custom_mm_alloc: None,
             prev_custom_mm_realloc: None,
             prev_custom_mm_free: None,
             prepare_restore_zend_heap: (prepare_zend_heap, restore_zend_heap),
+            heap: None,
         }
     }
 }
@@ -74,10 +77,10 @@ pub fn first_rinit_should_disable_due_to_jit() -> bool {
 
 pub fn alloc_prof_rinit(heap_live_enabled: bool) {
     let zend_mm_state_init = |mut zend_mm_state: ZendMMState| -> ZendMMState {
-        // Safety: `zend_mm_get_heap()` always returns a non-null pointer to a valid heap structure
+        // SAFETY: `zend_mm_get_heap()` always returns a non-null pointer to a valid heap structure
         let heap = unsafe { zend::zend_mm_get_heap() };
 
-        zend_mm_state.heap = Some(heap);
+        zend_mm_state.heap = NonNull::new(heap);
         zend_mm_state.heap_live_enabled = heap_live_enabled;
 
         if !is_zend_mm() {
@@ -149,7 +152,7 @@ pub(super) unsafe fn deactivate() {
         let mut custom_mm_free: Option<zend::VmMmCustomFreeFn> = None;
         let mut custom_mm_realloc: Option<zend::VmMmCustomReallocFn> = None;
 
-        let Some(heap) = zend_mm_state.heap else {
+        let Some(heap) = zend_mm_state.heap.map(NonNull::as_ptr) else {
             // No handlers were installed, or a previous cleanup restored them.
             return zend_mm_state;
         };
@@ -197,7 +200,7 @@ pub(super) unsafe fn deactivate() {
             let zend_extension =
                 unsafe { zend::zend_get_extension(PROFILER_NAME.as_ptr() as *const c_char) };
             if !zend_extension.is_null() {
-                // Safety: Checked for null pointer above.
+                // SAFETY: Checked for null pointer above.
                 unsafe { ptr::addr_of_mut!((*zend_extension).handle).write(ptr::null_mut()) };
             }
             warn!("Allocation handlers could not be restored on the current heap; keeping the extension loaded.");
@@ -331,7 +334,7 @@ unsafe fn alloc_prof_malloc_impl<const CUSTOM: bool>(len: size_t) -> *mut c_void
     } else {
         // SAFETY: this callback is only invoked after rinit stores the heap and
         // before rshutdown clears it.
-        let heap = state.heap.unwrap_unchecked();
+        let heap = state.heap.unwrap_unchecked().as_ptr();
         let (prepare, restore) = state.prepare_restore_zend_heap;
         let custom_heap = prepare(heap);
         #[cfg(php_debug)]
@@ -342,20 +345,14 @@ unsafe fn alloc_prof_malloc_impl<const CUSTOM: bool>(len: size_t) -> *mut c_void
         ptr
     };
 
-    // during startup, minit, rinit, ... current_execute_data is null
-    // we are only interested in allocations during userland operations
-    #[cfg(php_zts)]
-    let execute_data = current_execute_data_from_cache(ls_cache);
-    #[cfg(not(php_zts))]
-    let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
-    if execute_data.is_null() {
-        return ptr;
-    }
-
     let Some(len) = allocation_size_class(len) else {
         return ptr;
     };
     if ProfilerGlobals::should_collect(globals, len) {
+        #[cfg(php_zts)]
+        let execute_data = current_execute_data_from_cache(ls_cache);
+        #[cfg(not(php_zts))]
+        let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
         collect_allocation(
             unsafe { &(*globals).interrupt_count },
             execute_data,
@@ -405,7 +402,7 @@ unsafe fn alloc_prof_free_impl<const TRACK: bool, const CUSTOM: bool>(ptr: *mut 
     } else {
         // SAFETY: this callback is only invoked after rinit stores the heap and
         // before rshutdown clears it.
-        let heap = state.heap.unwrap_unchecked();
+        let heap = state.heap.unwrap_unchecked().as_ptr();
         #[cfg(php_debug)]
         zend::_zend_mm_free(heap, ptr, core::ptr::null(), 0, core::ptr::null(), 0);
         #[cfg(not(php_debug))]
@@ -464,7 +461,7 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
     } else {
         // SAFETY: this callback is only invoked after rinit stores the heap and
         // before rshutdown clears it.
-        let heap = state.heap.unwrap_unchecked();
+        let heap = state.heap.unwrap_unchecked().as_ptr();
         let (prepare, restore) = state.prepare_restore_zend_heap;
         let custom_heap = prepare(heap);
         #[cfg(php_debug)]
@@ -475,29 +472,29 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
         ptr
     };
 
-    // ZendMM allocation failures raise a fatal error and bail out instead of
-    // returning NULL. If realloc returns, prev_ptr has been consumed: untrack it
-    // before any userland-only early return, then let the new allocation be
-    // re-sampled at the reported size.
-    if UNTRACK && !prev_ptr.is_null() {
-        untrack_allocation(prev_ptr);
+    if ptr.is_null() {
+        // Under custom libc-backed allocators (e.g. USE_ZEND_ALLOC=0 on glibc),
+        // realloc(prev_ptr, 0) frees prev_ptr and returns NULL. Otherwise a NULL
+        // return means realloc failed (e.g. fallible _ferealloc) and left
+        // prev_ptr live.
+        if UNTRACK && CUSTOM && len == 0 && !prev_ptr.is_null() {
+            untrack_allocation(prev_ptr);
+        }
+        return ptr;
     }
 
-    #[cfg(php_zts)]
-    let execute_data = current_execute_data_from_cache(ls_cache);
-    #[cfg(not(php_zts))]
-    let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
-
-    // during startup, minit, rinit, ... current_execute_data is null
-    // we are only interested in allocations during userland operations
-    if execute_data.is_null() || ptr.is_null() {
-        return ptr;
+    if UNTRACK && !prev_ptr.is_null() {
+        untrack_allocation(prev_ptr);
     }
 
     let Some(len) = allocation_size_class(len) else {
         return ptr;
     };
     if ProfilerGlobals::should_collect(globals, len) {
+        #[cfg(php_zts)]
+        let execute_data = current_execute_data_from_cache(ls_cache);
+        #[cfg(not(php_zts))]
+        let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
         collect_allocation(
             unsafe { &(*globals).interrupt_count },
             execute_data,

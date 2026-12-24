@@ -7,7 +7,7 @@ const FRANKENPHP_ALPINE_PHP_VERSION = "8.3.12";
 $build_platforms = [
     [
         "triplet" => "x86_64-alpine-linux-musl",
-        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-compile-extension-alpine-%s",
+        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-compile-extension-alpine-%s-5",
         "arch" => "amd64",
         "host_os" => "linux-musl",
         "targets" => [
@@ -16,7 +16,7 @@ $build_platforms = [
     ],
     [
       "triplet" => "aarch64-alpine-linux-musl",
-        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-compile-extension-alpine-%s",
+        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-compile-extension-alpine-%s-5",
         "arch" => "arm64",
         "host_os" => "linux-musl",
         "targets" => [
@@ -25,7 +25,7 @@ $build_platforms = [
     ],
     [
         "triplet" => "x86_64-unknown-linux-gnu",
-        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-%s_centos-7-3",
+        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-%s_centos-7-8",
         "arch" => "amd64",
         "host_os" => "linux-gnu",
         "targets" => [
@@ -36,7 +36,7 @@ $build_platforms = [
     ],
     [
         "triplet" => "aarch64-unknown-linux-gnu",
-        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-%s_centos-7-3",
+        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-%s_centos-7-8",
         "arch" => "arm64",
         "host_os" => "linux-gnu",
         "targets" => [
@@ -93,6 +93,10 @@ function system_tests_run_scenarios(string $scenarios): void
 // No list (master, releases, tags, schedules, web/api runs, or a git failure) means every job runs.
 $branch_changed_files = array_filter(explode("\n", (string)@file_get_contents(__DIR__ . "/changed-files.txt")));
 
+// Shipping builds keep tracer-release's single codegen unit (#2696).
+$pr_branch_build = (string)getenv('CI_COMMIT_TAG') === ''
+    && !preg_match('(^(master|ddtrace-.*|release-.*)$)', (string)getenv('CI_COMMIT_BRANCH'));
+
 // A PR branch runs these job families only when it changes one of their paths; master and the rest run them always.
 // Generic build inputs (sources, config.m4, shared build scripts) stay out: the always-on compile and test jobs cover them.
 $generator_paths = [".gitlab/generate-package.php", ".gitlab/generate-common.php"];
@@ -100,7 +104,7 @@ $ssi_test_paths = array_merge($generator_paths, ["libdatadog", "loader/*", ".git
     ".gitlab/build-ssi-combined-alpine.sh", "tooling/bin/build-ssi-common", "tooling/bin/build-xlang-lto",
     "tooling/bin/build-ddtrace-php-abi-archive", "tooling/bin/generate-ssi-package.sh", ".gitlab/one-pipeline.locked.yml",
     ".gitlab/prepare-oci-package.sh", "Cargo.lock"]);
-$installer_test_paths = array_merge($generator_paths, ["datadog-setup.php", "dockerfiles/verify_packages/*", "tooling/bin/*"]);
+$installer_test_paths = array_merge($generator_paths, ["datadog-setup.php", "dockerfiles/verify_packages/*", "tooling/bin/*", ".gitlab/apt-install-ubuntu.sh"]);
 $verify_paths = array_merge($installer_test_paths, ["package/*", "dockerfiles/packaging/*", ".gitlab/package-extension.sh", ".gitlab/link-tracing-extension.sh", ".gitlab/build-*.sh", ".gitlab/compile_extension.sh", "config.m4", "Makefile", "compile_rust.sh", "*.sym", "rust-toolchain*"]);
 
 /**
@@ -130,13 +134,13 @@ function manual_unless_changed(array $globs, array $never_if = []): string
 $asan_build_platforms = [
     [
         "triplet" => "x86_64-unknown-linux-gnu",
-        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-%s_bookworm-14",
+        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-%s_bookworm-19",
         "arch" => "amd64",
         "host_os" => "linux-gnu",
     ],
     [
         "triplet" => "aarch64-unknown-linux-gnu",
-        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-%s_bookworm-14",
+        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-%s_bookworm-19",
         "arch" => "arm64",
         "host_os" => "linux-gnu",
     ]
@@ -145,7 +149,7 @@ $asan_build_platforms = [
 $windows_build_platforms = [
     [
         "triplet" => "x86_64-pc-windows-msvc",
-        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-%s_windows",
+        "image_template" => "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-%s_windows-4",
         "arch" => "amd64",
         "host_os" => "windows-msvc",
         "targets" => [
@@ -156,12 +160,26 @@ $windows_build_platforms = [
 
 ?>
 
+<?php
+function alpine_mimalloc(array $platform): void
+{
+    if ($platform['host_os'] !== 'linux-musl') {
+        return;
+    }
+?>
+    # Installed by dockerfiles/ci/alpine_compile_extension/base.Dockerfile; nodes with a stale cached image fall back to apk.
+    - test -f /usr/lib/libmimalloc-insecure.so.2 || apk add -q --no-cache mimalloc2-insecure || exit 75
+    - export LD_PRELOAD=/usr/lib/libmimalloc-insecure.so.2
+<?php
+}
+?>
 stages:
   - prepare
   - combined
   - tracing
   - packaging
   - benchmarks
+  - benchmarks-report
   - gate
   - notify
   - verify
@@ -186,6 +204,9 @@ variables:
   RELIABILITY_ENV_BRANCH: "master"
   SYSTEM_TESTS_LIBRARY: php
   CARGO_HOME: "${CI_PROJECT_DIR}/.cache/cargo"
+<?php if ($pr_branch_build): ?>
+  CARGO_PROFILE_TRACER_RELEASE_CODEGEN_UNITS: "16"
+<?php endif; ?>
 
   # One pipeline injection package size ratchet.
   # LIB_INJECTION_IMAGE_MAX_SIZE_BYTES was set to 210M in April as a tightening
@@ -302,7 +323,7 @@ finished:
     # Installing dependencies with composer
     - |
       export COMPOSER_MEMORY_LIMIT=-1 # disable composer memory limit completely
-      .gitlab/run-with-retryable-download.sh composer update --no-interaction
+      .gitlab/run-with-retryable-download.sh composer update --no-interaction || exit $?
     # Compiling dd-tace-php files into single file
     - make generate
     # Showing folder containing generated files
@@ -311,6 +332,12 @@ finished:
     paths:
       - VERSION
       - ./src/bridge/_generated*.php
+      - .gitlab/dockerhub-login.sh
+      - .gitlab/read-vault-secret.sh
+      - .gitlab/silent-upload-junit-to-datadog.sh
+      - .gitlab/upload-junit-to-datadog.sh
+      - .gitlab/download-file.sh
+      - .gitlab/transient-curl-error.sh
     reports:
       dotenv: system-tests.env
 
@@ -338,18 +365,19 @@ foreach ($build_platforms as $platform) {
     KUBERNETES_MEMORY_REQUEST: 4Gi
     KUBERNETES_MEMORY_LIMIT: 8Gi
   script:
+<?php alpine_mimalloc($platform) ?>
 <?php if ($platform['host_os'] === 'linux-gnu'): ?>
 <?php if ($flavour === 'nts'): ?>
     # CentOS 7 release artifacts use Clang/Rust ThinLTO for NTS and ZTS.
     - switch-php "${PHP_VERSION}"
-    - make -s xlang-lto
+    - .gitlab/run-with-retryable-download.sh make -s xlang-lto || exit $?
     - mkdir -p "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>"
     - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/nts/combined/ddtrace.so" "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}.so"
     # The PHP debug ABI still uses the regular non-LTO build.
-    - .gitlab/build-profiler.sh "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>" "debug" "combined" "ddtrace-${ABI_NO}-debug.so"
+    - .gitlab/run-with-retryable-download.sh .gitlab/build-profiler.sh "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>" "debug" "combined" "ddtrace-${ABI_NO}-debug.so" || exit $?
 <?php else: ?>
     - switch-php "${PHP_VERSION}-zts"
-    - make -s xlang-lto
+    - .gitlab/run-with-retryable-download.sh make -s xlang-lto || exit $?
     - mkdir -p "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>"
     - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/zts/combined/ddtrace.so" "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}-zts.so"
 <?php endif; ?>
@@ -358,7 +386,7 @@ foreach ($build_platforms as $platform) {
     # which the non-interactive runner shell does not expand.
     - source "$BASH_ENV"
     - switch_php "${PHP_VERSION}<?= $flavour === 'zts' ? '-zts' : '' ?>"
-    - make -s xlang-lto
+    - .gitlab/run-with-retryable-download.sh make -s xlang-lto || exit $?
     - mkdir -p "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>"
     - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/<?= $flavour ?>/combined/ddtrace.so" "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}-alpine<?= $flavour === 'zts' ? '-zts' : '' ?>.so"
 <?php endif; ?>
@@ -376,7 +404,7 @@ foreach ($build_platforms as $platform) {
 
 "pecl build":
   stage: tracing
-  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-7.4_bookworm-14"
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-7.4_bookworm-19"
   tags: [ "arch:amd64" ]
   needs: [ "prepare code" ]
   script:
@@ -389,7 +417,7 @@ foreach ($build_platforms as $platform) {
 # Package sources, root-vendor dependencies, then build/install/test both PHP ABIs.
 "pecl offline vendored build":
   stage: verify
-  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-8.4_bookworm-14"
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-8.4_bookworm-19"
   tags: [ "arch:amd64" ]
   services:
     - !reference [.services, request-replayer]
@@ -415,6 +443,9 @@ foreach ($build_platforms as $platform) {
       - artifacts/pecl-offline/
     reports:
       junit: artifacts/pecl-offline/*-junit.xml
+  after_script:
+    # No trailing slash: Datadog resolves no CODEOWNERS owner for "tests/".
+    - .gitlab/silent-upload-junit-to-datadog.sh "test.source.file:tests/ext"
 
 <?php
 foreach ($build_platforms as $platform) {
@@ -424,8 +455,73 @@ foreach ($build_platforms as $platform) {
         }
         $image = sprintf($platform['image_template'], $major_minor);
         $suffix = ($platform['triplet'] === "x86_64-alpine-linux-musl" || $platform['triplet'] === "aarch64-alpine-linux-musl") ? "-alpine" : "";
+        $arch_dir = $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64';
 ?>
 "compile tracing extension: [<?= $major_minor ?>, <?= $platform['arch'] ?>, <?= $platform['triplet'] ?>]":
+  stage: tracing
+  image: $IMAGE
+  tags: [ "arch:$ARCH" ]
+  needs:
+    - job: "prepare code"
+      artifacts: true
+  variables:
+    IMAGE: "<?= $image ?>"
+    TRIPLET: "<?= $platform['triplet'] ?>"
+    ARCH: "<?= $platform['arch'] ?>"
+    ABI_NO: "<?= $abi_no ?>"
+    PHP_VERSION: "<?= $major_minor ?>"
+    MAKE_JOBS: 12
+    KUBERNETES_CPU_REQUEST: 12
+    KUBERNETES_MEMORY_REQUEST: 4Gi
+    KUBERNETES_MEMORY_LIMIT: 8Gi
+  script:
+<?php alpine_mimalloc($platform) ?>
+    # Fix for $BASH_ENV not having a newline at the end of the file
+    - echo "" >> "$BASH_ENV"
+    - ./.gitlab/build-tracing.sh "<?= $suffix ?>"
+  artifacts:
+    paths:
+      - "extensions_*"
+      - "ddtrace_*-fat.ldflags"
+      - "ddtrace_*-fat.sym"
+
+<?php foreach (["nts" => "", "zts" => "-zts"] as $flavour => $zts_suffix): ?>
+"compile tracing extension LTO: [<?= $major_minor ?>, <?= $platform['arch'] ?>, <?= $platform['triplet'] ?>, <?= $flavour ?>]":
+  stage: tracing
+  image: $IMAGE
+  tags: [ "arch:$ARCH" ]
+  needs:
+    - job: "prepare code"
+      artifacts: true
+  variables:
+    IMAGE: "<?= $image ?>"
+    TRIPLET: "<?= $platform['triplet'] ?>"
+    ARCH: "<?= $platform['arch'] ?>"
+    ABI_NO: "<?= $abi_no ?>"
+    PHP_VERSION: "<?= $major_minor ?>"
+    MAKE_JOBS: 12
+    CARGO_BUILD_JOBS: 12
+    KUBERNETES_CPU_REQUEST: 12
+    KUBERNETES_MEMORY_REQUEST: 4Gi
+    KUBERNETES_MEMORY_LIMIT: 8Gi
+  script:
+<?php alpine_mimalloc($platform) ?>
+<?php if ($platform['host_os'] === 'linux-musl'): ?>
+    - source "$BASH_ENV"
+    - switch_php "${PHP_VERSION}<?= $zts_suffix ?>"
+<?php else: ?>
+    - switch-php "${PHP_VERSION}<?= $zts_suffix ?>"
+<?php endif; ?>
+    # PHP 7.0 remains tracer-only in both self-contained and SSI builds.
+    - .gitlab/run-with-retryable-download.sh make -s xlang-lto || exit $?
+    - mkdir -p "extensions_<?= $arch_dir ?>"
+    - cp "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/combined/ddtrace.so" "extensions_<?= $arch_dir ?>/ddtrace-${ABI_NO}<?= $suffix ?><?= $zts_suffix ?>.so"
+  artifacts:
+    paths:
+      - "extensions_*"
+
+<?php endforeach; ?>
+"compile tracing extension SSI: [<?= $major_minor ?>, <?= $platform['arch'] ?>, <?= $platform['triplet'] ?>]":
   stage: tracing
   image: $IMAGE
   tags: [ "arch:$ARCH" ]
@@ -441,42 +537,35 @@ foreach ($build_platforms as $platform) {
     ABI_NO: "<?= $abi_no ?>"
     PHP_VERSION: "<?= $major_minor ?>"
     MAKE_JOBS: 12
+    CARGO_BUILD_JOBS: 12
     KUBERNETES_CPU_REQUEST: 12
     KUBERNETES_MEMORY_REQUEST: 4Gi
     KUBERNETES_MEMORY_LIMIT: 8Gi
   script:
-    # Fix for $BASH_ENV not having a newline at the end of the file
-    - echo "" >> "$BASH_ENV"
-    - ./.gitlab/build-tracing.sh "<?= $suffix ?>"
+<?php alpine_mimalloc($platform) ?>
 <?php if ($platform['host_os'] === 'linux-musl'): ?>
-    # Load the function in this shell too, not just the build-tracing subprocess.
     - source "$BASH_ENV"
 <?php endif; ?>
-    # PHP 7.0 remains tracer-only in both self-contained and SSI builds.
     # Every SSI common rebuild must match the canonical DSO, including DWARF.
-    - export SSI_COMMON_REFERENCE="$PWD/libdatadog_php_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?><?= $suffix ?>.so"
-    - export CARGO_BUILD_JOBS=12
-    - <?= $platform['host_os'] === 'linux-musl' ? 'switch_php' : 'switch-php' ?> "${PHP_VERSION}"
-    - make -s xlang-lto
-    - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/nts/combined/ddtrace.so" "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}<?= $suffix ?>.so"
-    - make -s build-ssi-ddtrace
-    - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/nts/ssi/ddtrace.so" "standalone_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}<?= $suffix ?>.so"
-    - rm "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/nts/ssi/libdatadog_php.so"
-    - <?= $platform['host_os'] === 'linux-musl' ? 'switch_php' : 'switch-php' ?> "${PHP_VERSION}-zts"
-    - make -s xlang-lto
-    - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/zts/combined/ddtrace.so" "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}<?= $suffix ?>-zts.so"
-    - make -s build-ssi-ddtrace
-    - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/zts/ssi/ddtrace.so" "standalone_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}<?= $suffix ?>-zts.so"
-    - rm "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/zts/ssi/libdatadog_php.so"
+    - export SSI_COMMON_REFERENCE="$PWD/libdatadog_php_<?= $arch_dir ?><?= $suffix ?>.so"
+    - mkdir -p "standalone_<?= $arch_dir ?>"
+<?php foreach (["nts" => "", "zts" => "-zts"] as $flavour => $zts_suffix): ?>
+<?php if ($platform['host_os'] === 'linux-musl'): ?>
+    - switch_php "${PHP_VERSION}<?= $zts_suffix ?>"
+<?php else: ?>
+    - switch-php "${PHP_VERSION}<?= $zts_suffix ?>"
+<?php endif; ?>
+    - .gitlab/run-with-retryable-download.sh make -s build-ssi-ddtrace || exit $?
+    - cp "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/ssi/ddtrace.so" "standalone_<?= $arch_dir ?>/ddtrace-${ABI_NO}<?= $suffix ?><?= $zts_suffix ?>.so"
+    - rm "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/ssi/libdatadog_php.so"
+<?php endforeach; ?>
   artifacts:
     when: always
     paths:
-      - "extensions_*"
       - "standalone_*"
       # Retain the candidate common DSO if its identity check failed.
       - "tmp/release-variants/**/ssi/libdatadog_php.so"
-      - "ddtrace_*-fat.ldflags"
-      - "ddtrace_*-fat.sym"
+
 
 <?php
     }
@@ -486,7 +575,7 @@ foreach ($build_platforms as $platform) {
 <?php foreach ($arch_targets as $arch): ?>
 "aggregate tracing extension: [<?= $arch ?>]":
   stage: tracing
-  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-7.4_bookworm-14"
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-7.4_bookworm-19"
   tags: [ "arch:amd64" ]
   script: ls ./
   variables:
@@ -537,6 +626,7 @@ foreach ($build_platforms as $platform) {
     KUBERNETES_MEMORY_REQUEST: 5Gi
     KUBERNETES_MEMORY_LIMIT: 8Gi
   script:
+<?php alpine_mimalloc($platform) ?>
     - echo "" >> "$BASH_ENV"
     - ./.gitlab/build-sidecar.sh "<?= $suffix ?>"
   artifacts:
@@ -576,18 +666,19 @@ foreach ($build_platforms as $platform) {
     KUBERNETES_MEMORY_REQUEST: 5Gi
     KUBERNETES_MEMORY_LIMIT: 10Gi
   script:
+<?php alpine_mimalloc($platform) ?>
     - echo "" >> "$BASH_ENV"
     - mkdir -p "ssi_<?= $arch_dir ?>"
     - export SSI_COMMON_REFERENCE="$PWD/libdatadog_php_<?= $arch_dir . $suffix ?>.so"
 <?php if ($platform['host_os'] === 'linux-gnu'): ?>
     - switch-php "${PHP_VERSION}"
-    - ./tooling/bin/build-xlang-lto ssi-combined "$PWD/ssi_<?= $arch_dir ?>"
+    - .gitlab/run-with-retryable-download.sh ./tooling/bin/build-xlang-lto ssi-combined "$PWD/ssi_<?= $arch_dir ?>" || exit $?
     - mv "ssi_<?= $arch_dir ?>/ddtrace.so" "ssi_<?= $arch_dir ?>/ddtrace-${ABI_NO}.so"
     - switch-php "${PHP_VERSION}-zts"
-    - ./tooling/bin/build-xlang-lto ssi-combined "$PWD/ssi_<?= $arch_dir ?>"
+    - .gitlab/run-with-retryable-download.sh ./tooling/bin/build-xlang-lto ssi-combined "$PWD/ssi_<?= $arch_dir ?>" || exit $?
     - mv "ssi_<?= $arch_dir ?>/ddtrace.so" "ssi_<?= $arch_dir ?>/ddtrace-${ABI_NO}-zts.so"
 <?php else: ?>
-    - ./.gitlab/build-ssi-combined-alpine.sh "ssi_<?= $arch_dir ?>" "${ABI_NO}"
+    - .gitlab/run-with-retryable-download.sh ./.gitlab/build-ssi-combined-alpine.sh "ssi_<?= $arch_dir ?>" "${ABI_NO}" || exit $?
 <?php endif; ?>
     # The shared DSO is packaged from the single sidecar job, not each PHP job.
     - rm "ssi_<?= $arch_dir ?>/libdatadog_php.so"
@@ -603,7 +694,7 @@ foreach ($build_platforms as $platform) {
 <?php foreach ($arch_targets as $arch): ?>
 "aggregate SSI combined extension: [<?= $arch ?>]":
   stage: tracing
-  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-7.4_bookworm-14"
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-7.4_bookworm-19"
   tags: [ "arch:amd64" ]
   variables:
     GIT_STRATEGY: none
@@ -639,6 +730,10 @@ foreach ($build_platforms as $platform) {
     - job: "compile tracing sidecar: [<?= $platform['arch'] ?>, <?= $platform['triplet'] ?>]"
       artifacts: true
     - job: "compile tracing extension: [7.0, <?= $platform['arch'] ?>, <?= $platform['triplet'] ?>]"
+      artifacts: true
+    - job: "compile tracing extension LTO: [7.0, <?= $platform['arch'] ?>, <?= $platform['triplet'] ?>, nts]"
+      artifacts: true
+    - job: "compile tracing extension LTO: [7.0, <?= $platform['arch'] ?>, <?= $platform['triplet'] ?>, zts]"
       artifacts: true
 <?php
 foreach ($profiler_minor_major_targets as $major_minor) {
@@ -728,6 +823,7 @@ foreach ($windows_build_platforms as $platform) {
 
     # Start the container
     docker run --env GITLAB_CI=$env:GITLAB_CI -v ${pwd}:C:\Users\ContainerAdministrator\app -d --name ${CONTAINER_NAME} ${IMAGE} ping -t localhost
+    if ($LASTEXITCODE -ne 0) { Write-Host "docker run failed (exit $LASTEXITCODE); exiting 75 so GitLab retries"; exit 75 }
 
     # Build nts (fail fast on any step); capture combined output for failure classification.
     # ErrorActionPreference=Continue so the build's native stderr (e.g. cargo warnings) is not
@@ -944,7 +1040,7 @@ foreach ($windows_minor_major_targets as $major_minor) {
         if ($platform["arch"] == $arch):
 ?>
     # PHP 7.0 still uses the split SSI extension (tracer and AppSec only).
-    - job: "compile tracing extension: [7.0, <?= $arch ?>, <?= $platform['triplet'] ?>]"
+    - job: "compile tracing extension SSI: [7.0, <?= $arch ?>, <?= $platform['triplet'] ?>]"
       artifacts: true
     - job: "compile tracing sidecar: [<?= $arch ?>, <?= $platform['triplet'] ?>]"
       artifacts: true
@@ -962,19 +1058,21 @@ endforeach;
     - mkdir -p "build/packages"
     - make "build/packages/datadog-setup.php"
     - mv "build/packages/" "packages/"
+    - mkdir -p ci-ca-bundle && cp /etc/ssl/certs/ca-certificates.crt ci-ca-bundle/
   needs:
     - job: "prepare code"
       artifacts: true
   artifacts:
     paths:
       - "packages/datadog-setup.php"
+      - "ci-ca-bundle/ca-certificates.crt"
 
 # Loading compatibility consumes ordinary release artifacts, not correctness
 # builds with test-only functions that can collide before MINIT.
 "profiler product-loading":
   stage: verify
   tags: [ "arch:amd64" ]
-  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-14
+  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-19
   needs:
     - job: "compile combined extension: [8.5, amd64, x86_64-unknown-linux-gnu, nts]"
       artifacts: true
@@ -1020,6 +1118,7 @@ endforeach;
 <?php unset_dd_runner_env_vars(); ?>
   script:
     - switch-php "${FLAVOUR}"
+    - ulimit -c unlimited
     # Reuse combined NTS/ZTS artifacts from the release build. Only build the
     # standalone comparison product here, without extra profiler features.
     - make compile_profiler PROFILER_BUILD_SUFFIX=product_standalone PROFILER_FEATURES=
@@ -1045,11 +1144,14 @@ endforeach;
         php "$(php-config --prefix)/lib/php/build/run-tests.php" -q --show-diff \
           profiling/tests/phpt/standalone_conflict_ddtrace_first.phpt \
           profiling/tests/phpt/standalone_conflict_profiler_first.phpt
+  after_script:
+    - .gitlab/collect-crashes.sh
   artifacts:
     when: always
     reports:
       junit: artifacts/product-loading/*.xml
     paths:
+      - artifacts/core-dumps/
       - artifacts/product-loading/
       - profiling/tests/phpt/standalone_conflict_*.out
       - profiling/tests/phpt/standalone_conflict_*.diff
@@ -1057,7 +1159,7 @@ endforeach;
 
 "x-profiling phpt tests on Alpine":
   stage: verify
-  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-compile-extension-alpine-$PHP_VERSION"
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-compile-extension-alpine-${PHP_VERSION}-5"
   tags: [ "arch:amd64" ]
   parallel:
     matrix:
@@ -1073,8 +1175,15 @@ endforeach;
     - php datadog-setup.php --file "${installable_bundle}" --php-bin php --enable-profiling
     - phpize # run phpize just to get run-tests.php
   script:
+    - ulimit -c unlimited
     # run-tests.php is parallel by default since PHP 8.6; keep these tests serial (-j exists since 7.4)
     - php run-tests.php $(php -n -r 'echo PHP_VERSION_ID >= 70400 ? "-j1":"";') -p $(which php) -d datadog.remote_config_enabled=false --show-diff -g "FAIL,XFAIL,BORK,WARN,LEAK,XLEAK,SKIP" tests/ext/profiling
+  after_script:
+    - .gitlab/collect-crashes.sh
+  artifacts:
+    when: always
+    paths:
+      - artifacts/core-dumps/
 
 <?php foreach ($build_platforms as $platform): ?>
 <?php if ($platform['host_os'] !== 'linux-gnu') continue; ?>
@@ -1082,7 +1191,7 @@ endforeach;
 # pthread destructors that musl's no-op dlclose cannot catch (issue #4349).
 "frankenphp profiler shutdown: [<?= $platform['arch'] ?>]":
   stage: verify
-  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-8.5_bookworm-14
+  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-8.5_bookworm-19
   tags: [ "arch:<?= $platform['arch'] ?>" ]
   needs:
     - job: "package extension (per-api bundles): [<?= $platform['arch'] ?>, <?= $platform['triplet'] ?>]"
@@ -1108,9 +1217,13 @@ endforeach;
     - sudo php packages/datadog-setup.php --php-bin php --enable-profiling --enable-appsec --file packages/dd-library-php-*-$(uname -m)-linux-gnu-<?= $php_versions_to_abi['8.5'] ?>-zts.tar.gz
     - "php --ri ddtrace | grep 'Profiling Enabled'"
   script:
-    - bash profiling/tests/frankenphp/shutdown.sh artifacts/frankenphp
+    - ulimit -c unlimited
+    - GOTRACEBACK=crash bash profiling/tests/frankenphp/shutdown.sh artifacts/frankenphp
+  after_script:
+    - .gitlab/collect-crashes.sh --fallback-exe "$(command -v frankenphp 2>/dev/null || true)"
   artifacts:
     paths:
+      - artifacts/core-dumps/
       - artifacts/frankenphp/
     when: always
 
@@ -1160,8 +1273,8 @@ endforeach;
     - tar -xzf packages/dd-library-php-*-aarch64-linux-musl.tar.gz
     - php_api=$(php -i | awk '/^PHP[ \t]+API[ \t]+=>/ { print $NF }')
     - cp "dd-library-php/trace/ext/${php_api}/ddtrace-zts.so" tmp/build_extension/modules/ddtrace.so
-    - COMPOSER_MEMORY_LIMIT=-1 .gitlab/run-with-retryable-download.sh composer update --no-interaction
-    - .gitlab/run-with-retryable-download.sh make composer_tests_update
+    - COMPOSER_MEMORY_LIMIT=-1 .gitlab/run-with-retryable-download.sh composer update --no-interaction || exit $?
+    - .gitlab/run-with-retryable-download.sh make composer_tests_update || exit $?
     - .gitlab/wait-for-service-ready.sh
   script:
     # The Fabric proxy changes network failure semantics in integration tests.
@@ -1186,8 +1299,7 @@ endforeach;
     DOCKER_COMPOSE_DOWNLOAD_NAME: docker-compose-linux-x86_64
   before_script:
 <?php dockerhub_login() ?>
-    - .gitlab/run-with-retryable-download.sh apt-get update
-    - .gitlab/run-with-retryable-download.sh apt install -y php git make curl
+    - .gitlab/apt-install-ubuntu.sh php-cli make || exit $?
     - .gitlab/download-file.sh "${GITHUB_RELEASES_MIRROR}/docker/compose/releases/download/v2.36.0/${DOCKER_COMPOSE_DOWNLOAD_NAME}" /usr/local/bin/docker-compose
     - chmod +x /usr/local/bin/docker-compose
     - mv packages/* .
@@ -1281,14 +1393,15 @@ endforeach;
     INSTALLER_ARTIFACT_SERVER: installer-artifacts
     INSTALLER_DOCKER_NETWORK: installer-tests
     INSTALLER_REPOSITORY_URL: http://installer-artifacts
-    KUBERNETES_CPU_REQUEST: 2
-    KUBERNETES_MEMORY_REQUEST: 2Gi
-    KUBERNETES_MEMORY_LIMIT: 4Gi
+    # Expand the DinD loopback volume to avoid running out of disk space.
+    DOCKER_LOOPBACK_SIZE: 50G
+    KUBERNETES_CPU_REQUEST: 8
+    KUBERNETES_MEMORY_REQUEST: 8Gi
+    KUBERNETES_MEMORY_LIMIT: 16Gi
     RUST_BACKTRACE: 1
   before_script:
 <?php dockerhub_login() ?>
-    - apt-get update
-    - apt install -y make
+    - .gitlab/apt-install-ubuntu.sh make || exit $?
     - mkdir build
     - mv packages build
     - |
@@ -1331,7 +1444,7 @@ endforeach;
         sleep 1
       done
   script:
-    - make -C dockerfiles/verify_packages test_installer
+    - make -C dockerfiles/verify_packages -j 8 --output-sync=target test_installer
   after_script:
     - docker rm --force "$INSTALLER_ARTIFACT_SERVER" || true
     - docker network rm "$INSTALLER_DOCKER_NETWORK" || true
@@ -1350,10 +1463,10 @@ endforeach;
     KUBERNETES_MEMORY_REQUEST: 2Gi
     KUBERNETES_MEMORY_LIMIT: 4Gi
     RUST_BACKTRACE: 1
+    APT_CA_BUNDLE: "$CI_PROJECT_DIR/ci-ca-bundle/ca-certificates.crt"
   before_script:
 <?php unset_dd_runner_env_vars() ?>
-    - apt-get update -y
-    - DEBIAN_FRONTEND=noninteractive apt-get install -y php8.1 php8.1-dom php-pear
+    - .gitlab/apt-install-ubuntu.sh php8.1-cli php8.1-dom php8.1-opcache php-pear libcurl4 || exit $?
     - rm /etc/php/8.1/cli/conf.d/10-opcache.ini
   script:
     - php datadog-setup.php --php-bin all --file $(ls packages/dd-library-php-*-x86_64-linux-gnu.tar.gz)
@@ -1405,15 +1518,29 @@ endforeach;
         # - symfony
   before_script:
 <?php dockerhub_login() ?>
-    - apt-get update
-    - apt install -y make curl
     - .gitlab/download-file.sh "${GITHUB_RELEASES_MIRROR}/docker/compose/releases/download/v2.36.0/docker-compose-linux-x86_64" /usr/local/bin/docker-compose
     - chmod +x /usr/local/bin/docker-compose
     - mkdir build
     - mv packages build
     - docker-compose --version
   script:
-    - make -f dockerfiles/frameworks/Makefile $TESTSUITE
+    - |
+      arch=$([ "$(uname -m)" = "aarch64" ] && echo aarch64 || echo amd64)
+      cp build/packages/*"${arch}"*.deb dockerfiles/frameworks/nginx_file_server/ddtrace.deb
+      docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml build --no-cache nginx_file_server
+      case "$TESTSUITE" in
+        *_no_ddtrace)
+          suite="${TESTSUITE%_no_ddtrace}"
+          echo "Running without ddtrace enabled ${suite}"
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${suite}.yml" pull
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${suite}.yml" run -e NO_DDTRACE=true "$suite"
+          ;;
+        *)
+          echo "Running ${TESTSUITE}"
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${TESTSUITE}.yml" pull
+          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${TESTSUITE}.yml" run "$TESTSUITE"
+          ;;
+      esac
   artifacts:
     paths:
       - tests/randomized/.tmp.scenarios/.results
@@ -1456,7 +1583,7 @@ endforeach;
           - alpine:3.21
           - alpine:3.24
       # Pre-GA versions only exist as -rc tags on Docker Hub.
-      - IMAGE: <?= json_encode(array_filter(array_map(function ($v) use ($latest_ga_minor_major) { return version_compare($v, $latest_ga_minor_major, ">") ? "" /*"php:$v-rc-fpm-alpine"*/ : "php:$v-fpm-alpine"; }, $all_minor_major_targets))), "\n" ?>
+      - IMAGE: <?= json_encode(array_map(function ($v) use ($latest_ga_minor_major) { return version_compare($v, $latest_ga_minor_major, ">") ? "php:$v-rc-fpm-alpine" : "php:$v-fpm-alpine"; }, $all_minor_major_targets)), "\n" ?>
   before_script: &verify_alpine_before_script
 <?php dockerhub_login() ?>
     - mkdir build
@@ -1548,9 +1675,12 @@ endforeach;
     INSTALL_MODE: sury
   parallel:
     matrix:
-      - PHP_VERSION: <?= json_encode(array_filter(array_map(function ($v) use ($latest_ga_minor_major) { return version_compare($v, $latest_ga_minor_major, ">") ? "" /*broken for PHP 8.6 currently*/ : $v; }, $all_minor_major_targets))), "\n" ?>
+      # Bullseye's Sury only has 8.6.0~rc3.
+      - PHP_VERSION: <?= json_encode(array_filter(array_map(function ($v) { return version_compare($v, "8.5", ">") ? "" : $v; }, $all_minor_major_targets))), "\n" ?>
         IMAGE:
           - "debian:bullseye-slim"
+      - PHP_VERSION: <?= json_encode(array_filter(array_map(function ($v) use ($latest_ga_minor_major) { return version_compare($v, $latest_ga_minor_major, ">") ? "" : $v; }, $all_minor_major_targets))), "\n" ?>
+        IMAGE:
           - "debian:bookworm-slim"
           - "debian:trixie-slim"
   before_script: &verify_debian_before_script
@@ -1694,16 +1824,25 @@ endforeach;
 
 "pecl tests":
   stage: verify
-  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_VERSION}_bookworm-14"
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_VERSION}_bookworm-19"
   tags: [ "arch:amd64" ]
   services:
     - !reference [.services, request-replayer]
     - !reference [.services, httpbin-integration]
   variables:
     CARGO_BUILD_JOBS: 4
+    # lld can crash if the available CPUs change while linking (see llvm/llvm-project#208959).
+    # Keep requests equal to limits so k8s pins the CPUs.
+    # Remove this workaround once both ld and rust-lld use LLVM 23 or newer.
     KUBERNETES_CPU_REQUEST: 4
-    KUBERNETES_MEMORY_REQUEST: 4Gi
+    KUBERNETES_CPU_LIMIT: 4
+    KUBERNETES_MEMORY_REQUEST: 8Gi
     KUBERNETES_MEMORY_LIMIT: 8Gi
+    KUBERNETES_HELPER_CPU_REQUEST: 1
+    KUBERNETES_HELPER_CPU_LIMIT: 1
+    KUBERNETES_HELPER_MEMORY_REQUEST: 1Gi
+    KUBERNETES_HELPER_MEMORY_LIMIT: 1Gi
+    KUBERNETES_POD_ANNOTATIONS_1: "ci.ddbuild.io/enforce-static-cpus=true"
   parallel:
     matrix:
       - PHP_VERSION: <?= json_encode($all_minor_major_targets), "\n" ?>
@@ -1730,7 +1869,7 @@ endforeach;
 
 "min install tests":
   stage: verify
-  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-8.0-shared-ext-14
+  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-8.0-shared-ext-19
   tags: [ "arch:amd64" ]
   variables:
     MAX_TEST_PARALLELISM: 8
@@ -1765,6 +1904,7 @@ endforeach;
   image: $SYSTEM_TESTS_CI_IMAGE
   tags: [ "docker-in-docker:amd64" ]
   variables:
+    GIT_STRATEGY: none
     GIT_SUBMODULE_STRATEGY: none
     TEST_LIBRARY: php
     KUBERNETES_CPU_REQUEST: 8
@@ -1798,18 +1938,25 @@ endforeach;
       test "$(git -C system-tests rev-parse --is-shallow-repository)" = "true"
     - CI_IMAGE="$CI_JOB_IMAGE" python3 system-tests/utils/ci/gitlab/build_ci_image.py --check-only
 <?php dockerhub_login() ?>
-    # dockerhub-login.sh installs /tmp/vault only when vault is not on PATH; the ci-runner image ships it.
-    - $(command -v vault || echo /tmp/vault) kv get --format=json "kv/k8s/gitlab-runner/dd-trace-php/datadoghq-api-key" | python3 -c "import sys,json;print(json.load(sys.stdin)['data']['data']['key'])" > /tmp/.dd-api-key 2>/dev/null || echo "Could not fetch the Datadog API key from Vault" >&2
+    - .gitlab/read-vault-secret.sh "kv/k8s/gitlab-runner/dd-trace-php/datadoghq-api-key" | python3 -c "import sys,json;print(json.load(sys.stdin)['data']['data']['key'])" > /tmp/.dd-api-key 2>/dev/null || echo "Could not fetch the Datadog API key from Vault" >&2
     - mv packages/{datadog-setup.php,dd-library-php-*x86_64-linux-gnu.tar.gz} system-tests/binaries
     - cd system-tests
     - ln -sf /system-tests/venv venv
     - source venv/bin/activate
     - export PYTHONPATH="$CI_PROJECT_DIR/system-tests"
-    - if [ -n "$BUILD_SH_ARGS" ]; then ./build.sh $BUILD_SH_ARGS; fi
-    # The mirror builder keeps another copy of the weblog layers and of the library bundle in its build context.
+    - |
+      if [ -n "$BUILD_SH_ARGS" ]; then
+        weblog=$(echo " $BUILD_SH_ARGS " | sed -n 's/.* -w \([^ ]*\) .*/\1/p')
+        contexts=$(python3 utils/scripts/resolve-base-images-contexts.py --build-contexts "utils/build/docker/php/${weblog:-apache-mod-8.0}.Dockerfile") || exit 1
+        for image in $(printf '%s\n' "$contexts" | sed 's|^[^=]*=docker-image://||'); do
+          { docker pull -q "registry.ddbuild.io/system-tests/mirror/$image" && docker tag "registry.ddbuild.io/system-tests/mirror/$image" "$image"; } || exit 75
+        done
+        USE_IMAGE_MIRROR=0 ./build.sh $BUILD_SH_ARGS
+      fi
+    # The build cache keeps another copy of the weblog layers and of the library bundle in its build context.
     # The scenarios only run the loaded images: free that space for their services, RabbitMQ blocks publishers
     # below 50 MB of free disk.
-    - docker buildx rm --force system-tests-mirror 2>/dev/null || true
+    - docker builder prune -af 2>/dev/null || true
     - docker system df || true
   after_script:
     - DATADOG_API_KEY=$(cat /tmp/.dd-api-key 2>/dev/null) || true
@@ -1891,7 +2038,7 @@ $system_tests_weblogs = [
 
 // Pack the tracer-release scenarios longest-first into the least-loaded shard, from measured durations
 // (refresh them with .gitlab/refresh-system-tests-durations.py). Every weblog takes ~the same time per scenario.
-$system_tests_shard_count = 4;
+$system_tests_shard_count = 8;
 $system_tests_durations = json_decode(file_get_contents(__DIR__ . "/system-tests-durations.json"), true)["scenarios"];
 arsort($system_tests_durations);
 $system_tests_shards = array_fill(0, $system_tests_shard_count, []);
@@ -1913,8 +2060,8 @@ foreach ($system_tests_durations as $scenario => $seconds) {
 "System Tests: [<?= $weblog ?>, tracer-release]":
   extends: [ .system_tests, .system_tests_tracer_release_shards ]
   parallel: <?= $system_tests_shard_count, "\n" ?>
-  # ~2x the expected worst shard (~52 min), so a hung DinD job is retried sooner.
-  timeout: 1h 45m
+  # ~2x the expected worst shard (~27 min), so a hung DinD job is retried sooner.
+  timeout: 55m
   variables:
     BUILD_SH_ARGS: "-i weblog -w <?= $weblog ?> php"
     # Expand the DinD loopback volume to avoid running out of disk space.
@@ -1980,7 +2127,7 @@ $thread_context_sharing_weblogs = ["apache-mod-8.0", "apache-mod-8.2-zts", "php-
   variables:
     VALGRIND: false
     ARCH: "<?= $arch ?>"
-    CONTAINER_SUFFIX: bookworm-14
+    CONTAINER_SUFFIX: bookworm-19
     LOADER_IMAGE_REPO: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci"
   needs:
     - job: "package loader: [<?= $arch ?>]"
@@ -2097,7 +2244,7 @@ $thread_context_sharing_weblogs = ["apache-mod-8.0", "apache-mod-8.2-zts", "php-
   tags: [ "arch:$ARCH" ]
   variables:
     ARCH: "<?= $arch ?>"
-    CONTAINER_SUFFIX: bookworm-14
+    CONTAINER_SUFFIX: bookworm-19
     LOADER_IMAGE_REPO: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci"
   needs:
     - job: "package loader: [<?= $arch ?>]"

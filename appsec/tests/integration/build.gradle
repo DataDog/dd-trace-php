@@ -66,7 +66,8 @@ apply from: "$rootDir/gradle/images.gradle"
 
 def dockerMirror = ext.dockerMirror
 def map_tag = ext.map_tag
-def repo = ext.repo
+def dockerLibraryMirror = ext.dockerLibraryMirror
+def appsecImageMirror = ext.appsecImageMirror
 def arch = System.getProperty('os.arch')
 def useHelperRustCoverage = project.hasProperty('useHelperRustCoverage')
 
@@ -82,7 +83,7 @@ def dockerPullTask(String tag) {
     }
 
     tasks.register("dockerPull-${tag}", Exec) {
-        String imageName = "$dockerMirror/${repo}${map_tag(tag)}"
+        String imageName = "$appsecImageMirror${map_tag(tag)}"
         description = "Pull ${imageName} from Docker Hub"
 
         onlyIf {
@@ -122,16 +123,35 @@ def createVolumeTask = { String volumeName ->
         doLast {
             injected.execOps.exec {
                 commandLine 'docker', 'run', '--rm', '-v', "${volumeName}:/vol",
-                        "$dockerMirror/library/busybox",
+                        "$dockerLibraryMirror/busybox",
                         'sh', '-c', "chown -R ${uuid} /vol"
             }
         }
     }
 }
 
+// Composer publishes composer.phar as a GitHub release asset, byte-identical to
+// getcomposer.org/download/<version>/. CI reads GitHub releases through the
+// Depot mirror instead of reaching out to getcomposer.org.
+def githubReleases = System.getenv('GITHUB_RELEASES_MIRROR') ?:
+        project.findProperty('githubReleasesMirror') ?: 'https://github.com'
+
+// Where the tests' containers come from (see gradle/images.gradle)
+def passImageMirrors = { task ->
+    task.systemProperty 'DOCKER_MIRROR', dockerMirror
+    task.systemProperty 'DOCKER_LIBRARY_MIRROR', dockerLibraryMirror
+    task.systemProperty 'APPSEC_IMAGE_MIRROR', appsecImageMirror
+    // Testcontainers' own images (Ryuk) come from Docker Hub too
+    task.environment 'TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX', "$dockerMirror/"
+    task.environment 'TESTCONTAINERS_TINYIMAGE_CONTAINER_IMAGE', "$dockerLibraryMirror/alpine:3.17"
+    // AppSecContainer passes it on to the containers
+    task.environment 'GITHUB_RELEASES_MIRROR', githubReleases
+}
+
 task downloadComposerOld(type: Download) {
     def injected = project.objects.newInstance(InjectedExecOps)
-    src 'https://getcomposer.org/download/latest-2.2.x/composer.phar'
+    // 2.2.33 is the latest 2.2.x release
+    src "$githubReleases/composer/composer/releases/download/2.2.33/composer.phar"
     dest 'build/composer-2.2.x.phar'
     overwrite false
     doLast {
@@ -143,7 +163,7 @@ task downloadComposerOld(type: Download) {
 
 task downloadComposer(type: Download) {
     def injected = project.objects.newInstance(InjectedExecOps)
-    src 'https://getcomposer.org/download/2.8.6/composer.phar'
+    src "$githubReleases/composer/composer/releases/download/2.8.6/composer.phar"
     dest 'build/composer-2.8.6.phar'
     overwrite false
     doLast {
@@ -157,7 +177,7 @@ task downloadComposer(type: Download) {
 def volumeFileTimes = { String volumeName, List files ->
     Process proc = ['docker', 'run', '--rm', '--mount',
                     "type=volume,src=$volumeName,dst=/vol",
-                    "$dockerMirror/library/busybox", 'sh', '-c',
+                    "$dockerLibraryMirror/busybox", 'sh', '-c',
                     "stat -c %Y ${files.collect { "'/vol/$it'" }.join(' ')}"]
             .execute()
 
@@ -167,6 +187,18 @@ def volumeFileTimes = { String volumeName, List files ->
     }
     def times = proc.text.readLines()*.trim().findAll { it }.collect { it.toLong() * 1000 }
     times.size() == files.size() ? times : null
+}
+
+// Rust builds skip fat LTO and parallelize codegen unless -PwithFatLTO is
+// given: with codegen-units=1, the large datadog-php crate compiles on one
+// thread, and LTO alone takes minutes after each edit. The tests rarely need
+// the release-optimized libraries. The overrides cover the release profile and
+// tracer-release, which sets both explicitly.
+def withFatLto = project.hasProperty('withFatLTO') &&
+        project.property('withFatLTO') != 'false'
+def cargoProfileOverrides = withFatLto ? [] : ['RELEASE', 'TRACER_RELEASE'].collectMany { profile ->
+    ['-e', "CARGO_PROFILE_${profile}_LTO=off".toString(),
+     '-e', "CARGO_PROFILE_${profile}_CODEGEN_UNITS=16".toString()]
 }
 
 def buildRunInDockerTask = { Map options ->
@@ -184,7 +216,7 @@ def buildRunInDockerTask = { Map options ->
         pullTask = null // No pull task for external images
     } else {
         String imageTag = options.get('imageTag') ?: "${options.get('baseTag', 'php')}-$version-$variant"
-        imageName = "$dockerMirror/${repo}${map_tag(imageTag)}"
+        imageName = "$appsecImageMirror${map_tag(imageTag)}"
         pullTask = dockerPullTask(imageTag)
     }
 
@@ -235,6 +267,7 @@ def buildRunInDockerTask = { Map options ->
     }
 
     def t = tasks.register("$baseName$suffix", Exec) {
+        inputs.property 'withFatLTO', withFatLto
         if (options['description']) {
             description = hasVersionVariant ? "${options['description']} for PHP $version $variant" : options['description']
 
@@ -320,6 +353,22 @@ def buildRunInDockerTask = { Map options ->
             if (System.getenv('GITLAB_CI') != null) {
                 commandLine.addAll(['-e', 'GITLAB_CI'])
             }
+            commandLine.addAll(cargoProfileOverrides)
+            if (System.getenv('CODEGEN_PODMAN_ENABLED') == '1') {
+                // Bits Code sandboxes intercept the containers' TLS traffic
+                // with a CA that only the host's bundle includes.
+                String caBundle = '/etc/ssl/certs/ca-certificates.crt'
+                commandLine.addAll(['--mount', "type=bind,src=${caBundle},dst=${caBundle},readonly"])
+            }
+            // Cargo config for the builds in the container, e.g. to replace
+            // crates.io with a mirror. Cargo reads /.cargo/config.toml
+            // whatever the working directory, and the environment can't
+            // replace a source.
+            String cargoConfig = System.getenv('CONTAINER_CARGO_CONFIG') ?:
+                    project.findProperty('containerCargoConfig')
+            if (cargoConfig) {
+                commandLine.addAll(['--mount', "type=bind,src=${cargoConfig},dst=/.cargo/config.toml,readonly"])
+            }
             binds.each { source, dest ->
                 commandLine.addAll(['--mount', "type=bind,src=${source},dst=${dest}"])
             }
@@ -374,19 +423,33 @@ def portableBuildVariant = { String variant ->
     variant.replace('-musl', '')
 }
 
+// -PwithProfiler builds the profiler into the tracer, as the released
+// ddtrace.so has it. Its Rust code depends on the PHP ABI, so the tracer then
+// can't link the portable Rust library and builds its own for each target.
+// Changing it rebuilds the tracer in the same build directory.
+def withProfiler = project.hasProperty('withProfiler') &&
+        project.property('withProfiler') != 'false'
+
 def buildTracerTask = { String version, String variant ->
-    buildRunInDockerTask(
+    String rustLibraryOption = withProfiler ?
+            '--enable-ddtrace-profiling' :
+            '--with-ddtrace-rust-library=/portable-rust/libdatadog_php.a'
+    // Like the portable Rust library, link without glibc symbol versions.
+    String rustFlags = withProfiler ?
+            "RUSTFLAGS='-C target-feature=-crt-static -C linker=musl-clang' " : ''
+    def task = buildRunInDockerTask(
             baseName: 'buildTracer',
             imageTag: 'php-buildonly-rust',
             version: version,
             variant: variant,
             needsTracer: false,
             needsBoostCache: false,
-            needsCargoCache: false,
+            needsCargoCache: withProfiler,
             description: 'Build portable tracer extension for PHP',
             inputs: [
                     dirs: [
                             '../../../ext',
+                            '../../../profiling',
                             '../../../m4',
                             '../../src',
                             '../../../src/dogstatsd',
@@ -434,13 +497,30 @@ def buildTracerTask = { String version, String variant ->
                     """
                     cd /project
 
+                    # make reconfigures only when configure changes, and PHP's
+                    # build doesn't recompile objects whose flags changed: start
+                    # over, but for Cargo's target directories, when switching.
+                    buildDir=/project/tmp/build_extension
+                    if [ "\$(cat \$buildDir/.with_profiler 2>/dev/null)" != ${withProfiler} ]; then
+                        mkdir -p \$buildDir
+                        find \$buildDir -mindepth 1 -maxdepth 1 ! -name 'target-*' -exec rm -rf {} +
+                        echo ${withProfiler} > \$buildDir/.with_profiler
+                    fi
+                    # Make can't see Cargo's profile overrides (withFatLTO): the
+                    # Rust library depends on the Makefile, so touch it instead.
+                    if [ "\$(cat \$buildDir/.with_fat_lto 2>/dev/null)" != ${withFatLto} ]; then
+                        [ ! -f \$buildDir/Makefile ] || touch \$buildDir/Makefile
+                        echo ${withFatLto} > \$buildDir/.with_fat_lto
+                    fi
+
                     PHPRC= \\
                         PHP_SDK_VERSION=${phpSdkVersion(version, variant)} \\
                         EXTRA_CFLAGS=-DCXA_THREAD_ATEXIT_WRAPPER=1 \\
+                        ${rustFlags}make \\
                         EXTRA_CONFIGURE_OPTIONS="--enable-ddtrace-appsec \\
-                            --with-ddtrace-rust-library=/portable-rust/libdatadog_php.a \\
+                            ${rustLibraryOption} \\
                             --with-ddtrace-sidecar-mockgen=/portable-rust/php_sidecar_mockgen" \\
-                        make /project/tmp/build_extension/modules/ddtrace.so
+                        /project/tmp/build_extension/modules/ddtrace.so
                     TRACER=/project/tmp/build_extension/modules/ddtrace.so
                     # The musl tests reuse this glibc build
                     versionInfo=\$(readelf --version-info "\$TRACER")
@@ -455,22 +535,41 @@ def buildTracerTask = { String version, String variant ->
                     """
             ]
     )
+    task.configure {
+        inputs.property 'withProfiler', withProfiler
+        doFirst {
+            if (withProfiler && version == '7.0') {
+                throw new GradleException('The profiler does not support PHP 7.0')
+            }
+        }
+    }
+    task
 }
 
 def buildTracerCmakeTask = { String version, String variant ->
     def buildType = variant.contains('debug') ? 'Debug' : 'RelWithDebInfo'
-    buildRunInDockerTask(
+    // Both options are cached: set both, so that switching withProfiler
+    // reconfigures the same build directory.
+    String rustLibraryOption = withProfiler ?
+            '-DDD_APPSEC_DDTRACE_PROFILING=ON -DDD_APPSEC_LIBDATADOG_PHP=' :
+            '-DDD_APPSEC_DDTRACE_PROFILING=OFF -DDD_APPSEC_LIBDATADOG_PHP=/portable-rust/libdatadog_php.a'
+    // As in buildTracerTask; on musl, bindgen build scripts (libddwaf-sys)
+    // must also link dynamically to dlopen libclang.
+    String rustFlags = withProfiler ?
+            "export RUSTFLAGS='-C target-feature=-crt-static -C linker=musl-clang'" : ''
+    def task = buildRunInDockerTask(
             baseName: 'buildTracerCmake',
             imageTag: 'php-buildonly-rust',
             version: version,
             variant: variant,
             needsTracer: false,
             needsBoostCache: false,
-            needsCargoCache: false,
+            needsCargoCache: withProfiler,
             description: 'Build tracer for PHP (cmake)',
             inputs: [
                     dirs: [
                             '../../../ext',
+                            '../../../profiling',
                             '../../src',
                             '../../../src/dogstatsd',
                             '../../../tracer',
@@ -518,13 +617,19 @@ def buildTracerCmakeTask = { String version, String variant ->
                     '-e', '-c',
                     """
                     cd /project/tmp
+                    # Nor can CMake's Rust stamp see Cargo's profile overrides.
+                    if [ "\$(cat .with_fat_lto 2>/dev/null)" != ${withFatLto} ]; then
+                        [ ! -f libdatadog.stamp ] || touch libdatadog.stamp
+                        echo ${withFatLto} > .with_fat_lto
+                    fi
 
                     export PHP_SDK_VERSION=${phpSdkVersion(version, variant)}
+                    ${rustFlags}
                     cmake -DCMAKE_BUILD_TYPE=${buildType} \\
                           -DCMAKE_C_FLAGS=-DCXA_THREAD_ATEXIT_WRAPPER=1 \\
                           -DDD_APPSEC_DDTRACE_ALT=ON \\
                           -DDD_APPSEC_TESTING=OFF \\
-                          -DDD_APPSEC_LIBDATADOG_PHP=/portable-rust/libdatadog_php.a \\
+                          ${rustLibraryOption} \\
                           -DDD_APPSEC_PHP_SIDECAR_MOCKGEN=/portable-rust/php_sidecar_mockgen \\
                           /project/appsec
                     make -j ddtrace
@@ -540,6 +645,15 @@ def buildTracerCmakeTask = { String version, String variant ->
                     """
             ]
     )
+    task.configure {
+        inputs.property 'withProfiler', withProfiler
+        doFirst {
+            if (withProfiler && version == '7.0') {
+                throw new GradleException('The profiler does not support PHP 7.0')
+            }
+        }
+    }
+    task
 }
 
 def buildTracerSsiTask = { String version, String variant ->
@@ -626,7 +740,7 @@ def buildTracerSsiTask = { String version, String variant ->
         inputs.property 'useHelperRustCoverage', useHelperRustCoverage
         outputs.upToDateWhen {
             dockerVolumeFilesMatch(
-                    dockerMirror,
+                    dockerLibraryMirror,
                     'php-portable-libdatadog-php',
                     "php-tracer-ssi-${version}-${variant}",
                     'libdatadog_php.so')
@@ -636,7 +750,7 @@ def buildTracerSsiTask = { String version, String variant ->
 }
 
 static boolean dockerVolumeFilesMatch(
-        String dockerMirror,
+        String dockerLibraryMirror,
         String sourceVolume,
         String destinationVolume,
         String fileName) {
@@ -645,7 +759,7 @@ static boolean dockerVolumeFilesMatch(
                         "type=volume,src=$sourceVolume,dst=/source,readonly",
                         '--mount',
                         "type=volume,src=$destinationVolume,dst=/destination,readonly",
-                        "$dockerMirror/library/busybox",
+                        "$dockerLibraryMirror/busybox",
                         'cmp', '-s', "/source/$fileName", "/destination/$fileName"]
                 .execute()
         proc.waitForOrKill(5_000)
@@ -736,7 +850,7 @@ def buildTracerSsiCmakeTask = { String version, String variant ->
         inputs.property 'useHelperRustCoverage', useHelperRustCoverage
         outputs.upToDateWhen {
             dockerVolumeFilesMatch(
-                    dockerMirror,
+                    dockerLibraryMirror,
                     'php-portable-libdatadog-php',
                     "php-tracer-ssi-cmake-${version}-${variant}",
                     'libdatadog_php.so')
@@ -906,6 +1020,10 @@ def runMainTask = { String phpVersion, String variant ->
         }
         systemProperty 'PHP_VERSION', phpVersion
         systemProperty 'VARIANT', variant
+        passImageMirrors(delegate)
+        if (!project.hasProperty('floatingImageTags')) {
+            systemProperty 'TAG_MAPPINGS', "$rootDir/gradle/tag_mappings.gradle"
+        }
 
         dependsOn "buildTracer-$phpVersion-${portableBuildVariant(variant)}"
     }
@@ -962,7 +1080,7 @@ def runMainTask = { String phpVersion, String variant ->
         if (project.hasProperty('checkCoreDumps')) {
             it.systemProperty 'checkCoreDumps', '1'
         }
-        it.systemProperty 'DOCKER_MIRROR', dockerMirror
+        passImageMirrors(it)
         if (!project.hasProperty("floatingImageTags")) {
             it.systemProperty 'TAG_MAPPINGS', "$rootDir/gradle/tag_mappings.gradle"
         }
@@ -997,7 +1115,7 @@ if (project.hasProperty('testClass')) {
             systemProperty 'PHP_VERSION', phpVersion
             systemProperty 'VARIANT', variant
             systemProperty 'SSI', 'true'
-            systemProperty 'DOCKER_MIRROR', dockerMirror
+            passImageMirrors(delegate)
             if (!project.hasProperty('floatingImageTags')) {
                 systemProperty 'TAG_MAPPINGS', "$rootDir/gradle/tag_mappings.gradle"
             }
@@ -1057,7 +1175,7 @@ testMatrix.each { ssiSpec ->
         if (project.hasProperty('checkCoreDumps')) {
             it.systemProperty 'checkCoreDumps', '1'
         }
-        it.systemProperty 'DOCKER_MIRROR', dockerMirror
+        passImageMirrors(it)
         if (!project.hasProperty('floatingImageTags')) {
             it.systemProperty 'TAG_MAPPINGS', "$rootDir/gradle/tag_mappings.gradle"
         }
@@ -1100,7 +1218,7 @@ task loadCaches(type: Exec) {
             '-v', 'php-tracer-cargo-cache-git:/caches/php-tracer-cargo-cache-git',
             '-v', 'php-appsec-boost-cache:/caches/php-appsec-boost-cache',
             '-v', "${project.buildDir}:/build",
-            "$dockerMirror/library/busybox",
+            "$dockerLibraryMirror/busybox",
             'sh', '-c',
             "tar -xzf /build/php-appsec-volume-caches-${arch}.tar.gz -C /caches && \
                 chown -R ${uuid} /caches"
@@ -1119,7 +1237,7 @@ task saveCaches(type: Exec) {
             '-v', 'php-tracer-cargo-cache-git:/caches/php-tracer-cargo-cache-git',
             '-v', 'php-appsec-boost-cache:/caches/php-appsec-boost-cache',
             '-v', "${project.buildDir}:/build",
-            "$dockerMirror/library/busybox",
+            "$dockerLibraryMirror/busybox",
             'sh', '-c',
             """tar -czf /build/php-appsec-volume-caches-${arch}.tar.gz \
               -C /caches php-tracer-cargo-cache php-tracer-cargo-cache-git php-appsec-boost-cache && \

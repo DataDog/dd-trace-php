@@ -1400,7 +1400,6 @@ ddog_SpanBytes *ddtrace_serialize_span_to_rust_span(ddtrace_span_data *span, ddt
             type = (zai_str) ZAI_STR_FROM_ZSTR(pre.type);
         }
         zai_str resource = (zai_str)ZAI_STR_FROM_ZSTR(pre.resource);
-        LOG(DEBUG, "Notifying profiler of finished local root span.");
         profiling_notify_trace_finished(span->span_id, type, resource);
     }
 
@@ -2131,7 +2130,8 @@ void ddtrace_error_cb(DDTRACE_ERROR_CB_PARAMETERS) {
     // We just save the error for later handling by sandbox error reporting functionality.
     // On fatal error we explicitly bail out.
     bool is_fatal_error = orig_type & (E_ERROR | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR);
-    if (zai_sandbox_active && !zai_sandbox_timed_out()) {
+    // An OOM ends the request even if raised in the sandbox: report it like PHP does
+    if (zai_sandbox_active && !zai_sandbox_timed_out() && !(is_fatal_error && zai_sandbox_oom_state() == ZAI_OOM_STATE_HANDLING)) {
         // Do not track silenced errors like via @ operator
         if (!is_fatal_error && (orig_type & EG(error_reporting)) == 0) {
             return;

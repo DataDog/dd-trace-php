@@ -29,7 +29,11 @@ do_retry yum install -y --setopt=timeout=300 wget nginx httpd
 sed -i "s/Listen 80/Listen 127.0.0.1:8081/" /etc/httpd/conf/httpd.conf
 
 # Installing php
-do_retry rpm -Uvh http://rpms.famillecollet.com/enterprise/remi-release-${OS_VERSION}.rpm
+# remi is read through the depot cache: its public mirrors answer 503 under our
+# parallel jobs (rpms.famillecollet.com redirects to rpms.remirepo.net)
+REMI_MIRROR=https://depot-read-api-bzl.us1.ddbuild.io/rpms.remirepo.net
+do_retry rpm -Uvh ${REMI_MIRROR}/enterprise/remi-release-${OS_VERSION}.rpm
+sed -i -e 's|^mirrorlist=|#mirrorlist=|' -e "s|^#baseurl=http://rpms.remirepo.net|baseurl=${REMI_MIRROR}|" /etc/yum.repos.d/remi*.repo
 do_retry yum --enablerepo=remi-php${PHP_MINOR_MAJOR} install -y --setopt=timeout=300 \
     php-cli \
     php-fpm \

@@ -38,10 +38,31 @@ if [[ ${PHP_MAJOR_MINOR} == 7.* && -f $socket_test ]]; then
   sed -Ei 's#udp://0\.0\.0\.0:[0-9]+#udp://0.0.0.0:0#g' "$socket_test"
 fi
 
+# The PHP < 7.4 test assumes stderr data arrives before stdout EOF.
+# Use the PHP 8.0 version: https://github.com/php/php-src/commit/3852a35fdb
+proc_open_test=ext/standard/tests/streams/proc_open_bug60120.phpt
+if [[ ${PHP_MAJOR_MINOR} =~ ^7\.[0-3]$ && -f $proc_open_test ]]; then
+  cp "${CI_PROJECT_DIR}/.gitlab/patches/php-7-proc_open_bug60120.phpt" "$proc_open_test"
+fi
+
 if [[ ${PHP_MAJOR_MINOR} == 8.* ]]; then
   curl_patch="${CI_PROJECT_DIR}/.gitlab/patches/php-8-curl-server-startup.patch"
   if ! patch -p1 --reverse --force --dry-run --fuzz=0 < "$curl_patch" > /dev/null; then
     patch -p1 --forward --fuzz=0 < "$curl_patch"
+  fi
+  # php -S localhost:0 binds only [::1] on bookworm, so the kernel can hand out
+  # a port already held by an IPv4-only pod sidecar (e.g. Envoy) on 127.0.0.1,
+  # which libcurl then hits first. Backport https://github.com/php/php-src/commit/174df2785f.
+  if [[ -f ext/curl/tests/server.inc ]]; then
+    sed -i "s/'localhost:0'/'127.0.0.1:0'/" ext/curl/tests/server.inc
+  fi
+  if [[ -f ext/curl/tests/bug79033.phpt ]]; then
+    sed -i 's/Host: localhost:%d/Host: 127.0.0.1:%d/' ext/curl/tests/bug79033.phpt
+  fi
+  # PHP 8.0 has no ext/curl/tests/CONFLICTS (added in 8.1); keep curl tests
+  # ordered relative to each other without blocking other suites.
+  if [[ -d ext/curl/tests && ! -f ext/curl/tests/CONFLICTS ]]; then
+    printf 'curl\n' > ext/curl/tests/CONFLICTS
   fi
 fi
 
@@ -71,11 +92,10 @@ if (PHP_VERSION_ID >= 80300 && is_file($hard_timeout_test)) {
 // The tracing JIT (PHP 8.4+) can lose a register-allocated loop variable when
 // EG(vm_interrupt) is set mid-iteration, which the profiler does from its
 // sampling thread: https://github.com/php/php-src/pull/24610
-// Fixed in 8.4.28, 8.5.13, and 8.6.0RC5.
+// Fixed in 8.4.28 and 8.5.13.
 $jit_interrupt_test = 'ext/opcache/tests/jit/gh20838.phpt';
 $jit_interrupt_affected = (PHP_VERSION_ID >= 80400 && PHP_VERSION_ID < 80428)
-    || (PHP_VERSION_ID >= 80500 && PHP_VERSION_ID < 80513)
-    || (PHP_VERSION_ID === 80600 && version_compare(PHP_VERSION, '8.6.0RC5', '<'));
+    || (PHP_VERSION_ID >= 80500 && PHP_VERSION_ID < 80513);
 if ($jit_interrupt_affected && is_file($jit_interrupt_test)) {
     $contents = file_get_contents($jit_interrupt_test);
     if (!preg_match('/^--FLAKY--\r?$/m', $contents)) {
@@ -105,6 +125,21 @@ if (is_file($zlib_phpinfo_test)) {
     file_put_contents($zlib_phpinfo_test, str_replace('phpinfo();', 'phpinfo(INFO_ALL & ~INFO_MODULES);', $contents));
 }
 
+// readgzfile_basic and readgzfile_basic2 both create/remove 'readgzfile_temp'
+// on PHP < 8.6 (fixed in https://github.com/php/php-src/commit/1d2ea5ce22).
+$readgzfile_test = 'ext/zlib/tests/readgzfile_basic2.phpt';
+if (is_file($readgzfile_test)) {
+    $contents = file_get_contents($readgzfile_test);
+    file_put_contents($readgzfile_test, str_replace("'readgzfile_temp'", "'readgzfile_basic2_temp'", $contents));
+}
+
+// gzfile_basic and gzfile_basic2 both create/remove 'gzfile_temp' on PHP < 7.4.
+$gzfile_test = 'ext/zlib/tests/gzfile_basic2.phpt';
+if (PHP_VERSION_ID < 70400 && is_file($gzfile_test)) {
+    $contents = file_get_contents($gzfile_test);
+    file_put_contents($gzfile_test, str_replace("'gzfile_temp'", "'gzfile_temp2'", $contents));
+}
+
 // The old fixture finds an unused PID with ps, then sends SIGKILL: another
 // parallel test may have acquired that PID in between. Linux's pid_max limit
 // is at most 2^22; INT_MAX fits pid_t but cannot name a live Linux process.
@@ -117,6 +152,16 @@ if (is_file($posix_kill_test)) {
         $contents
     );
     file_put_contents($posix_kill_test, $contents);
+}
+
+// bug55509 holds ~2 GiB; its SKIPIF reads the node's /proc/meminfo, not the
+// job's memory limit. Run it alone so parallel tests can't OOM the job.
+$big_memory_test = 'Zend/tests/bug55509.phpt';
+if (is_file($big_memory_test)) {
+    $contents = file_get_contents($big_memory_test);
+    if (!preg_match('/^--CONFLICTS--\r?$/m', $contents)) {
+        file_put_contents($big_memory_test, str_replace('--FILE--', "--CONFLICTS--\nall\n--FILE--", $contents));
+    }
 }
 
 foreach (explode("\0", trim(shell_exec("find . -type f -name '*.phpt' -print0"))) as $f) {
@@ -134,7 +179,7 @@ parallelize=()
 test_paths=()
 if [[ -n "${PHP_MAJOR_MINOR}" && $(version $PHP_MAJOR_MINOR) -ge $(version 7.4) ]]; then
   extra_args="-j$(nproc)"
-elif [[ ${PHP_MAJOR_MINOR} =~ ^7\.[123]$ && $(nproc) -gt 1 ]]; then
+elif [[ ${PHP_MAJOR_MINOR} =~ ^7\.[0-3]$ && $(nproc) -gt 1 ]]; then
   parallelize=("${CI_PROJECT_DIR}/tooling/parallelize-run-tests.sh" "-j$(nproc)")
   # Old suites share files and ports across directories; keep them in one ordered batch.
   for suite in tests/{basic,security} sapi/cli/tests \
@@ -146,6 +191,25 @@ elif [[ ${PHP_MAJOR_MINOR} =~ ^7\.[123]$ && $(nproc) -gt 1 ]]; then
   done
   # Both bug61964 variants create and remove the same test-folder.
   printf 'fileinfo\n' > ext/fileinfo/tests/CONFLICTS
+  # xmlwriter's 001, 004-006 and OO_ variants write and unlink the same 001.xml.
+  if [[ -d ext/xmlwriter/tests ]]; then
+    printf 'xmlwriter\n' > ext/xmlwriter/tests/CONFLICTS
+  fi
+  # oo_addglob globs *.{txt,baz} in ext/zip/tests/ while oo_addpattern creates bar.txt there.
+  if [[ -d ext/zip/tests ]]; then
+    printf 'zip\n' > ext/zip/tests/CONFLICTS
+  fi
+  # proc_open_pipes1-3 run proc_open_pipes_sleep.php, which each one's --CLEAN-- unlinks;
+  # fprintf_variation_* write, read back and unlink the same dump.txt. Group them with a
+  # --CONFLICTS-- section (allowed by 7.3's run-tests.php, ignored by older ones):
+  # a CONFLICTS file would serialize their large directories.
+  for group in general_functions/proc_open_pipes strings/fprintf_variation; do
+    for test in ext/standard/tests/"$group"*.phpt; do
+      if [[ -f $test ]] && ! grep -q '^--CONFLICTS--' "$test"; then
+        sed -i "0,/^--FILE--\$/s//--CONFLICTS--\n${group#*/}\n&/" "$test"
+      fi
+    done
+  done
   # Match run-tests.php's default discovery: core tests and loaded extensions.
   mapfile -t test_paths < <(php -r '
     $extensions = array_map("strtolower", get_loaded_extensions());

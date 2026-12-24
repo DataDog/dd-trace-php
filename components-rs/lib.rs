@@ -67,6 +67,41 @@ pub use tracer_runtime::{
 #[cfg(all(feature = "appsec", unix))]
 pub mod appsec_body;
 
+// Route the crate's FFI through this cdylib. `pub use ...::*` does not bring in
+// `#[no_mangle]` free functions, so the symbols must be explicitly referenced
+// for `-Wl,--gc-sections` to keep them in the final archive. tracer/routing_cache.c
+// calls these through the ddog_sgc_* names.
+#[cfg(feature = "tracer-runtime")]
+pub mod routing_cache {
+    use shm_generational_cache::ffi;
+
+    // `#[used]` keeps the pointer table in the compile unit, so the linker cannot
+    // strip the functions it points to (gc-sections would otherwise drop them:
+    // no Rust caller references them inside this cdylib, and routing_cache.c
+    // reaches them only through the C symbol).
+    #[repr(transparent)]
+    struct Keep(unsafe extern "C" fn());
+    unsafe impl Sync for Keep {}
+
+    macro_rules! keep {
+        ($name:ident, $f:path) => {
+            #[used]
+            static $name: Keep = Keep(unsafe {
+                core::mem::transmute::<*const (), unsafe extern "C" fn()>($f as *const ())
+            });
+        };
+    }
+
+    keep!(KEEP_NEW, ffi::ddog_sgc_cache_new);
+    keep!(KEEP_FREE, ffi::ddog_sgc_cache_free);
+    keep!(KEEP_INIT_IN, ffi::ddog_sgc_cache_init_in);
+    keep!(KEEP_MAPPING_SIZE, ffi::ddog_sgc_cache_mapping_size);
+    keep!(KEEP_REGISTER, ffi::ddog_sgc_participant_register);
+    keep!(KEEP_UNREGISTER, ffi::ddog_sgc_participant_unregister);
+    keep!(KEEP_LOOKUP, ffi::ddog_sgc_lookup);
+    keep!(KEEP_INSERT, ffi::ddog_sgc_insert);
+}
+
 #[cfg(feature = "sidecar")]
 #[rustfmt::skip]
 mod common_exports {
@@ -78,9 +113,9 @@ use http::Uri;
 #[cfg(unix)]
 use libdd_networking::connector::uds::socket_path_to_uri;
 use libdd_host_identity::entity_id::{get_container_id, set_cgroup_file};
-use libdd_common::{parse_uri, Endpoint};
-use libdd_common_ffi::slice::AsBytes;
-pub use libdd_common_ffi::*;
+use libdd_types::{parse_uri, Endpoint};
+use libdd_types_ffi::slice::AsBytes;
+pub use libdd_types_ffi::*;
 pub use libdd_crashtracker_ffi::*;
 pub use libdd_telemetry_ffi::*;
 use std::borrow::Cow;
@@ -98,14 +133,20 @@ pub static mut datadog_runtime_id: Uuid = Uuid::nil();
 #[allow(non_upper_case_globals)]
 pub static mut datadog_session_id: Uuid = Uuid::nil();
 
+// These byte arrays have alignment 1. datadog.h declares them by hand, with
+// that alignment, in cbindgen.toml's after_includes.
+
+/// cbindgen:ignore
 #[no_mangle]
 #[allow(non_upper_case_globals)]
 pub static mut datadog_formatted_session_id: [u8; 36] = [0u8; 36];
 
+/// cbindgen:ignore
 #[no_mangle]
 #[allow(non_upper_case_globals)]
 pub static mut datadog_formatted_root_session_id: [u8; 36] = [0u8; 36];
 
+/// cbindgen:ignore
 #[no_mangle]
 #[allow(non_upper_case_globals)]
 pub static mut datadog_formatted_parent_session_id: [u8; 36] = [0u8; 36];
@@ -157,7 +198,7 @@ pub unsafe extern "C" fn datadog_generate_session_id() {
 
 #[no_mangle]
 pub extern "C" fn datadog_format_runtime_id(buf: &mut [u8; 36]) {
-    // Safety: datadog_runtime_id is only supposed to be mutated from single-
+    // SAFETY: datadog_runtime_id is only supposed to be mutated from single-
     // threaded contexts, so reads should always be safe.
     unsafe { datadog_runtime_id.as_hyphenated().encode_lower(buf) };
 }
@@ -192,7 +233,7 @@ pub extern "C" fn datadog_publish_otel_process_context(process_tags: CharSlice<'
     use libdd_library_config::tracer_metadata::{ThreadLocalMetadata, TracerMetadata};
 
     let metadata = TracerMetadata {
-        // Safety: the runtime ID is only mutated from single-threaded contexts.
+        // SAFETY: the runtime ID is only mutated from single-threaded contexts.
         runtime_id: Some(unsafe { datadog_runtime_id.as_hyphenated().to_string() }),
         tracer_language: "php".to_owned(),
         tracer_version: include_str!("../VERSION").trim().to_owned(),
@@ -365,16 +406,16 @@ pub unsafe extern "C" fn datadog_crashtracker_init(
         let mut builder = CrashtrackerConfiguration::builder()
             .collect_all_threads(true)
             .timeout(std::time::Duration::from_millis(5000))
-            .endpoint_use_system_resolver(endpoint.use_system_resolver)
-            .endpoint_url(&endpoint.url.to_string());
-        if let Some(api_key) = endpoint.api_key.as_deref() {
+            .endpoint_use_system_resolver(endpoint.use_system_resolver())
+            .endpoint_url(&endpoint.url().to_string());
+        if let Some(api_key) = endpoint.api_key() {
             builder = builder.endpoint_api_key(api_key);
         }
-        if let Some(test_token) = endpoint.test_token.as_deref() {
+        if let Some(test_token) = endpoint.test_token() {
             builder = builder.endpoint_test_token(test_token);
         }
-        if endpoint.timeout_ms != 0 {
-            builder = builder.endpoint_timeout_ms(endpoint.timeout_ms);
+        if endpoint.timeout_ms() != 0 {
+            builder = builder.endpoint_timeout_ms(endpoint.timeout_ms());
         }
 
         #[cfg(target_os = "linux")]
@@ -525,8 +566,8 @@ pub extern "C" fn ddog_endpoint_set_test_token_if_changed(
     token: CharSlice,
 ) {
     let new_token = token.to_utf8_lossy();
-    let unchanged = match &endpoint.test_token {
-        Some(current) => current.as_ref() == new_token.as_ref(),
+    let unchanged = match endpoint.test_token() {
+        Some(current) => current == new_token.as_ref(),
         None => new_token.is_empty(),
     };
 
@@ -534,11 +575,11 @@ pub extern "C" fn ddog_endpoint_set_test_token_if_changed(
         return;
     }
 
-    endpoint.test_token = if new_token.is_empty() {
+    endpoint.set_test_token(if new_token.is_empty() {
         None
     } else {
         Some(Cow::Owned(new_token.into_owned()))
-    };
+    });
 }
 
 #[no_mangle]

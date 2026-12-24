@@ -1537,21 +1537,224 @@ static zend_long dd_zval_convert_index(zval *zvp, bool *success) {
     }
 }
 
-static inline int dd_eval_cmp(struct ddog_IntermediateValue a, struct ddog_IntermediateValue b) {
+#if PHP_VERSION_ID >= 80400
+static int dd_compare_zvals_no_lazy_init(const void *pa, const void *pb);
+
+static bool dd_ht_has_lazy_props(HashTable *ht) {
+    zval *zv;
+    ZEND_HASH_FOREACH_VAL(ht, zv) {
+        if (Z_TYPE_P(zv) == IS_INDIRECT && (Z_PROP_FLAG_P(Z_INDIRECT_P(zv)) & IS_PROP_LAZY)) {
+            return true;
+        }
+    } ZEND_HASH_FOREACH_END();
+    return false;
+}
+
+static inline bool dd_compare_aborted(void) {
+    if (UNEXPECTED(DDTRACE_G(debugger_capture_timed_out))) {
+        return true;
+    }
+#ifdef ZEND_CHECK_STACK_LIMIT
+    return UNEXPECTED(zend_call_stack_overflowed(EG(stack_limit)));
+#else
+    return false;
+#endif
+}
+
+static int dd_compare_tables_no_lazy_init(HashTable *ht1, HashTable *ht2) {
+    if (ht1 == ht2) {
+        return 0;
+    }
+    if (!ht1 || !ht2 || UNEXPECTED(GC_IS_RECURSIVE(ht1)) || dd_compare_aborted()) {
+        return ZEND_UNCOMPARABLE;
+    }
+    GC_TRY_ADDREF(ht1);
+    GC_TRY_ADDREF(ht2);
+    int ret = zend_hash_compare(ht1, ht2, dd_compare_zvals_no_lazy_init, false);
+    if (!(GC_FLAGS(ht1) & GC_IMMUTABLE)) {
+        GC_DTOR_NO_REF(ht1);
+    }
+    if (!(GC_FLAGS(ht2) & GC_IMMUTABLE)) {
+        GC_DTOR_NO_REF(ht2);
+    }
+    return ret;
+}
+
+static int dd_compare_zvals_no_lazy_init(const void *pa, const void *pb) {
+    zval *op1 = (zval *)pa;
+    zval *op2 = (zval *)pb;
+    ZVAL_DEREF(op1);
+    ZVAL_DEREF(op2);
+
+    bool object1 = Z_TYPE_P(op1) == IS_OBJECT;
+    bool object2 = Z_TYPE_P(op2) == IS_OBJECT;
+    if (object1 != object2) {
+        // Avoid object casting, which may lead to notices
+        return object1 - object2;
+    }
+
+    if (Z_TYPE_P(op1) == IS_ARRAY && Z_TYPE_P(op2) == IS_ARRAY) {
+        return dd_compare_tables_no_lazy_init(Z_ARRVAL_P(op1), Z_ARRVAL_P(op2));
+    }
+
+    if (object1) {
+        if (dd_compare_aborted()) {
+            return ZEND_UNCOMPARABLE;
+        }
+        zend_object *zobj1 = Z_OBJ_P(op1);
+        zend_object *zobj2 = Z_OBJ_P(op2);
+        if (zobj1 == zobj2) {
+            return 0;
+        }
+        if (zobj1->handlers->compare != zend_std_compare_objects || zobj2->handlers->compare != zend_std_compare_objects) {
+            // Internal classes with custom compare handlers cannot be lazy.
+            return zend_compare(op1, op2);
+        }
+        if (zobj1->ce != zobj2->ce) {
+            return ZEND_UNCOMPARABLE;
+        }
+        if (!zobj1->properties && !zobj2->properties
+                && !zend_object_is_lazy(zobj1) && !zend_object_is_lazy(zobj2)) {
+            if (!zobj1->ce->default_properties_count) {
+                return 0;
+            }
+            if (UNEXPECTED(GC_IS_RECURSIVE(zobj1))) {
+                return ZEND_UNCOMPARABLE;
+            }
+            GC_PROTECT_RECURSION(zobj1);
+            GC_ADDREF(zobj1);
+            GC_ADDREF(zobj2);
+            int ret = 0;
+            for (int i = 0; i < zobj1->ce->default_properties_count; i++) {
+                zend_property_info *info = zobj1->ce->properties_info_table[i];
+                if (!info) {
+                    continue;
+                }
+                zval *p1 = OBJ_PROP(zobj1, info->offset);
+                zval *p2 = OBJ_PROP(zobj2, info->offset);
+                if (Z_TYPE_P(p1) != IS_UNDEF) {
+                    if (Z_TYPE_P(p2) != IS_UNDEF) {
+                        ret = dd_compare_zvals_no_lazy_init(p1, p2);
+                        if (ret != 0) {
+                            break;
+                        }
+                    } else {
+                        ret = 1;
+                        break;
+                    }
+                } else if (Z_TYPE_P(p2) != IS_UNDEF) {
+                    ret = 1;
+                    break;
+                }
+            }
+            GC_UNPROTECT_RECURSION(zobj1);
+            OBJ_RELEASE(zobj1);
+            OBJ_RELEASE(zobj2);
+            return ret;
+        }
+        // Don't initialize uninitialized lazy objects (and don't report two distinct unloaded objects as equal).
+        if ((!zend_lazy_object_initialized(zobj1) && !(zend_object_is_lazy_proxy(zobj2) && zend_lazy_object_initialized(zobj2)))
+                || (!zend_lazy_object_initialized(zobj2) && !(zend_object_is_lazy_proxy(zobj1) && zend_lazy_object_initialized(zobj1)))) {
+            return ZEND_UNCOMPARABLE;
+        }
+        GC_ADDREF(zobj1);
+        GC_ADDREF(zobj2);
+        HashTable *ht1 = NULL, *ht2 = NULL;
+        if (zend_object_is_lazy(zobj1)) {
+            ht1 = zend_get_properties_no_lazy_init(zobj1);
+            if (!ht1 || (dd_ht_has_lazy_props(ht1) && !zend_object_is_lazy(zobj2))) {
+                OBJ_RELEASE(zobj1);
+                OBJ_RELEASE(zobj2);
+                return ZEND_UNCOMPARABLE;
+            }
+        }
+        if (zend_object_is_lazy(zobj2)) {
+            ht2 = zend_get_properties_no_lazy_init(zobj2);
+            if (!ht2 || (dd_ht_has_lazy_props(ht2) && !zend_object_is_lazy(zobj1))) {
+                OBJ_RELEASE(zobj1);
+                OBJ_RELEASE(zobj2);
+                return ZEND_UNCOMPARABLE;
+            }
+        }
+        if (!ht1) {
+            ht1 = zend_get_properties_no_lazy_init(zobj1);
+        }
+        if (!ht2) {
+            ht2 = zend_get_properties_no_lazy_init(zobj2);
+        }
+        int ret;
+        if (ht1 == ht2) {
+            ret = 0;
+        } else if (!ht1 || !ht2 || dd_ht_has_lazy_props(ht1) || dd_ht_has_lazy_props(ht2)) {
+            ret = ZEND_UNCOMPARABLE;
+        } else {
+            ret = dd_compare_tables_no_lazy_init(ht1, ht2);
+        }
+        OBJ_RELEASE(zobj1);
+        OBJ_RELEASE(zobj2);
+        return ret;
+    }
+
+    return zend_compare(op1, op2);
+}
+#endif
+
+static int dd_eval_cmp(struct ddog_IntermediateValue a, struct ddog_IntermediateValue b) {
     zval zva, zvb;
     dd_intermediate_to_zval(a, &zva);
     dd_intermediate_to_zval(b, &zvb);
 
-    bool objectA = Z_TYPE(zva) == IS_OBJECT || (Z_TYPE(zva) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zva)) == IS_OBJECT);
-    bool objectB = Z_TYPE(zvb) == IS_OBJECT || (Z_TYPE(zvb) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zvb)) == IS_OBJECT);
+    // Suppress comparison exceptions/warnings (e.g. incomplete DateTime objects) without opening a ZAI sandbox, so
+    // fatal E_ERROR bailouts on PHP < 8.4 neither leave zai_sandbox_active incremented nor resume corrupted state.
+    zai_exception_state exception_state;
+    zend_error_handling error_handling;
+    zai_sandbox_exception_state_backup(&exception_state);
+    zend_replace_error_handling(EH_THROW, NULL, &error_handling);
 
-    int ret;
-    if (objectA != objectB) {
-        // Avoid object casting, which may lead to notices
-        ret = objectA - objectB;
-    } else {
-        ret = zend_compare(&zva, &zvb);
+    volatile int ret = 1;
+    volatile bool bailed = false;
+    zend_try {
+#if PHP_VERSION_ID >= 80400
+        ret = dd_compare_zvals_no_lazy_init(&zva, &zvb);
+#else
+        bool objectA = Z_TYPE(zva) == IS_OBJECT || (Z_TYPE(zva) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zva)) == IS_OBJECT);
+        bool objectB = Z_TYPE(zvb) == IS_OBJECT || (Z_TYPE(zvb) == IS_REFERENCE && Z_TYPE_P(Z_REFVAL(zvb)) == IS_OBJECT);
+
+        if (objectA != objectB) {
+            // Avoid object casting, which may lead to notices
+            ret = objectA - objectB;
+        } else {
+            ret = zend_compare(&zva, &zvb);
+        }
+#endif
+    } zend_catch {
+        bailed = true;
+    } zend_end_try();
+
+    zend_restore_error_handling(&error_handling);
+    if (UNEXPECTED(bailed)) {
+        zend_try {
+            if (EG(exception)) {
+                zend_clear_exception();
+            }
+            if (exception_state.exception) {
+                OBJ_RELEASE(exception_state.exception);
+#if PHP_VERSION_ID < 80600
+                if (exception_state.prev_exception) {
+                    OBJ_RELEASE(exception_state.prev_exception);
+                }
+#endif
+            }
+            zval_ptr_dtor(&zva);
+            zval_ptr_dtor(&zvb);
+        } zend_end_try();
+        zend_bailout();
     }
+
+    if (EG(exception)) {
+        ret = 1; // uncomparable
+    }
+    zai_sandbox_exception_state_restore(&exception_state);
 
     zval_ptr_dtor(&zva);
     zval_ptr_dtor(&zvb);
@@ -1684,6 +1887,32 @@ static const void *dd_eval_fetch_nested(void *ctx, const void *container_ptr, st
             } else {
                 return ddog_EVALUATOR_RESULT_INVALID;
             }
+#if PHP_VERSION_ID >= 80400
+            if (zend_object_is_lazy(Z_OBJ_P(container))) {
+                // Never run an initializer: read only the properties that already exist (for an initialized proxy, those of
+                // its real instance, which may have been reset to lazy since).
+                HashTable *ht = zend_get_properties_no_lazy_init(Z_OBJ_P(container));
+                zval *ret = zend_hash_find(ht, prop ? prop->name : prop_name);
+                if (!ret && prop && zend_object_is_lazy_proxy(Z_OBJ_P(container)) && zend_lazy_object_initialized(Z_OBJ_P(container))) {
+                    // An initialized proxy subclass may widen an inherited property's visibility, so the backing instance's
+                    // table can store it under an ancestor's mangled name (e.g. "\0*\0name" instead of "name").
+                    for (zend_class_entry *ce = Z_OBJCE_P(container)->parent; ce && !ret; ce = ce->parent) {
+                        zend_property_info *parent_prop = index.tag == DDOG_INTERMEDIATE_VALUE_STRING
+                            ? zend_hash_str_find_ptr(&ce->properties_info, index.string.ptr, index.string.len)
+                            : zend_hash_find_ptr(&ce->properties_info, Z_STR_P(dim));
+                        if (!parent_prop || (parent_prop->flags & ZEND_ACC_PRIVATE)) {
+                            break;
+                        }
+                        ret = zend_hash_find(ht, parent_prop->name);
+                    }
+                }
+                if (ret && Z_TYPE_P(ret) == IS_INDIRECT) {
+                    ret = Z_TYPE_P(Z_INDIRECT_P(ret)) != IS_UNDEF ? Z_INDIRECT_P(ret) : NULL;
+                }
+                zend_string_release(prop_name);
+                return ret;
+            }
+#endif
             zval rv;
             uint32_t *guard, orig_guard;
             if (Z_OBJCE_P(container)->ce_flags & ZEND_ACC_USE_GUARDS) {
@@ -1839,7 +2068,7 @@ static uintptr_t dd_eval_length(void *ctx, const void *zvp) {
                 EG(exception) = ex;
             }
 
-            return zend_array_count(Z_OBJPROP_P(zv));
+            return zend_array_count(ddtrace_get_properties_no_lazy_init(zv));
 
         case IS_STRING:
             return Z_STRLEN_P(zv);
@@ -1937,7 +2166,7 @@ static ddog_VoidCollection dd_eval_try_enumerate(void *ctx, const void *zvp) {
                 collection.count = idx;
                 return collection;
             }
-            values = Z_OBJPROP_P(zv);
+            values = ddtrace_get_properties_no_lazy_init(zv);
             break;
 
         default: ;
@@ -2090,7 +2319,7 @@ static void dd_stringify_zval(const zval *zv, smart_str *str, const ddog_Capture
 #else
                     zend_get_properties_for((zval *)zv, ZEND_PROP_PURPOSE_DEBUG)
 #endif
-                    : Z_OBJPROP_P(zv);
+                    : ddtrace_get_properties_no_lazy_init(zv);
             if (!ht) {  // e.g. SensitiveParameterValue exposes no properties
                 smart_str_appendc(str, '}');
                 break;
