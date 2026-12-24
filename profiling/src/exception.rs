@@ -2,7 +2,7 @@ use crate::profiling::profiler::Profiler;
 use crate::profiling::zend::{
     self, zend_execute_data, zend_generator, zval, InternalFunctionHandler,
 };
-use crate::profiling::{RefCellExt, RequestLocals};
+use crate::profiling::{RefCellExt, RequestLocals, PHP_REQUEST_ACTIVE};
 use log::{error, info};
 use rand::rngs::ThreadRng;
 use rand_distr::{Distribution, Poisson};
@@ -192,9 +192,15 @@ unsafe extern "C" fn exception_profiling_throw_exception_hook(
     #[cfg(feature = "debug_stats")]
     EXCEPTION_PROFILING_EXCEPTION_COUNT.fetch_add(1, Ordering::Relaxed);
 
-    // SAFETY: PHP invokes this exception hook on its thread while our module is active.
-    let exception_enabled = unsafe { RequestLocals::from_module_globals() }
-        .borrow_or_false(|locals| locals.system_settings().profiling_exception_enabled);
+    // The throw hook is installed at MINIT. Leave the thread's sampler
+    // uninitialized until a request has applied its worker's settings.
+    let request_active = PHP_REQUEST_ACTIVE
+        .try_with(|active| active.get())
+        .unwrap_or(false);
+    // SAFETY: An active request has initialized module globals on this PHP thread.
+    let exception_enabled = request_active
+        && unsafe { RequestLocals::from_module_globals() }
+            .borrow_or_false(|locals| locals.system_settings().profiling_exception_enabled);
 
     // Up to PHP 7.1, when PHP propagated exceptions up the call stack, it would re-throw them.
     // This process involved calling this hook for each stack frame or try...catch block it

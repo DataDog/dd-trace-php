@@ -258,8 +258,8 @@ pub unsafe fn minit(settings: &SystemSettings) {
     let sampling_distance = settings.profiling_allocation_sampling_distance;
     ALLOCATION_PROFILING_INTERVAL.store(sampling_distance.get() as u64, Ordering::Relaxed);
 
-    // SAFETY: called in minit.
-    unsafe { profiling_stats::minit(sampling_distance.into()) };
+    // SAFETY: MINIT runs after GINIT and before installing the allocation hooks.
+    unsafe { refresh_sampling_distance(sampling_distance.into()) };
 
     trace!("Memory allocation profiling initialized with a sampling distance of {sampling_distance} bytes.");
 }
@@ -267,9 +267,10 @@ pub unsafe fn minit(settings: &SystemSettings) {
 pub fn rinit() {
     // SAFETY: RINIT runs after GINIT on the owning PHP thread with live globals.
     let request_locals = unsafe { RequestLocals::from_module_globals() };
-    let (allocation_enabled, heap_live_enabled) = request_locals.try_with_borrow(|locals| {
+    let (sampling_distance, heap_live_enabled) = request_locals.try_with_borrow(|locals| {
+            let settings = locals.system_settings();
             (
-                locals.system_settings().profiling_allocation_enabled,
+                settings.profiling_allocation_enabled.then_some(settings.profiling_allocation_sampling_distance),
                 locals.profiling_experimental_heap_live_enabled,
             )
         })
@@ -277,12 +278,17 @@ pub fn rinit() {
             // Debug rather than error because this is every request, could
             // be very spammy.
             debug!("Allocation profiling rinit failed because it failed to borrow the request locals. Please report this to Datadog: {err}");
-            (false, false)
+            (None, false)
         });
 
-    if !allocation_enabled {
+    let Some(sampling_distance) = sampling_distance else {
         return;
-    }
+    };
+
+    // A worker can inherit the master's sampler but get a different distance
+    // from its pool. Refresh it without resetting the countdown every request.
+    // SAFETY: This thread's globals are live and its allocation hooks are still inactive.
+    unsafe { refresh_sampling_distance(sampling_distance.into()) };
 
     #[cfg(not(php_zend_mm_set_custom_handlers_ex))]
     allocation_le83::alloc_prof_rinit(heap_live_enabled);

@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
 import org.junit.jupiter.api.condition.EnabledIf
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty
 import org.testcontainers.containers.Container.ExecResult
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
@@ -38,10 +39,8 @@ import static org.junit.jupiter.api.Assertions.assertAll
  * master (opcache.preload_user=root, so on PHP 8.3+ preloading runs inside the
  * master) and inherited by the www-data workers FPM forks with fork().
  *
- * Each test first runs a control phase without preloading, which checks that
- * the check itself works, then the same steps with preloading. Both phases
- * assert the correct behaviour: workers behave as if the master had not run
- * a request.
+ * Most tests exercise worker behavior with and without preloading. The
+ * profiler test checks that worker pool settings apply after preload.
  */
 @Testcontainers
 @Slf4j
@@ -90,6 +89,7 @@ class PreloadMasterForkTests {
         exec("""
             set -e
             printf '<?php\\nclass PreloadedByFpmMaster {}\\ntouch("${PRELOAD_MARKER}");\\n' > ${PRELOAD_SCRIPT}
+            printf '%s\\n' 'if (getenv("TEST_PRELOAD_THROW")) { try { throw new Exception(); } catch (Exception \$e) {} }' >> ${PRELOAD_SCRIPT}
             cp /etc/php/php.ini ${NO_PRELOAD_INI}
             printf '${opcacheLine}opcache.enable=1\\n' >> ${NO_PRELOAD_INI}
             cp ${NO_PRELOAD_INI} ${PRELOAD_INI}
@@ -284,15 +284,53 @@ class PreloadMasterForkTests {
         }
     }
 
+    @Test
+    @Order(7)
+    @EnabledIfSystemProperty(named = 'WITH_PROFILER', matches = 'true')
+    void 'profiling samples at the worker pool distances after preloading'() {
+        fpm.setPoolValue('pm.max_children', '1')
+        exec("""rm -f ${PRELOAD_MARKER}
+                printf '%s\\n' 'env[DD_PROFILING_ALLOCATION_SAMPLING_DISTANCE] = 1' \
+                'env[DD_PROFILING_EXCEPTION_SAMPLING_DISTANCE] = 1' >> ${PhpFpm.POOL_CONF}""")
+        // The profiler keeps a copy of the master's stderr across daemonization.
+        String profilerLog = '/tmp/logs/preload_profiler.log'
+        int launchRc = launchFpm([
+                TEST_PRELOAD_THROW                       : '1',
+                DD_TRACE_ENABLED                         : '0',
+                DD_PROFILING_ENABLED                     : '1',
+                DD_PROFILING_LOG_LEVEL                   : 'trace',
+                DD_PROFILING_ALLOCATION_SAMPLING_DISTANCE: '1073741824',
+                DD_PROFILING_EXCEPTION_SAMPLING_DISTANCE : '100',
+        ], PRELOAD_INI.replace('.ini', '_no_appsec.ini'), 15, profilerLog)
+        assert launchRc == 0: "FPM launch failed: ${exec("cat ${profilerLog}").stdout}"
+        exec("test -e ${PRELOAD_MARKER}")
+
+        HttpResponse<String> response = CONTAINER.httpClient.send(
+                CONTAINER.buildReq('/preload_fork_samples.php').timeout(Duration.ofSeconds(30)).GET().build(), ofString())
+        assert response.statusCode() == 200
+        assert response.body().trim() == '1/1': "worker sampling distances: ${response.body()}"
+
+        // At distance 1, nearly all allocations and about half the exceptions are sampled.
+        List<Integer> counts = exec('''awk '
+            /Sent stack sample.* bytes allocated/ { allocations++ }
+            /Sent stack sample.* with Exception PreloadSamplerWorkerException/ { exceptions++ }
+            END { print allocations+0, exceptions+0 }
+        ' ''' + profilerLog).stdout.tokenize()*.toInteger()
+        assertAll(
+                { assert counts[0] >= 512: "expected allocation samples at distance 1, got ${counts[0]}" },
+                { assert counts[1] >= 250: "expected exception samples at distance 1, got ${counts[1]}" })
+    }
+
     // Starts FPM like PhpFpm.restart, but kills the launching process after
     // timeoutSec, as it may not return. Returns its exit code (137: killed).
-    private static int launchFpm(Map<String, String> env, String ini, int timeoutSec) {
+    private static int launchFpm(Map<String, String> env, String ini, int timeoutSec, String stderrFile = null) {
         exec('pkill -9 -f "[d]atadog-ipc-helper" || true; ' +
                 ': > /tmp/logs/php_fpm_error.log; : > /tmp/logs/sidecar.log; ' +
                 ': > /tmp/logs/appsec.log; : > /tmp/logs/php_error.log')
         String exports = env.collect { k, v -> "export ${k}=${v};" }.join(' ')
+        String redirect = stderrFile ? "2>${stderrFile}" : ''
         ExecResult res = exec("kill -9 \$(pgrep php-fpm) 2>/dev/null; sleep 0.2; ${exports} " +
-                "timeout -s KILL ${timeoutSec} php-fpm -y ${PhpFpm.FPM_CONF} -c ${ini}; echo \$?")
+                "timeout -s KILL ${timeoutSec} php-fpm -y ${PhpFpm.FPM_CONF} -c ${ini} ${redirect}; echo \$?")
         CONTAINER.clearTraces()
         res.stdout.readLines().last().trim() as int
     }
