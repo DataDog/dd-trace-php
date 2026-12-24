@@ -311,9 +311,12 @@ class PreloadMasterForkTests {
         assert response.body().trim() == '1/1': "worker sampling distances: ${response.body()}"
 
         // At distance 1, nearly all allocations and about half the exceptions are sampled.
+        // Count selected samples even when the profiler queue is full.
         List<Integer> counts = exec('''awk '
-            /Sent stack sample.* bytes allocated/ { allocations++ }
-            /Sent stack sample.* with Exception PreloadSamplerWorkerException/ { exceptions++ }
+            /Sent stack sample/ || /Failed to send stack sample.*: sending on a full channel$/ {
+                if (/ bytes allocated/) allocations++
+                if (/ with Exception PreloadSamplerWorkerException /) exceptions++
+            }
             END { print allocations+0, exceptions+0 }
         ' ''' + profilerLog).stdout.tokenize()*.toInteger()
         assertAll(
