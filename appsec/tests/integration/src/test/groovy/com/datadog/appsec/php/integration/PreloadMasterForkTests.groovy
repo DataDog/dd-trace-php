@@ -125,7 +125,7 @@ class PreloadMasterForkTests {
         exec("""printf '%s\\n' 'env[DD_ENV] = pool-env' 'php_admin_value[datadog.version] = pool-ver' \
                 >> ${PhpFpm.POOL_CONF}""")
         [false, true].each { boolean preload ->
-            startFpm(preload, false)
+            startFpm(preload: preload, warmup: false)
             def responses = concurrentRequests(WORKERS, WORKERS, '/preload_fork_pid.php?sleep_ms=1000')
             assert responses.every { it.status == 200 }: "${phase(preload)}: failed requests: ${responses}"
             List<Trace> traces = collectTraces(WORKERS)
@@ -162,7 +162,7 @@ class PreloadMasterForkTests {
     @Order(2)
     void 'workers open their own sidecar connections under their own user'() {
         [false, true].each { boolean preload ->
-            startFpm(preload, false)
+            startFpm(preload: preload, warmup: false)
             String master = masterPid()
             List<Set<String>> before = seqSocketOwners()
             Set<String> rootSidecars = sidecarPids().findAll { processUid(it) == '0' }
@@ -200,7 +200,7 @@ class PreloadMasterForkTests {
     @Order(3)
     void 'worker crashes reach the agent'() {
         [false, true].each { boolean preload ->
-            startFpm(preload)
+            startFpm(preload: preload)
             String pid = crashWorker()
             assert waitForCrashReport(30): "${phase(preload)}: no crash report for worker ${pid}"
         }
@@ -215,7 +215,7 @@ class PreloadMasterForkTests {
         [false, true].each { boolean preload ->
             // With AppSec on, the first AppSec request of each worker times out
             // on the inherited connection and moves the worker to its own one.
-            startFpm(preload, true, false)
+            startFpm(preload: preload, appsec: false)
             // Let the warm-up request's metrics flush (heartbeat: 10 s).
             Thread.sleep(12_000)
             CONTAINER.drainTelemetry(500)
@@ -251,7 +251,7 @@ class PreloadMasterForkTests {
         fpm.setPoolValue('pm.max_children', workers as String)
         fpm.setPoolValue('pm.max_requests', '5')
         [false, true].each { boolean preload ->
-            startFpm(preload)
+            startFpm(preload: preload)
             // Rule ua0-600-56x of /etc/recommended.json blocks this user agent.
             List<Map<String, Object>> results = concurrentRequests(40, workers, '/hello.php',
                     ['User-Agent': 'dd-test-scanner-log-block'])
@@ -337,7 +337,10 @@ class PreloadMasterForkTests {
 
     // Restarts FPM from scratch and checks that the preload script ran only
     // when preloading was enabled. With warmup, one request is served first.
-    private static void startFpm(boolean preload, boolean warmup = true, boolean appsec = true) {
+    private static void startFpm(Map<String, Boolean> options) {
+        boolean preload = options.preload
+        boolean warmup = options.getOrDefault('warmup', true)
+        boolean appsec = options.getOrDefault('appsec', true)
         exec('pkill -9 -f "[d]atadog-ipc-helper" || true; ' +
                 "rm -f ${PRELOAD_MARKER}; " +
                 ': > /tmp/logs/php_fpm_error.log; : > /tmp/logs/sidecar.log; ' +
