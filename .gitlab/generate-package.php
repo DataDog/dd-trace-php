@@ -432,8 +432,8 @@ foreach ($build_platforms as $platform) {
     KUBERNETES_MEMORY_LIMIT: 16Gi
   before_script:
 <?php unset_dd_runner_env_vars() ?>
-    - sudo env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update -qq || exit 75
-    - sudo env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y --no-install-recommends gcc g++ rpm pigz || exit 75
+    - <?= apt_get_retry("update -qq") ?>
+    - <?= apt_get_retry("install -y --no-install-recommends gcc g++ rpm pigz") ?>
   script:
     - switch-php nts
     - HTTPBIN_HOSTNAME=httpbin-integration HTTPBIN_PORT=8080 DATADOG_HAVE_DEV_ENV=1 tooling/bin/pecl-offline-vendored-build ./pecl/datadog_trace-*.tgz
