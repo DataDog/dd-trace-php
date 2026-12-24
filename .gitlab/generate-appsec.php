@@ -74,7 +74,7 @@ stages:
     - when: on_success
   before_script:
 <?php unset_dd_runner_env_vars() ?>
-    - sudo apt install -y clang-tidy-21 libc++-21-dev libc++abi-21-dev
+    - sudo env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y clang-tidy-21 libc++-21-dev libc++abi-21-dev || exit 75
     - mkdir -p appsec/build boost-cache boost-cache
   cache:
     - key: "appsec boost cache"
@@ -446,7 +446,8 @@ stages:
   script:
     - |
       echo "Installing dependencies"
-      sudo apt-get update && sudo apt-get install -y jq gcovr llvm-21 clang-21
+      sudo env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update -qq || exit 75
+      sudo env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y jq gcovr llvm-21 clang-21 || exit 75
     - cd appsec/build
     - |
       ../../.gitlab/run-with-retryable-download.sh cmake .. -DCMAKE_BUILD_TYPE=Debug -DDD_APPSEC_ENABLE_COVERAGE=ON \
@@ -578,7 +579,7 @@ stages:
     KUBERNETES_MEMORY_LIMIT: 10Gi
     ARCH: amd64
   script:
-    - sudo apt install -y clang-format-21
+    - sudo env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y clang-format-21 || exit 75
     - cd appsec/build
     - |
       cmake .. -DCMAKE_BUILD_TYPE=Debug -DDD_APPSEC_ENABLE_COVERAGE=OFF \

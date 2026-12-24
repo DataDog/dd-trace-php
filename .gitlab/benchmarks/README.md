@@ -283,5 +283,3 @@ runners), so a faithful local run needs a comparable machine.
   `php/laravel-realworld` branch of
   [benchmarking-platform](https://github.com/DataDog/benchmarking-platform)
   and in [apm-sdks-benchmarks](https://github.com/DataDog/apm-sdks-benchmarks/tree/main/.gitlab).
-- `dsm-throughput`: steps live in the `php/data-streams-monitoring` branch of
-  benchmarking-platform.
