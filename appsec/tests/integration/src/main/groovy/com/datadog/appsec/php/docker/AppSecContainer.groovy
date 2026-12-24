@@ -584,10 +584,13 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
                 cmd.hostConfig.withCapAdd(com.github.dockerjava.api.model.Capability.SYS_PTRACE)
             }
         } else {
-            def tracerVol = System.getProperty('USE_CMAKE')
-                ? "php-tracer-cmake-$phpVersion-$artifactVariant"
-                : "php-tracer-$phpVersion-$artifactVariant"
-            addVolumeMount(tracerVol, '/project/tmp')
+            String tracerVol = 'php-tracer'
+            if (System.getProperty('WITH_PROFILER')) {
+                tracerVol += '-profiler'
+            } else if (System.getProperty('USE_CMAKE')) {
+                tracerVol += '-cmake'
+            }
+            addVolumeMount("$tracerVol-$phpVersion-$artifactVariant", '/project/tmp')
         }
         withEnv 'RUST_BACKTRACE', '1'
 

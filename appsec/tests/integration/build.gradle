@@ -320,7 +320,9 @@ def buildRunInDockerTask = { Map options ->
                     'docker', 'run', '--init', '--rm',
                     '--entrypoint', options.get('entrypoint', '/bin/bash'),
             ]
-            if (!options.get('runAsRoot', false)) {
+            if (options.get('runAsRoot', false)) {
+                commandLine.addAll(['--user', '0'])
+            } else {
                 commandLine.addAll(['--user', uuid, '-e', 'HOME=/tmp'])
             }
             if (System.getenv('GITLAB_CI') != null) {
@@ -917,6 +919,43 @@ def runMainTask = { String phpVersion, String variant ->
     }
 }
 
+def buildTracerWithProfilerTask = { String version, String variant ->
+    String volume = 'php-tracer-profiler'
+    buildRunInDockerTask(
+            baseName: 'buildTracerWithProfiler',
+            externalImage: "datadog/dd-trace-ci:php-${version}_bookworm-17",
+            version: version,
+            variant: variant,
+            runAsRoot: true,
+            needsTracer: false,
+            needsBoostCache: false,
+            needsCargoCache: false,
+            description: 'Build tracer with AppSec and profiling',
+            inputs: [
+                    dirs: ['../../../ext', '../../../m4', '../../src', '../../../src/dogstatsd',
+                           '../../../tracer', '../../../components', '../../../components-rs',
+                           '../../../zend_abstract_interface', '../../../libdatadog', '../../../profiling',
+                           '../../helper-rust', '../../../sidecar', '../../third_party/libddwaf-rust'],
+                    files: ['../../../Cargo.toml', '../../../Cargo.lock', '../../../rust-toolchain.toml',
+                            '../../../Makefile', '../../../VERSION', '../../../compile_rust.sh',
+                            '../../../config.m4', '../../../ddtrace-extension-linux.sym',
+                            '../../../ddtrace-extension.sym', '../../recommended.json'],
+            ],
+            outputs: [volume: volume, files: ['build_extension/modules/ddtrace.so']],
+            volumes: [
+                    ("${volume}-${version}-${variant}"): [mountPoint: '/project/tmp'],
+                    'php-tracer-cargo-cache': [mountPoint: '/rust/cargo/registry'],
+                    'php-tracer-cargo-cache-git': [mountPoint: '/rust/cargo/git'],
+            ],
+            command: ['-e', '-c', """
+                switch-php ${variant == 'debug' ? 'debug' : 'nts'}
+                cd /project
+                RUST_DEBUG_BUILD=1 make -j"\$(nproc)" \\
+                    EXTRA_CONFIGURE_OPTIONS="--enable-ddtrace-appsec --enable-ddtrace-profiling"
+            """],
+    )
+}
+
 (testMatrix + [
         ['8.5', 'release-musl'],
         ['8.5', 'release-zts-musl'],
@@ -926,6 +965,12 @@ def runMainTask = { String phpVersion, String variant ->
 
     def isMusl = variant =~ /\bmusl\b/
     def isMuslZts = isMusl && variant.contains('zts')
+    int versionNumber = phpVersion.tokenize('.').inject(0) { number, part -> number * 100 + part.toInteger() }
+    boolean withProfiler = project.hasProperty('withProfiler') && versionNumber >= 803 &&
+            (variant in ['release', 'debug'])
+    if (withProfiler) {
+        buildTracerWithProfilerTask(phpVersion, variant)
+    }
 
     if (!isMusl) {
         buildTracerTask(phpVersion, variant)
@@ -972,14 +1017,16 @@ def runMainTask = { String phpVersion, String variant ->
         if (!project.hasProperty("floatingImageTags")) {
             it.systemProperty 'TAG_MAPPINGS', "$rootDir/gradle/tag_mappings.gradle"
         }
-        if (project.hasProperty('useCmake')) {
+        if (withProfiler) {
+            it.systemProperty 'WITH_PROFILER', 'true'
+        } else if (project.hasProperty('useCmake')) {
             it.systemProperty 'USE_CMAKE', 'true'
         }
 
         String artifactVariant = portableBuildVariant(variant)
-        dependsOn project.hasProperty('useCmake') ?
-                "buildTracerCmake-${phpVersion}-${artifactVariant}" :
-                "buildTracer-${phpVersion}-${artifactVariant}"
+        String buildTask = withProfiler ? 'buildTracerWithProfiler' :
+                (project.hasProperty('useCmake') ? 'buildTracerCmake' : 'buildTracer')
+        dependsOn "${buildTask}-${phpVersion}-${artifactVariant}"
 
         if (phpVersion in ['7.0', '7.1']) {
             dependsOn downloadComposerOld
