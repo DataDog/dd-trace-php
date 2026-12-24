@@ -133,6 +133,7 @@ static void dd_observe_fiber_switch(zend_fiber_context *from, zend_fiber_context
 
     from->reserved[dd_resource_handle] = DDTRACE_G(active_stack);
     DDTRACE_G(active_stack) = to_stack;
+    DDTRACE_G(current_fiber_context) = to == EG(main_fiber_context) ? NULL : to;
 #ifdef __linux__
     ddtrace_otel_attach_stack(to_stack);
 #endif
