@@ -252,7 +252,7 @@ analyze-and-create-pr:
     - *llmval_setup_only
     - if: $SCHEDULED_LIBDATADOG_LATEST == "true"
       when: always
-    - if: '$CI_COMMIT_BRANCH == "bot/libdatadog-latest" && $CI_COMMIT_AUTHOR =~ /github-actions\[bot\]/ && $CI_COMMIT_MESSAGE !~ /\[no-ci-feedback\]/'
+    - if: '$CI_COMMIT_BRANCH == "bot/libdatadog-latest" && $CI_COMMIT_AUTHOR =~ /dd-octo-sts\[bot\]/ && $CI_COMMIT_MESSAGE !~ /\[no-ci-feedback\]/'
       when: always
     - when: never
   needs:
