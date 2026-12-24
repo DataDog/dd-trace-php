@@ -37,6 +37,9 @@ jobs:
       - name: Update Test Dependencies
         run: make composer_tests_update
 
+      - name: Test PackageUpdater
+        run: php tests/tooling/test_package_updater.php
+
       - name: Update Latest Versions
         run: php tests/PackageUpdater.php
 
