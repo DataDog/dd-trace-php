@@ -1323,6 +1323,7 @@ endforeach;
   tags: [ "docker-in-docker:amd64" ]
   variables:
     RANDOMIZED_RESTRICT_PLATFORMS: centos7
+    RANDOMIZED_IMAGE_REPO: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci"
   needs:
     - job: "package extension (bundles): [amd64, x86_64-unknown-linux-gnu]"
       artifacts: true

@@ -7,14 +7,11 @@
     "config": {
         "allow-plugins": {
             "php-http/discovery": true
-        },
-        "audit": {
-            "block-insecure": false
         }
     },
     "require": {
         "elasticsearch/elasticsearch": "6.*",
-        "guzzlehttp/guzzle": "6.*",
+        "guzzlehttp/guzzle": "7.*",
         "datadog/dd-trace": "0.59.0"
     }
 }

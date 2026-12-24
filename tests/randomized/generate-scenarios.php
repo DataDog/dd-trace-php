@@ -156,16 +156,13 @@ function generateOne($scenarioSeed, array $restrictedPHPVersions, array $restric
     (new RequestTargetsGenerator())->generate("$scenarioFolder/vegeta-request-targets.txt", 2000, $skipApache);
     (new MakefileScenarioGenerator())->generate("$scenarioFolder/Makefile", $identifier);
     (new EnvFileGenerator())->generate("$scenarioFolder/.env", $identifier);
+    $imageRepo = getenv('RANDOMIZED_IMAGE_REPO') ?: ((getenv('DOCKER_MIRROR_PREFIX') ?: '') . 'datadog/dd-trace-ci');
     (new DockerComposeFileGenerator())->generate(
         "$scenarioFolder/docker-compose.yml",
         [
             'identifier' => $identifier,
             'scenario_folder' => $scenarioFolder,
-            'image' => getenv('GITLAB_CI') === 'true'
-                ? ($selectedOs == "centos7"
-                    ? "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-randomizedtests-centos7-$selectedPhpVersion-3"
-                    : "registry.ddbuild.io/images/mirror/datadog/dd-trace-ci:php-randomizedtests-$selectedOs-$selectedPhpVersion-2")
-                : "datadog/dd-trace-ci:php-randomizedtests-$selectedOs-$selectedPhpVersion" . ($selectedOs == "centos7" ? "-3" : "-2"),
+            'image' => "$imageRepo:php-randomizedtests-$selectedOs-$selectedPhpVersion-" . ($selectedOs == "centos7" ? 3 : 2),
             'php_version' => $selectedPhpVersion,
             'installation_method' => $selectedInstallationMethod,
             'project_root' => '../../../../',
