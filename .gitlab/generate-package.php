@@ -2332,7 +2332,9 @@ foreach ($arch_targets as $arch) {
     paths:
       - packages/datadog-setup.php
 
-# Runs on every non-default branch so system tests can be run against any (non-default) in-progress branch.
+# Manual on non-default branches until the dd-octo-sts GitHub App has org-level
+# write permission on ghcr.io/datadog/dd-trace-php/dd-library-php; triggering this
+# token job automatically runs "publish docker image for system tests" afterwards.
 "publish docker image for system tests (token)":
   stage: release
   # Mint the token as soon as the bundles the next job publishes exist, without waiting for earlier stages; no downloads.
@@ -2349,8 +2351,8 @@ foreach ($arch_targets as $arch) {
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: never
-    - when: on_success
-  allow_failure: true
+    - when: manual
+      allow_failure: true
   variables:
     GIT_STRATEGY: none
   script:
@@ -2389,7 +2391,8 @@ foreach ($arch_targets as $arch) {
     VERSIONS_URL="https://api.github.com/orgs/DataDog/packages/container/dd-trace-php%2Fdd-library-php/versions"
     GITHUB_TOKEN=$(<github_token_system_tests.txt)
 
-    apt-get update -qq && apt-get install -y -qq curl jq > /dev/null
+    DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update -qq || exit 75
+    DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y -qq --no-install-recommends curl jq > /dev/null || exit 75
 
     STATUS=$(curl -s --retry 5 --retry-delay 2 --retry-connrefused -o /tmp/pulls.json -w "%{http_code}" -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" \
         "https://api.github.com/repos/DataDog/dd-trace-php/pulls?head=DataDog:${CI_COMMIT_BRANCH}&state=open") || true
@@ -2416,7 +2419,11 @@ foreach ($arch_targets as $arch) {
     # delete any pre-existing image with the same tag so pushing with the same tag doesn't pile up untagged versions.
     echo "== Checking token and existing image tagged ${CI_COMMIT_REF_SLUG} =="
     STATUS=$(gh_api GET "$VERSIONS_URL")
-    if [ "$STATUS" != "200" ]; then
+    if [ "$STATUS" = "401" ] || [ "$STATUS" = "403" ]; then
+      echo "ERROR: token lacks GHCR org package permissions (HTTP ${STATUS}); aborting before image build:"
+      cat /tmp/resp.json
+      exit 1
+    elif [ "$STATUS" != "200" ]; then
       echo "WARNING: token check failed (HTTP ${STATUS}), skipping pre-delete:"; cat /tmp/resp.json
     else
       echo "Token OK (HTTP 200): listed package versions for dd-trace-php/dd-library-php"
