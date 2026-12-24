@@ -20,7 +20,7 @@ include:
   interruptible: false
 
 .on-master-or-nightly-benchmarks-or-release-on-success-and-not-interruptible: &on-master-or-nightly-benchmarks-or-release-on-success-and-not-interruptible
-  if: '($CI_COMMIT_REF_NAME == "master" && ($NIGHTLY_BENCHMARKS || $CI_PIPELINE_SOURCE != "schedule")) || $CI_COMMIT_REF_NAME =~ /^ddtrace-/'
+  if: '($CI_COMMIT_REF_NAME == "master" && ($NIGHTLY_BENCHMARKS || $CI_PARENT_PIPELINE_SOURCE != "schedule")) || $CI_COMMIT_REF_NAME =~ /^ddtrace-/'
   when: on_success
   interruptible: false
 
@@ -38,6 +38,13 @@ include:
 .macrobenchmarks-rules: &macrobenchmarks-rules
   - <<: *on-master-and-parent-pipeline-source-pipeline-on-success-and-not-interruptible
   - <<: *on-master-or-nightly-benchmarks-or-release-on-success-and-not-interruptible
+  - when: manual
+    allow_failure: true
+    interruptible: true
+
+.parallel-notify-slo-breaches-rules: &parallel-notify-slo-breaches-rules
+  - <<: *on-master-or-nightly-benchmarks-or-release-on-success-and-not-interruptible
+    when: always
   - when: manual
     allow_failure: true
     interruptible: true
@@ -88,6 +95,9 @@ php-laravel-realworld-parallel-check-slo-breaches:
 php-laravel-realworld-parallel-upload-results:
   rules: *macrobenchmarks-rules
 
+php-laravel-realworld-parallel-notify-slo-breaches:
+  rules: *parallel-notify-slo-breaches-rules
+
 php-symfony-realworld-parallel-generate-slos:
   rules: *macrobenchmarks-rules
 
@@ -97,6 +107,9 @@ php-symfony-realworld-parallel-check-slo-breaches:
 php-symfony-realworld-parallel-upload-results:
   rules: *macrobenchmarks-rules
 
+php-symfony-realworld-parallel-notify-slo-breaches:
+  rules: *parallel-notify-slo-breaches-rules
+
 php-wordpress-parallel-generate-slos:
   rules: *macrobenchmarks-rules
 
@@ -105,6 +118,9 @@ php-wordpress-parallel-check-slo-breaches:
 
 php-wordpress-parallel-upload-results:
   rules: *macrobenchmarks-rules
+
+php-wordpress-parallel-notify-slo-breaches:
+  rules: *parallel-notify-slo-breaches-rules
 
 variables:
   # Microbenchmarks CI image, consumed by the benchmark jobs below. Repin to the
@@ -148,14 +164,14 @@ workflow:
 
 .benchmarks-profiler-rules: &benchmarks-profiler-rules
   - <<: *on-master-and-parent-pipeline-source-pipeline-on-success-and-not-interruptible
-  - if: $CI_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME == "master"
+  - if: $CI_PARENT_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME == "master"
     changes:
       paths:
         - profiling/**/*
       compare_to: "master"
     when: on_success
     interruptible: false
-  - if: $CI_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME != "master"
+  - if: $CI_PARENT_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME != "master"
     changes:
       paths:
         - profiling/**/*
@@ -172,14 +188,14 @@ workflow:
 
 .benchmarks-appsec-rules: &benchmarks-appsec-rules
   - <<: *on-master-and-parent-pipeline-source-pipeline-on-success-and-not-interruptible
-  - if: $CI_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME == "master"
+  - if: $CI_PARENT_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME == "master"
     changes:
       paths:
         - appsec/src/**/*
       compare_to: "master"
     when: on_success
     interruptible: false
-  - if: $CI_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME != "master"
+  - if: $CI_PARENT_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME != "master"
     changes:
       paths:
         - appsec/src/**/*
@@ -196,10 +212,10 @@ workflow:
 
 .benchmarks-tracer-rules: &benchmarks-tracer-rules
   - <<: *on-master-and-parent-pipeline-source-pipeline-on-success-and-not-interruptible
-  - if: $CI_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME == "master"
+  - if: $CI_PARENT_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME == "master"
     when: on_success
     interruptible: false
-  - if: $CI_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME != "master"
+  - if: $CI_PARENT_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME != "master"
     when: on_success
     interruptible: true
   - if: $CI_COMMIT_REF_NAME == "master"
@@ -217,9 +233,8 @@ workflow:
 # notify-slo-breaches must use `when: always` so it fires even when
 # check-slo-breaches fails — a failure there means a breach was detected.
 .notify-slo-breaches-rules: &notify-slo-breaches-rules
-  - if: '($CI_COMMIT_REF_NAME == "master" && ($NIGHTLY_BENCHMARKS || $CI_PIPELINE_SOURCE != "schedule")) || $CI_COMMIT_REF_NAME =~ /^ddtrace-/'
+  - <<: *on-master-or-nightly-benchmarks-or-release-on-success-and-not-interruptible
     when: always
-    interruptible: false
   - interruptible: true
 
 .microbenchmarks:
@@ -447,7 +462,7 @@ benchmarks-upload-bp-api-profiler:
 # duration or memory on top of APM for either broker. Same methodology as the other tracers'
 # `<lang>/data-streams-monitoring` suites; see that branch's README.
 .benchmarks-dsm-rules: &benchmarks-dsm-rules
-  - if: $CI_PIPELINE_SOURCE != "schedule"
+  - if: $CI_PARENT_PIPELINE_SOURCE != "schedule"
     changes:
       paths:
         - src/DDTrace/Integrations/Kafka/**/*

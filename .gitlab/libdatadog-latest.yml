@@ -1,15 +1,14 @@
 stages:
   - analyze
+  - sync-cargo-lock
+  - create-pr
 
-"analyze and create pr":
+"analyze":
   stage: analyze
   image: registry.ddbuild.io/images/dd-octo-sts-ci-base:2025.06-1
   tags: ["arch:amd64"]
   timeout: 5h # large timeout because retries can sometimes take a long time
   when: always
-  id_tokens:
-    DDOCTOSTS_ID_TOKEN:
-      aud: dd-octo-sts
   before_script:
     - .gitlab/tag-pipeline-green-ci-excluded.sh
   script:
@@ -17,16 +16,17 @@ stages:
       set -xuo pipefail
       git config --global --add safe.directory "${CI_PROJECT_DIR}"
       git config --global --add safe.directory "${CI_PROJECT_DIR}/libdatadog"
-      git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-      git config --global user.name "github-actions[bot]"
+
+      mkdir -p tmp/artifacts/traces
 
       if [ "${LIBDATADOG_NO_CHANGES:-false}" = "true" ]; then
         echo "libdatadog is already at the latest commit — nothing to do."
+        touch tmp/skip_pipeline
         exit 0
       fi
 
       LIBDATADOG_SHA="${LIBDATADOG_OVERRIDE_SHA}"
-      LIBDATADOG_PINNED="${LIBDATADOG_PINNED_SHA}"
+      LIBDATADOG_PINNED="${LIBDATADOG_PINNED_SHA:-}"
       echo "libdatadog: ${LIBDATADOG_PINNED:0:8} → ${LIBDATADOG_SHA:0:8}"
 
       # Obtain a short-lived GitLab project access token (api + read_repository scope)
@@ -58,8 +58,6 @@ stages:
       set -x
       GITLAB_API="https://gitlab.ddbuild.io/api/v4"
 
-      mkdir -p tmp/artifacts/traces
-
       # The API calls below fail the job on errors, so give transient ones a few retries
       GITLAB_CURL_OPTS=(--retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 10 --max-time 60)
 
@@ -73,7 +71,7 @@ stages:
             "${GITLAB_API}/projects/${CI_PROJECT_ID}/pipelines/${child_id}/jobs?scope=failed&per_page=100&page=${page}" \
             | jq -ec 'if type == "array" then . else error("not a list") end') \
             || { echo "ERROR: could not list failed jobs of pipeline ${child_id}" >&2; return 1; }
-          page_failed=$(echo "${page_data}" | jq '[.[] | select(.status == "failed")]')
+          page_failed=$(echo "${page_data}" | jq '[.[] | select(.status == "failed" and .allow_failure != true)]')
           failed_jobs=$(jq -n --slurpfile a <(printf '%s' "${failed_jobs}") --slurpfile b <(printf '%s' "${page_failed}") '$a[0] + $b[0]')
           [ "$(echo "${page_data}" | jq 'length')" -lt 100 ] && break
         done
@@ -108,6 +106,17 @@ stages:
 
       echo "[]" > tmp/artifacts/all_failures.json
       : > tmp/artifacts/failed_pipelines.tsv
+
+      # Also collect failed jobs from the parent pipeline (e.g. libdatadog-preflight).
+      parent_failures=$(collect_failures "${PARENT_PIPELINE_ID}" "parent") || exit 1
+      parent_count=$(echo "${parent_failures}" | jq 'length')
+      if [ "${parent_count}" != "0" ]; then
+        echo ""
+        echo "=== parent (pipeline ${PARENT_PIPELINE_ID}) ==="
+        echo "  Failed jobs (${parent_count}):"
+        echo "${parent_failures}" | jq -r '.[] | "    - \(.name)"'
+        printf '%s\n' "${parent_failures}" > tmp/artifacts/all_failures.json
+      fi
 
       while IFS=$'\t' read -r child_id child_status trigger_name; do
         echo ""
@@ -157,6 +166,11 @@ stages:
           orig_id=$(echo "${job_json}" | jq -r '.id')
           trigger=$(echo "${job_json}" | jq -r '.trigger')
           name=$(echo "${job_json}"   | jq -r '.name')
+          if [ "${name}" = "libdatadog-preflight" ]; then
+            echo "  Skipping retry for deterministic compile gate: ${name} (counted as failed)"
+            echo "${job_json}" >> tmp/artifacts/unretried_jobs.jsonl
+            continue
+          fi
           new_job=$(curl -sf -X POST "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
             "${GITLAB_API}/projects/${CI_PROJECT_ID}/jobs/${orig_id}/retry" || echo "{}")
           new_id=$(echo "${new_job}" | jq -r '.id // empty')
@@ -210,18 +224,21 @@ stages:
       else
         BUILD_STATUS="✅ all passed"
       fi
+      printf '%s\n' "${BUILD_STATUS}" > tmp/build_status.txt
 
-      # Clone libdatadog at the tested SHA
-      git -C libdatadog checkout "${LIBDATADOG_SHA}"
-      (git -C libdatadog log --oneline "${LIBDATADOG_PINNED}..HEAD" 2>/dev/null | head -200 || git -C libdatadog log --oneline -100) > tmp/artifacts/libdatadog_changelog.txt
-
-      if [ "${BUILD_STATUS}" = "✅ all passed" ]; then
-        # Clean update: write a brief report and skip Claude
-        echo "All CI jobs passed — skipping Claude analysis."
-        printf '# libdatadog Integration Report\n\n## Overall status\n\n✅ Clean update — all CI jobs passed.\n\n## Build & test summary\n\nAll sub-pipelines (tracer, appsec, profiler, shared, package) passed.\nNo code changes required.\n\n## Non-trivial changes made\n\nNone.\n\n## Identified libdatadog issues\n\nNone.\n\n## Flaky / ignored failures\n\nNone.\n' > tmp/REPORT.md
+      # Fetch and check out libdatadog at the tested SHA
+      (cd libdatadog && { git fetch --depth=1 origin "${LIBDATADOG_SHA}" 2>/dev/null || git fetch origin "${LIBDATADOG_SHA}" 2>&1; }) || exit $?
+      (cd libdatadog && git checkout FETCH_HEAD) || exit $?
+      if [ -n "${LIBDATADOG_PINNED}" ] && git -C libdatadog rev-parse --verify -q "${LIBDATADOG_PINNED}^{commit}" >/dev/null; then
+        git -C libdatadog log --oneline -n 200 "${LIBDATADOG_PINNED}..HEAD"
       else
-        # Failures remain: download traces and run Claude
-        compile_keywords="compile build sidecar tracing profil appsec"
+        git -C libdatadog log --oneline -n 100
+      fi > tmp/artifacts/libdatadog_changelog.txt
+
+      # Download compile/preflight traces when failures remain
+      LOCK_ONLY_FAILURE=false
+      if [ "${BUILD_STATUS}" != "✅ all passed" ]; then
+        compile_keywords="compile build sidecar tracing profil appsec preflight"
         while IFS= read -r job_json; do
           job_name=$(echo "${job_json}" | jq -r '.name')
           job_id=$(echo "${job_json}"   | jq -r '.id')
@@ -243,6 +260,21 @@ stages:
           fi
         done < <(jq -c '.[]' tmp/artifacts/all_failures.json)
 
+        if [ "${TOTAL_FAILURES}" = "1" ] && [ ! -s tmp/artifacts/failed_pipelines.tsv ]; then
+          sole_job=$(jq -r '.[0].name' tmp/artifacts/all_failures.json)
+          if [ "${sole_job}" = "libdatadog-preflight" ] && grep -Eq '^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z [^ ]+ )?CARGO_LOCK_OUT_OF_DATE_ONLY:' tmp/artifacts/traces/*preflight*.txt 2>/dev/null; then
+            LOCK_ONLY_FAILURE=true
+          fi
+        fi
+      fi
+
+      if [ "${BUILD_STATUS}" = "✅ all passed" ]; then
+        echo "All CI jobs passed — skipping Claude analysis."
+        printf '# libdatadog Integration Report\n\n## Overall status\n\n✅ Clean update — all CI jobs passed.\n\n## Build & test summary\n\nAll sub-pipelines (tracer, appsec, profiler, shared, package) passed.\nNo code changes required.\n\n## Non-trivial changes made\n\nNone.\n\n## Identified libdatadog issues\n\nNone.\n\n## Flaky / ignored failures\n\nNone.\n' > tmp/REPORT.md
+      elif [ "${LOCK_ONLY_FAILURE}" = "true" ]; then
+        echo "Only Cargo.lock was out of date (all preflight cargo check targets passed) — skipping Claude and letting sync-cargo-lock regenerate Cargo.lock."
+        printf '# libdatadog Integration Report\n\n## Overall status\n\n⚠️ Adapted (Cargo.lock regenerated)\n\n## Build & test summary\n\nAll Rust preflight `cargo check` targets passed against the new `libdatadog` commit; `libdatadog-preflight` stopped early only because `Cargo.lock` needed regeneration.\n\n## Non-trivial changes made\n\n- `Cargo.lock`: regenerated deterministically by the `sync cargo lock` job using Cargo.\n\n## Identified libdatadog issues\n\nNone.\n\n## Flaky / ignored failures\n\nNone.\n' > tmp/REPORT.md
+      else
         # Install Claude (nvm — no root required)
         if ! command -v claude &>/dev/null; then
           export NVM_DIR="${HOME}/.nvm"
@@ -293,53 +325,203 @@ stages:
         echo "Claude exit code: ${CLAUDE_EXIT}"
       fi
 
+      # Capture any Claude edits (excluding tmp/, libdatadog/, and Cargo.lock — Cargo.lock is synced by real cargo next).
+      git checkout -- Cargo.lock 2>/dev/null || true
+      git add -A -- ':!tmp' ':!libdatadog' ':!Cargo.lock'
+      git diff --cached --binary > tmp/claude.patch
+      touch tmp/analyze_complete
+  artifacts:
+    paths:
+      - tmp/REPORT.md
+      - tmp/claude.patch
+      - tmp/build_status.txt
+      - tmp/analyze_complete
+      - tmp/skip_pipeline
+      - tmp/artifacts/
+    when: always
+
+"sync cargo lock":
+  stage: sync-cargo-lock
+  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-8.4_bookworm-19
+  tags: ["arch:amd64"]
+  needs:
+    - job: "analyze"
+      artifacts: true
+  retry:
+    max: 2
+    exit_codes:
+      - 75
+      - 128
+  variables:
+    KUBERNETES_CPU_REQUEST: 4
+    KUBERNETES_MEMORY_REQUEST: 8Gi
+    KUBERNETES_MEMORY_LIMIT: 16Gi
+    GIT_SUBMODULE_STRATEGY: recursive
+    GIT_SUBMODULE_PATHS: libdatadog appsec/third_party/libddwaf-rust
+  before_script:
+    - .gitlab/tag-job-green-ci-excluded.sh
+  script:
+    - |
+      set -euo pipefail
+      if [ -f tmp/skip_pipeline ]; then
+        echo "libdatadog is already at the latest commit — skipping Cargo.lock sync."
+        exit 0
+      fi
+      BUILD_STATUS=$(cat tmp/build_status.txt 2>/dev/null || echo "")
+      if [ "${BUILD_STATUS}" = "✅ all passed" ] && [ ! -s tmp/claude.patch ]; then
+        echo "All CI jobs already passed with no code edits — skipping redundant Cargo.lock sync."
+        exit 0
+      fi
+
+      git config --global --add safe.directory "${CI_PROJECT_DIR}"
+      git config --global --add safe.directory "${CI_PROJECT_DIR}/libdatadog"
+
+      LIBDATADOG_SHA="${LIBDATADOG_OVERRIDE_SHA}"
+      (cd libdatadog && { git fetch --depth=1 origin "${LIBDATADOG_SHA}" 2>/dev/null || git fetch origin "${LIBDATADOG_SHA}" 2>&1; }) || exit $?
+      (cd libdatadog && git checkout FETCH_HEAD) || exit $?
+
+      if [ -s tmp/claude.patch ]; then
+        git apply tmp/claude.patch
+      fi
+
+      # Update Cargo.lock minimally using real Cargo, then verify --locked succeeds.
+      rc=0
+      .gitlab/run-with-retryable-download.sh bash -c 'cargo metadata --format-version 1 >/dev/null' || rc=$?
+      if [ "${rc}" -eq 75 ]; then
+        exit 75
+      elif [ "${rc}" -ne 0 ]; then
+        echo "❌ \`cargo metadata\` failed to resolve dependencies — see \`sync cargo lock\` job log." > tmp/cargo_verify.txt
+        exit "${rc}"
+      fi
+      rc=0
+      .gitlab/run-with-retryable-download.sh bash -c 'cargo metadata --locked --format-version 1 >/dev/null' || rc=$?
+      if [ "${rc}" -eq 75 ]; then
+        exit 75
+      elif [ "${rc}" -ne 0 ]; then
+        echo "❌ \`cargo metadata --locked\` failed after regenerating \`Cargo.lock\` — see \`sync cargo lock\` job log." > tmp/cargo_verify.txt
+        exit "${rc}"
+      fi
+      cp Cargo.lock tmp/Cargo.lock.synced
+
+      # Run cargo check --locked across the 3 Rust feature sets for verification in the PR description.
+      rc=0
+      .gitlab/check-libdatadog-rust.sh --locked --keep-going || rc=$?
+      if [ "${rc}" -eq 75 ]; then
+        exit 75
+      elif [ "${rc}" -eq 0 ]; then
+        echo "✅ \`Cargo.lock\` synced and all 3 \`cargo check --locked\` feature matrices passed." > tmp/cargo_verify.txt
+      else
+        echo "⚠️ \`Cargo.lock\` synced (\`cargo metadata --locked\` passed), but one or more \`cargo check --locked\` targets still failed — see \`sync cargo lock\` job log." > tmp/cargo_verify.txt
+      fi
+  artifacts:
+    paths:
+      - tmp/Cargo.lock.synced
+      - tmp/cargo_verify.txt
+    when: always
+
+"create pr":
+  stage: create-pr
+  image: registry.ddbuild.io/images/dd-octo-sts-ci-base:2025.06-1
+  tags: ["arch:amd64"]
+  when: always
+  id_tokens:
+    DDOCTOSTS_ID_TOKEN:
+      aud: dd-octo-sts
+  needs:
+    - job: "analyze"
+      artifacts: true
+    - job: "sync cargo lock"
+      artifacts: true
+  before_script:
+    - .gitlab/tag-job-green-ci-excluded.sh
+  script:
+    - |
+      set -exuo pipefail
+      if [ -f tmp/skip_pipeline ]; then
+        echo "libdatadog is already at the latest commit — skipping PR creation."
+        exit 0
+      fi
+      if [ ! -f tmp/analyze_complete ]; then
+        echo "ERROR: analyze job did not finish cleanly; aborting PR creation." >&2
+        exit 1
+      fi
+
+      git config --global --add safe.directory "${CI_PROJECT_DIR}"
+      git config --global --add safe.directory "${CI_PROJECT_DIR}/libdatadog"
+      git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      git config --global user.name "github-actions[bot]"
+
+      LIBDATADOG_SHA="${LIBDATADOG_OVERRIDE_SHA}"
+      LIBDATADOG_PINNED="${LIBDATADOG_PINNED_SHA:-}"
+      BUILD_STATUS=$(cat tmp/build_status.txt 2>/dev/null || echo "unknown")
+
       # Get GitHub token via dd-octo-sts
-      dd-octo-sts debug --scope DataDog/dd-trace-php --policy gitlab-ci-libdatadog-latest
+      dd-octo-sts debug --scope DataDog/dd-trace-php --policy gitlab-ci-libdatadog-latest || true
       dd-octo-sts token --scope DataDog/dd-trace-php --policy gitlab-ci-libdatadog-latest > tmp/github_token.txt
       set +x
       GITHUB_TOKEN=$(cat tmp/github_token.txt)
       export GITHUB_TOKEN GH_TOKEN="${GITHUB_TOKEN}"
       set -x
 
-      # Commit: submodule pointer + any Claude edits
       TARGET_BRANCH="bot/libdatadog-latest"
-      git checkout -B "${TARGET_BRANCH}"
+      LOCK_SYNC_OK=true
+      if [ ! -f tmp/Cargo.lock.synced ] && { [ "${BUILD_STATUS}" != "✅ all passed" ] || [ -s tmp/claude.patch ]; }; then
+        LOCK_SYNC_OK=false
+      fi
 
-      git add -A
+      if [ "${LOCK_SYNC_OK}" = "true" ]; then
+        # Commit: submodule pointer + any Claude edits + Cargo-synced Cargo.lock
+        git checkout -B "${TARGET_BRANCH}"
 
-      # Feedback runs append [no-ci-feedback] so the next push doesn't trigger
-      # another analyze-and-create-pr, breaking the potential infinite loop.
-      FEEDBACK_MARKER=$(if [ "${LIBDATADOG_FEEDBACK_RUN:-}" == "true" ]; then echo " [no-ci-feedback]"; fi)
-      COMMIT_MSG="libdatadog update to ${LIBDATADOG_SHA:0:8}${FEEDBACK_MARKER}
+        (cd libdatadog && { git fetch --depth=1 origin "${LIBDATADOG_SHA}" 2>/dev/null || git fetch origin "${LIBDATADOG_SHA}" 2>&1; }) || exit $?
+        (cd libdatadog && git checkout FETCH_HEAD) || exit $?
 
-      Automated update by CI pipeline ${CI_PIPELINE_URL}
+        if [ -s tmp/claude.patch ]; then
+          git apply tmp/claude.patch
+        fi
+        if [ -f tmp/Cargo.lock.synced ]; then
+          cp tmp/Cargo.lock.synced Cargo.lock
+        fi
 
-      Full CI result: ${BUILD_STATUS}"
+        git add -A -- ':!tmp'
 
-      if ! git diff --cached --quiet; then
-        git commit -m "${COMMIT_MSG}" \
-          --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
-        set +x
-        git push --force \
-          "https://x-access-token:${GITHUB_TOKEN}@github.com/DataDog/dd-trace-php.git" \
-          "HEAD:${TARGET_BRANCH}"
-        set -x
-      elif [ "${LIBDATADOG_FEEDBACK_RUN:-}" == "true" ]; then
-        # Original schedule run with no code changes: still push the submodule bump.
-        git commit --allow-empty -m "${COMMIT_MSG}" \
-          --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
-        set +x
-        git push --force \
-          "https://x-access-token:${GITHUB_TOKEN}@github.com/DataDog/dd-trace-php.git" \
-          "HEAD:${TARGET_BRANCH}"
-        set -x
+        # Feedback runs append [no-ci-feedback] so the next push doesn't trigger
+        # another analyze-and-create-pr, breaking the potential infinite loop.
+        FEEDBACK_MARKER=$(if [ "${LIBDATADOG_FEEDBACK_RUN:-}" == "true" ]; then echo " [no-ci-feedback]"; fi)
+        COMMIT_MSG="libdatadog update to ${LIBDATADOG_SHA:0:8}${FEEDBACK_MARKER}
+
+        Automated update by CI pipeline ${CI_PIPELINE_URL}
+
+        Full CI result: ${BUILD_STATUS}"
+
+        if ! git diff --cached --quiet; then
+          git commit -m "${COMMIT_MSG}" \
+            --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+          set +x
+          git push --force \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/DataDog/dd-trace-php.git" \
+            "HEAD:${TARGET_BRANCH}"
+          set -x
+        elif [ "${LIBDATADOG_FEEDBACK_RUN:-}" != "true" ]; then
+          # Original schedule run with no code changes: still push the submodule bump.
+          git commit --allow-empty -m "${COMMIT_MSG}" \
+            --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+          set +x
+          git push --force \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/DataDog/dd-trace-php.git" \
+            "HEAD:${TARGET_BRANCH}"
+          set -x
+        else
+          echo "Feedback run with no code changes — updating PR description only."
+        fi
       else
-        echo "Feedback run with no code changes — updating PR description only."
+        echo "ERROR: sync cargo lock did not produce tmp/Cargo.lock.synced; refusing to push an incomplete update." >&2
       fi
 
       # Create or update the PR
       REPORT_BODY=$(cat tmp/REPORT.md 2>/dev/null \
         || echo "*(Claude did not produce a report — see \`tmp/artifacts/claude_output.txt\` in the CI pipeline.)*")
+      CARGO_VERIFY=$(cat tmp/cargo_verify.txt 2>/dev/null || echo "")
 
       PR_TITLE="libdatadog update to ${LIBDATADOG_SHA:0:8}"
       if [ -n "${LIBDATADOG_PINNED}" ]; then
@@ -357,7 +539,8 @@ stages:
       ${SHA_TABLE}
 
       **Full CI result**: ${BUILD_STATUS}
-      **CI pipeline**: ${CI_PIPELINE_URL}
+      ${CARGO_VERIFY:+**Cargo verification**: ${CARGO_VERIFY}
+      }**CI pipeline**: ${CI_PIPELINE_URL}
 
       ---
 
@@ -372,7 +555,15 @@ stages:
         --json number \
         --jq '.[0].number' 2>/dev/null || echo "")
 
-      if [ -z "${PR_NUMBER}" ]; then
+      if [ "${LOCK_SYNC_OK}" != "true" ]; then
+        if [ -n "${PR_NUMBER}" ]; then
+          gh pr edit "${PR_NUMBER}" \
+            --repo DataDog/dd-trace-php \
+            --title "${PR_TITLE}" \
+            --body "${PR_BODY}" || true
+        fi
+        exit 1
+      elif [ -z "${PR_NUMBER}" ]; then
         gh pr create \
           --repo DataDog/dd-trace-php \
           --base master \
@@ -386,9 +577,10 @@ stages:
           --body "${PR_BODY}"
       fi
   after_script:
-    - if [[ -f tmp/github_token.txt ]]; then dd-octo-sts revoke -t "$(cat tmp/github_token.txt)" || true; fi
+    - if [[ -f tmp/github_token.txt ]]; then dd-octo-sts revoke -t "$(cat tmp/github_token.txt)" || true; rm -f tmp/github_token.txt; fi
   artifacts:
     paths:
       - tmp/REPORT.md
+      - tmp/cargo_verify.txt
       - tmp/artifacts/
     when: always
