@@ -235,7 +235,6 @@ workflow:
     # ARTIFACTS_DIR pointing at reports/ and on github.com/DataDog being
     # rewritten to gitlab.ddbuild.io for the benchmark checkouts.
     - export ARTIFACTS_DIR="$(pwd)/reports" && (mkdir "${ARTIFACTS_DIR}" || :)
-    - git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.ddbuild.io/DataDog/".insteadOf "https://github.com/DataDog/"
     - |
       # Allows benchmark flakiness monitoring pipelines to run this job.
       # See https://github.com/DataDog/benchmarking-platform-tools/tree/main/scripts/stability#stability-monitoring-ci.
