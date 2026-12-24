@@ -23,6 +23,13 @@ To run a specific test, do e.g.
 
 The tracer and appsec modules are built automatically, if required.
 
+The FPM preload profiler regression is opt-in. Use `-PwithProfiler` to build
+with profiling and run it on a non-ZTS PHP 8.3+ debug or release target.
+
+```sh
+./gradlew test8.5-debug -PwithProfiler --tests '*PreloadMasterForkTests'
+```
+
 You can attach a Java debugger with `--debug-jvm`. E.g.:
 `./gradlew test8.3-release --tests RoadRunnerTests --debugJvm`.
 
