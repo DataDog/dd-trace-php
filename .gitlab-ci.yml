@@ -73,7 +73,9 @@ generate-templates:
         set -x
         apk add --no-cache git
         LIBDATADOG_SHA=$(git ls-tree HEAD libdatadog | awk '{print $3}')
-        printf 'LIBDATADOG_OVERRIDE_SHA=%s\nLIBDATADOG_FEEDBACK_RUN=true\n' "$LIBDATADOG_SHA" >> libdatadog.env
+        git fetch -q --no-tags --depth=1 origin "+refs/heads/$CI_DEFAULT_BRANCH:refs/remotes/origin/$CI_DEFAULT_BRANCH" || true
+        LIBDATADOG_PINNED_SHA=$(git ls-tree "origin/$CI_DEFAULT_BRANCH" libdatadog 2>/dev/null | awk '{print $3}' || true)
+        printf 'LIBDATADOG_OVERRIDE_SHA=%s\nLIBDATADOG_PINNED_SHA=%s\nLIBDATADOG_FEEDBACK_RUN=true\n' "$LIBDATADOG_SHA" "$LIBDATADOG_PINNED_SHA" >> libdatadog.env
       fi
     - |
       # PR branch pushes: list the files changed since the merge-base with master for generate-package.php's
@@ -159,6 +161,7 @@ libdatadog-preflight:
   script:
     - .gitlab/tag-job-green-ci-excluded.sh
     - |
+      set -euo pipefail
       if [ "${LIBDATADOG_NO_CHANGES:-false}" = "true" ]; then
         echo "libdatadog is already at the latest commit — skipping preflight."
         exit 0
@@ -166,12 +169,18 @@ libdatadog-preflight:
       git config --global --add safe.directory "${CI_PROJECT_DIR}/libdatadog"
       (cd libdatadog && { git fetch --depth=1 origin "${LIBDATADOG_OVERRIDE_SHA}" 2>/dev/null || git fetch origin "${LIBDATADOG_OVERRIDE_SHA}" 2>&1; }) || exit $?
       (cd libdatadog && git checkout FETCH_HEAD) || exit $?
-      switch-php nts
-      export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg php_shared_build"
-      export DDTRACE_PHP_INCLUDES="$(php-config --includes)"
-      .gitlab/run-with-retryable-download.sh cargo check --package datadog-php --lib --no-default-features --features tracer,tracer-runtime,profiling-embedded,profiling-runtime || exit $?
-      .gitlab/run-with-retryable-download.sh cargo check --package datadog-php --package datadog-php-common --lib --no-default-features --features datadog-php/profiling-embedded,datadog-php-common/tracer-runtime,datadog-php-common/profiling-runtime,datadog-php-common/profiling-dependencies || exit $?
-      .gitlab/run-with-retryable-download.sh cargo check --package datadog-php --lib --no-default-features --features profiling-standalone || exit $?
+      # Check whether Cargo.lock is still valid before cargo check mutates it, but run
+      # cargo check first so any Rust API breakage surfaces directly in the preflight log.
+      LOCK_STATUS=0
+      .gitlab/run-with-retryable-download.sh bash -c 'cargo metadata --locked --format-version 1 >/dev/null' || LOCK_STATUS=$?
+      if [ "${LOCK_STATUS}" -eq 75 ]; then
+        exit 75
+      fi
+      .gitlab/check-libdatadog-rust.sh || exit $?
+      if [ "${LOCK_STATUS}" -ne 0 ]; then
+        printf '%s%s\n' 'CARGO_LOCK_' "OUT_OF_DATE_ONLY: all cargo check targets passed, but Cargo.lock needs regeneration for libdatadog ${LIBDATADOG_OVERRIDE_SHA}."
+        exit 1
+      fi
 
 .trigger-needs: &trigger_needs
   - job: "generate-templates"
@@ -278,7 +287,6 @@ package-trigger:
     include:
       - artifact: .gitlab/package-gen.yml
         job: "generate-templates"
-      - local: .gitlab/benchmarks.yml
     strategy: depend
     forward:
       pipeline_variables: true

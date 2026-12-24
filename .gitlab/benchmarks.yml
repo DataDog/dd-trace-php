@@ -36,8 +36,6 @@ include:
     - api_failure
 
 .macrobenchmarks-rules: &macrobenchmarks-rules
-  - if: '$SCHEDULED_LIBDATADOG_LATEST == "true"'
-    when: never
   - <<: *on-master-and-parent-pipeline-source-pipeline-on-success-and-not-interruptible
   - <<: *on-master-or-nightly-benchmarks-or-release-on-success-and-not-interruptible
   - when: manual
@@ -45,8 +43,6 @@ include:
     interruptible: true
 
 .parallel-notify-slo-breaches-rules: &parallel-notify-slo-breaches-rules
-  - if: '$SCHEDULED_LIBDATADOG_LATEST == "true"'
-    when: never
   - <<: *on-master-or-nightly-benchmarks-or-release-on-success-and-not-interruptible
     when: always
   - when: manual
@@ -167,8 +163,6 @@ workflow:
     on_new_commit: interruptible
 
 .benchmarks-profiler-rules: &benchmarks-profiler-rules
-  - if: '$SCHEDULED_LIBDATADOG_LATEST == "true"'
-    when: never
   - <<: *on-master-and-parent-pipeline-source-pipeline-on-success-and-not-interruptible
   - if: $CI_PARENT_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME == "master"
     changes:
@@ -193,8 +187,6 @@ workflow:
     interruptible: true
 
 .benchmarks-appsec-rules: &benchmarks-appsec-rules
-  - if: '$SCHEDULED_LIBDATADOG_LATEST == "true"'
-    when: never
   - <<: *on-master-and-parent-pipeline-source-pipeline-on-success-and-not-interruptible
   - if: $CI_PARENT_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME == "master"
     changes:
@@ -219,8 +211,6 @@ workflow:
     interruptible: true
 
 .benchmarks-tracer-rules: &benchmarks-tracer-rules
-  - if: '$SCHEDULED_LIBDATADOG_LATEST == "true"'
-    when: never
   - <<: *on-master-and-parent-pipeline-source-pipeline-on-success-and-not-interruptible
   - if: $CI_PARENT_PIPELINE_SOURCE != "schedule" && $CI_COMMIT_REF_NAME == "master"
     when: on_success
@@ -237,16 +227,12 @@ workflow:
     interruptible: true
 
 .pre-release-performance-quality-gates-rules: &pre-release-performance-quality-gates-rules
-  - if: '$SCHEDULED_LIBDATADOG_LATEST == "true"'
-    when: never
   - <<: *on-master-or-nightly-benchmarks-or-release-on-success-and-not-interruptible
   - interruptible: true
 
 # notify-slo-breaches must use `when: always` so it fires even when
 # check-slo-breaches fails — a failure there means a breach was detected.
 .notify-slo-breaches-rules: &notify-slo-breaches-rules
-  - if: '$SCHEDULED_LIBDATADOG_LATEST == "true"'
-    when: never
   - <<: *on-master-or-nightly-benchmarks-or-release-on-success-and-not-interruptible
     when: always
   - interruptible: true
@@ -353,8 +339,6 @@ benchmarks-appsec:
     SCENARIO: "appsec"
 
 .benchmarks-report-rules: &benchmarks-report-rules
-  - if: '$SCHEDULED_LIBDATADOG_LATEST == "true"'
-    when: never
   - when: on_success
 
 # Reporting jobs: a PR comment plus a parallel Benchmarking Platform API
@@ -478,8 +462,6 @@ benchmarks-upload-bp-api-profiler:
 # duration or memory on top of APM for either broker. Same methodology as the other tracers'
 # `<lang>/data-streams-monitoring` suites; see that branch's README.
 .benchmarks-dsm-rules: &benchmarks-dsm-rules
-  - if: '$SCHEDULED_LIBDATADOG_LATEST == "true"'
-    when: never
   - if: $CI_PARENT_PIPELINE_SOURCE != "schedule"
     changes:
       paths:

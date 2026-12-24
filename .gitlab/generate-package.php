@@ -225,7 +225,9 @@ variables:
 
 include:
   - local: .gitlab/one-pipeline.locked.yml
+<?php if (getenv('SCHEDULED_LIBDATADOG_LATEST') !== 'true'): ?>
   - local: .gitlab/benchmarks.yml
+<?php endif; ?>
 
 # One pipeline job overrides
 validate_supported_configurations_v2_local_file:
