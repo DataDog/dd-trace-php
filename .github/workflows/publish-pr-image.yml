@@ -1,0 +1,142 @@
+name: "Publish PR Docker image for system tests"
+run-name: "Publish PR image (${{ inputs.branch_slug }} #${{ inputs.staging_id }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch_slug:
+        description: "Sanitized PR branch slug (CI_COMMIT_REF_SLUG) used as the GHCR tag"
+        required: true
+        type: string
+      staging_id:
+        description: "Unique GitLab pipeline ID scoping the staged S3 objects"
+        required: true
+        type: string
+      amd64_file:
+        description: "Filename of the x86_64-linux-gnu bundle tarball"
+        required: true
+        type: string
+      arm64_file:
+        description: "Filename of the aarch64-linux-gnu bundle tarball"
+        required: true
+        type: string
+      amd64_sha256:
+        description: "Expected SHA-256 hex digest of the amd64 bundle tarball"
+        required: true
+        type: string
+      arm64_sha256:
+        description: "Expected SHA-256 hex digest of the arm64 bundle tarball"
+        required: true
+        type: string
+      setup_sha256:
+        description: "Expected SHA-256 hex digest of datadog-setup.php"
+        required: true
+        type: string
+
+permissions:
+  packages: write
+  contents: read
+
+concurrency:
+  group: publish-pr-image-${{ inputs.branch_slug }}
+  cancel-in-progress: true
+
+jobs:
+  publish-pr-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Validate inputs and download staged bundles
+        env:
+          BRANCH_SLUG: ${{ inputs.branch_slug }}
+          STAGING_ID: ${{ inputs.staging_id }}
+          AMD64_FILE: ${{ inputs.amd64_file }}
+          ARM64_FILE: ${{ inputs.arm64_file }}
+          AMD64_SHA256: ${{ inputs.amd64_sha256 }}
+          ARM64_SHA256: ${{ inputs.arm64_sha256 }}
+          SETUP_SHA256: ${{ inputs.setup_sha256 }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "${BRANCH_SLUG}" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+            || [[ "${BRANCH_SLUG}" =~ ^(latest|master|main)$ ]]; then
+            echo "ERROR: invalid branch_slug '${BRANCH_SLUG}'" >&2
+            exit 1
+          fi
+          if [[ ! "${STAGING_ID}" =~ ^[0-9]{1,20}$ ]]; then
+            echo "ERROR: invalid staging_id '${STAGING_ID}'" >&2
+            exit 1
+          fi
+          if [[ ! "${AMD64_FILE}" =~ ^dd-library-php-[A-Za-z0-9.+_-]+-x86_64-linux-gnu\.tar\.gz$ ]]; then
+            echo "ERROR: invalid amd64_file '${AMD64_FILE}'" >&2
+            exit 1
+          fi
+          if [[ ! "${ARM64_FILE}" =~ ^dd-library-php-[A-Za-z0-9.+_-]+-aarch64-linux-gnu\.tar\.gz$ ]]; then
+            echo "ERROR: invalid arm64_file '${ARM64_FILE}'" >&2
+            exit 1
+          fi
+          for digest in "${AMD64_SHA256}" "${ARM64_SHA256}" "${SETUP_SHA256}"; do
+            if [[ ! "${digest}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "ERROR: invalid SHA-256 digest '${digest}'" >&2
+              exit 1
+            fi
+          done
+
+          BASE_URL="https://s3.us-east-1.amazonaws.com/dd-trace-php-builds/system-tests-staging/${BRANCH_SLUG}/${STAGING_ID}"
+          mkdir -p packages/amd64 packages/arm64
+
+          curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
+            "${BASE_URL}/amd64.tar.gz" -o "packages/amd64/${AMD64_FILE}"
+          curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
+            "${BASE_URL}/arm64.tar.gz" -o "packages/arm64/${ARM64_FILE}"
+          curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused \
+            "${BASE_URL}/datadog-setup.php" -o "packages/amd64/datadog-setup.php"
+          cp "packages/amd64/datadog-setup.php" "packages/arm64/datadog-setup.php"
+
+          printf '%s  packages/amd64/%s\n%s  packages/arm64/%s\n%s  packages/amd64/datadog-setup.php\n' \
+            "${AMD64_SHA256}" "${AMD64_FILE}" \
+            "${ARM64_SHA256}" "${ARM64_FILE}" \
+            "${SETUP_SHA256}" \
+            | sha256sum -c -
+
+      - name: Delete pre-existing GHCR version for branch tag
+        env:
+          BRANCH_SLUG: ${{ inputs.branch_slug }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if VERSION_IDS=$(gh api --paginate \
+              "orgs/DataDog/packages/container/dd-trace-php%2Fdd-library-php/versions?per_page=100" \
+              | jq -r --arg tag "${BRANCH_SLUG}" '.[] | select(.metadata.container.tags[]? == $tag) | .id'); then
+            if [ -n "${VERSION_IDS}" ]; then
+              echo "${VERSION_IDS}" | xargs -r -I {} gh api \
+                "orgs/DataDog/packages/container/dd-trace-php%2Fdd-library-php/versions/{}" -X DELETE \
+                || echo "WARNING: failed to delete pre-existing version for tag ${BRANCH_SLUG}; continuing."
+            fi
+          else
+            echo "WARNING: failed to list existing package versions; continuing."
+          fi
+
+      - name: Build and push multi-arch GHCR image
+        env:
+          BRANCH_SLUG: ${{ inputs.branch_slug }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+
+          IMAGE="ghcr.io/datadog/dd-trace-php/dd-library-php:${BRANCH_SLUG}"
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+
+          printf 'FROM scratch\nARG TARGETARCH\nCOPY packages/${TARGETARCH}/dd-library-php-*-linux-gnu.tar.gz /\nCOPY packages/${TARGETARCH}/datadog-setup.php /\n' \
+            > Dockerfile.system-tests
+
+          docker buildx create --name system-tests-builder --driver docker-container --use
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            -f Dockerfile.system-tests -t "${IMAGE}" --push .
+          echo "Pushed ${IMAGE}"
+
+      - name: Clean up buildx builder
+        if: always()
+        run: docker buildx rm system-tests-builder || true
