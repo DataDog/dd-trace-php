@@ -19,7 +19,7 @@ use crate::profiling::config::SystemSettings;
 use crate::profiling::exception::EXCEPTION_PROFILING_INTERVAL;
 use crate::profiling::module_globals::ProfilerGlobals;
 use crate::profiling::profile_tags::{ProfileTagSegment, ProfileTags};
-use crate::profiling::{RequestLocals, CLOCKS, GLOBAL_TAGS};
+use crate::profiling::{build_global_tags, RequestLocals, CLOCKS};
 use crate::profiling_export::Profile;
 use chrono::Utc;
 use core::mem::forget;
@@ -360,6 +360,7 @@ pub struct Profiler {
     time_collector_handle: JoinHandle<()>,
     uploader_handle: JoinHandle<()>,
     sample_types_filter: SampleTypeFilter,
+    common_tags: Arc<ProfileTagSegment>,
 
     /// An atomic pointer is used to make this Send and Sync, not because we
     /// need the atomicity specifically. Don't modify the SystemSettings
@@ -980,6 +981,7 @@ impl Profiler {
                 trace!("thread {DDPROF_UPLOAD} complete, shutting down");
             }),
             sample_types_filter,
+            common_tags: build_global_tags(),
             system_settings: AtomicPtr::new(system_settings as *const _ as *mut _),
             live_heap_tracker,
             live_heap_tracker_count,
@@ -1213,7 +1215,7 @@ impl Profiler {
                 let (wall_time, cpu_time) =
                     CLOCKS.with_borrow_mut(|clocks| clocks.rotate_clocks(cpu_now));
 
-                let labels = Profiler::common_labels(0);
+                let labels = self.common_labels(0);
                 let n_labels = labels.len();
 
                 let timestamp = self.get_timeline_timestamp();
@@ -1279,7 +1281,7 @@ impl Profiler {
                         (0, 0, 0, NO_TIMESTAMP)
                     };
 
-                let mut labels = Profiler::common_labels(1);
+                let mut labels = self.common_labels(1);
                 // The hooks round before sampling; values and labels use that same size.
                 labels.push(size_class_label(alloc_size));
                 let n_labels = labels.len();
@@ -1352,7 +1354,7 @@ impl Profiler {
         match result {
             Ok((frames, _)) => {
                 let depth = frames.len();
-                let mut labels = Profiler::common_labels(2);
+                let mut labels = self.common_labels(2);
 
                 labels.push(Label {
                     key: "exception type",
@@ -1400,7 +1402,7 @@ impl Profiler {
 
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all))]
     pub fn collect_compile_string(&self, now: i64, duration: i64, filename: String, line: u32) {
-        let mut labels = Profiler::common_labels(Self::TIMELINE_COMPILE_FILE_LABELS.len());
+        let mut labels = self.common_labels(Self::TIMELINE_COMPILE_FILE_LABELS.len());
         labels.extend_from_slice(Self::TIMELINE_COMPILE_FILE_LABELS);
         let n_labels = labels.len();
 
@@ -1436,7 +1438,7 @@ impl Profiler {
         filename: String,
         include_type: &str,
     ) {
-        let mut labels = Profiler::common_labels(Self::TIMELINE_COMPILE_FILE_LABELS.len() + 1);
+        let mut labels = self.common_labels(Self::TIMELINE_COMPILE_FILE_LABELS.len() + 1);
         labels.extend_from_slice(Self::TIMELINE_COMPILE_FILE_LABELS);
         labels.push(Label {
             key: "filename",
@@ -1481,7 +1483,7 @@ impl Profiler {
         let globals = unsafe { &*crate::profiling::module_globals::get_profiler_globals() };
         // SAFETY: The supplied globals belong to this thread, and its trace
         // context remains available during MSHUTDOWN.
-        let mut labels = unsafe { Self::common_labels_without_fiber::<true>(globals, 1) };
+        let mut labels = unsafe { self.common_labels_without_fiber::<true>(globals, 1) };
         labels.push(Label {
             key: "event",
             value: LabelValue::Str(Cow::Borrowed("module shutdown")),
@@ -1517,7 +1519,7 @@ impl Profiler {
         }
         // SAFETY: The supplied globals are initialized and remain live. This
         // mode reads only their stored state, even during off-thread GSHUTDOWN.
-        let mut labels = unsafe { Self::common_labels_without_fiber::<false>(globals, 1) };
+        let mut labels = unsafe { self.common_labels_without_fiber::<false>(globals, 1) };
         labels.push(Label {
             key: "event",
             value: LabelValue::Str(Cow::Borrowed(event)),
@@ -1566,7 +1568,7 @@ impl Profiler {
     /// This function can be called to collect any fatal errors
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all, level = "debug"))]
     pub fn collect_fatal(&self, now: i64, file: String, line: u32, message: String) {
-        let mut labels = Profiler::common_labels(2);
+        let mut labels = self.common_labels(2);
 
         labels.push(Label {
             key: "event",
@@ -1613,7 +1615,7 @@ impl Profiler {
         line: u32,
         reason: &'static str,
     ) {
-        let mut labels = Profiler::common_labels(2);
+        let mut labels = self.common_labels(2);
 
         labels.push(Label {
             key: "event",
@@ -1653,7 +1655,7 @@ impl Profiler {
     /// This function can be called to collect any kind of inactivity that is happening
     #[cfg_attr(feature = "tracing", tracing::instrument(skip_all, level = "debug"))]
     pub fn collect_idle(&self, now: i64, duration: i64, reason: &'static str) {
-        let mut labels = Profiler::common_labels(1);
+        let mut labels = self.common_labels(1);
 
         labels.push(Label {
             key: "event",
@@ -1695,7 +1697,7 @@ impl Profiler {
         collected: i64,
         #[cfg(php_gc_status)] runs: i64,
     ) {
-        let mut labels = Profiler::common_labels(4);
+        let mut labels = self.common_labels(4);
 
         labels.push(Label {
             key: "event",
@@ -1842,7 +1844,7 @@ impl Profiler {
         match result {
             Ok((frames, _)) => {
                 let depth = frames.len();
-                let labels = Profiler::common_labels(0);
+                let labels = self.common_labels(0);
 
                 let n_labels = labels.len();
 
@@ -1878,7 +1880,7 @@ impl Profiler {
     ///
     /// * `n_extra_labels` - Reserve room for extra labels, such as when the
     ///   caller adds gc or exception labels.
-    fn common_labels(n_extra_labels: usize) -> SampleLabels {
+    fn common_labels(&self, n_extra_labels: usize) -> SampleLabels {
         #[cfg(php_has_fibers)]
         let function_name =
             // SAFETY: Called on the owning PHP thread with live VM state.
@@ -1901,7 +1903,7 @@ impl Profiler {
         // context is available while collecting request samples.
         #[allow(unused_mut)] // cfg-dependent mut
         let mut labels =
-            unsafe { Self::common_labels_without_fiber::<true>(globals, n_extra_labels) };
+            unsafe { self.common_labels_without_fiber::<true>(globals, n_extra_labels) };
 
         #[cfg(php_has_fibers)]
         if let Some(name) = function_name {
@@ -1921,6 +1923,7 @@ impl Profiler {
     /// mutation. If `USE_THREAD_CONTEXT` is true, they must belong to the calling
     /// PHP thread, whose live tracer context must remain available.
     unsafe fn common_labels_without_fiber<const USE_THREAD_CONTEXT: bool>(
+        &self,
         globals: &ProfilerGlobals,
         n_extra_labels: usize,
     ) -> SampleLabels {
@@ -1968,7 +1971,7 @@ impl Profiler {
             Arc::clone(&locals.unified_service_tags)
         };
         let profile_tags = ProfileTags {
-            common: Arc::clone(&GLOBAL_TAGS),
+            common: Arc::clone(&self.common_tags),
             unified_service,
             git: locals.git_tags.as_ref().map(Arc::clone),
             custom: locals.custom_tags.as_ref().map(Arc::clone),

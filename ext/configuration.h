@@ -9,7 +9,6 @@
 bool datadog_config_minit(int module_number);
 void datadog_config_first_rinit();
 
-extern bool runtime_config_first_init;
 extern zai_config_entry datadog_config_entries[];
 
 enum datadog_sidecar_connection_mode {

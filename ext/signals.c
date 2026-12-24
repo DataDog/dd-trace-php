@@ -455,6 +455,8 @@ static void dd_sigint_sigterm_handler(int sig, siginfo_t *si, void *uc) {
 void datadog_signals_minit(void) {
 #if __linux
     atomic_store(&dd_signal_owner_pid, getpid());
+    atomic_store(&dd_signal_worker_tid, 0);
+    atomic_store(&dd_signal_state, DD_SIGNAL_DISABLED);
     dd_sigint_sigterm_sigaction.sa_sigaction = dd_sigint_sigterm_handler;
     // Chained handlers, including Go's in FrankenPHP, may require the alternate signal stack.
     dd_sigint_sigterm_sigaction.sa_flags = SA_SIGINFO | SA_ONSTACK;

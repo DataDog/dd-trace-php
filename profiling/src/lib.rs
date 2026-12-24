@@ -122,10 +122,11 @@ static mut RUNTIME_PHP_VERSION: &str = {
 };
 
 /// # Safety
-/// The first time this is accessed must be after config is initialized in
-/// the first RINIT and before mshutdown!
-/// Process-common profile tags serialized once and shared by every sample.
-pub(crate) static GLOBAL_TAGS: LazyLock<Arc<ProfileTagSegment>> = LazyLock::new(|| {
+/// Must be called after config is initialized in the first RINIT and before
+/// mshutdown!
+/// Builds process-common profile tags per Profiler lifecycle so reloads and
+/// forked children pick up the current runtime-id and PID.
+pub(crate) fn build_global_tags() -> Arc<ProfileTagSegment> {
     #[cfg(target_os = "linux")]
     let runtime_id = process_context::runtime_id().unwrap_or_else(|| runtime_id().to_string());
     #[cfg(not(target_os = "linux"))]
@@ -147,8 +148,8 @@ pub(crate) static GLOBAL_TAGS: LazyLock<Arc<ProfileTagSegment>> = LazyLock::new(
         ("runtime-id", runtime_id.as_str()),
         // This should probably be "language_version", but this is the
         // standardized tag name.
-        // SAFETY: PHP_VERSION is only mutated during MINIT and this is first
-        // accessed during RINIT.
+        // SAFETY: PHP_VERSION is only mutated during MINIT and this is only
+        // called during RINIT.
         ("runtime_version", unsafe { RUNTIME_PHP_VERSION }),
         ("php.sapi", SAPI.as_ref()),
         ("runtime_engine", runtime_engine),
@@ -157,7 +158,7 @@ pub(crate) static GLOBAL_TAGS: LazyLock<Arc<ProfileTagSegment>> = LazyLock::new(
         ProfileTagSegment::try_from_kv_slice(&values)
             .expect("process-common profile tags to be valid and allocatable"),
     )
-});
+}
 
 /// The Server API the profiler is running under.
 static SAPI: LazyLock<Sapi> = LazyLock::new(|| {
@@ -182,7 +183,7 @@ static SAPI: LazyLock<Sapi> = LazyLock::new(|| {
 /// so whatever it is replaced with needs to also follow the
 /// initialize-on-first-use pattern.
 #[cfg(not(feature = "profiling-embedded"))]
-static RUNTIME_ID: OnceLock<Uuid> = OnceLock::new();
+static mut RUNTIME_ID: OnceLock<Uuid> = OnceLock::new();
 
 // Important note on the PHP lifecycle:
 // Based on how some SAPIs work and the documentation, one might expect that
@@ -331,6 +332,10 @@ pub extern "C" fn ddog_php_prof_minit(_type: c_int, module_number: c_int) -> Zen
     // This is unsafe generally, but all SAPIs are supposed to only have one
     // thread alive during minit, so it should be safe here specifically.
     unsafe {
+        #[cfg(not(feature = "profiling-embedded"))]
+        {
+            RUNTIME_ID = OnceLock::new();
+        }
         ZAI_CONFIG_ONCE = Once::new();
         RINIT_ONCE = Once::new();
     }
@@ -543,16 +548,20 @@ fn runtime_id() -> Uuid {
 
 #[cfg(not(feature = "profiling-embedded"))]
 fn runtime_id() -> Uuid {
-    *RUNTIME_ID.get_or_init(|| {
-        // Retain compatibility with embedders that export Datadog's runtime-ID
-        // symbol without loading the ddtrace PHP extension.
-        let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"datadog_runtime_id".as_ptr()) }
-            .cast::<Uuid>();
-        unsafe { symbol.as_ref() }
-            .filter(|id| !id.is_nil())
-            .copied()
-            .unwrap_or_else(Uuid::new_v4)
-    })
+    // SAFETY: RUNTIME_ID is only reset in MINIT while single-threaded.
+    unsafe {
+        *(*ptr::addr_of!(RUNTIME_ID)).get_or_init(|| {
+            // Retain compatibility with embedders that export Datadog's runtime-ID
+            // symbol without loading the ddtrace PHP extension.
+            let symbol =
+                libc::dlsym(libc::RTLD_DEFAULT, c"datadog_runtime_id".as_ptr()).cast::<Uuid>();
+            symbol
+                .as_ref()
+                .filter(|id| !id.is_nil())
+                .copied()
+                .unwrap_or_else(Uuid::new_v4)
+        })
+    }
 }
 
 #[no_mangle]
