@@ -2,5 +2,8 @@ version: "3.6"
 
 services:
   nginx_file_server:
-    build: nginx_file_server
+    build:
+      context: nginx_file_server
+      args:
+        NGINX_IMAGE: ${NGINX_FILE_SERVER_IMAGE:-nginx:1.17.2}
     expose: ["80"]

@@ -20,7 +20,7 @@ services:
       - SYS_PTRACE
 
   redis:
-    image: datadog/dd-trace-ci:php-redis-5.0
+    image: ${DOCKER_MIRROR_PREFIX:-}datadog/dd-trace-ci:php-redis-5.0
 
   nginx_file_server:
     build: nginx_file_server
