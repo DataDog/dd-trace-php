@@ -73,7 +73,7 @@ stages:
             "${GITLAB_API}/projects/${CI_PROJECT_ID}/pipelines/${child_id}/jobs?scope=failed&per_page=100&page=${page}" \
             | jq -ec 'if type == "array" then . else error("not a list") end') \
             || { echo "ERROR: could not list failed jobs of pipeline ${child_id}" >&2; return 1; }
-          page_failed=$(echo "${page_data}" | jq '[.[] | select(.status == "failed")]')
+          page_failed=$(echo "${page_data}" | jq '[.[] | select(.status == "failed" and .allow_failure != true)]')
           failed_jobs=$(jq -n --slurpfile a <(printf '%s' "${failed_jobs}") --slurpfile b <(printf '%s' "${page_failed}") '$a[0] + $b[0]')
           [ "$(echo "${page_data}" | jq 'length')" -lt 100 ] && break
         done
@@ -108,6 +108,17 @@ stages:
 
       echo "[]" > tmp/artifacts/all_failures.json
       : > tmp/artifacts/failed_pipelines.tsv
+
+      # Also collect failed jobs from the parent pipeline (e.g. libdatadog-preflight).
+      parent_failures=$(collect_failures "${PARENT_PIPELINE_ID}" "parent") || exit 1
+      parent_count=$(echo "${parent_failures}" | jq 'length')
+      if [ "${parent_count}" != "0" ]; then
+        echo ""
+        echo "=== parent (pipeline ${PARENT_PIPELINE_ID}) ==="
+        echo "  Failed jobs (${parent_count}):"
+        echo "${parent_failures}" | jq -r '.[] | "    - \(.name)"'
+        printf '%s\n' "${parent_failures}" > tmp/artifacts/all_failures.json
+      fi
 
       while IFS=$'\t' read -r child_id child_status trigger_name; do
         echo ""
@@ -157,6 +168,11 @@ stages:
           orig_id=$(echo "${job_json}" | jq -r '.id')
           trigger=$(echo "${job_json}" | jq -r '.trigger')
           name=$(echo "${job_json}"   | jq -r '.name')
+          if [ "${name}" = "libdatadog-preflight" ]; then
+            echo "  Skipping retry for deterministic compile gate: ${name} (counted as failed)"
+            echo "${job_json}" >> tmp/artifacts/unretried_jobs.jsonl
+            continue
+          fi
           new_job=$(curl -sf -X POST "${GITLAB_CURL_OPTS[@]}" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" \
             "${GITLAB_API}/projects/${CI_PROJECT_ID}/jobs/${orig_id}/retry" || echo "{}")
           new_id=$(echo "${new_job}" | jq -r '.id // empty')
@@ -221,7 +237,7 @@ stages:
         printf '# libdatadog Integration Report\n\n## Overall status\n\n✅ Clean update — all CI jobs passed.\n\n## Build & test summary\n\nAll sub-pipelines (tracer, appsec, profiler, shared, package) passed.\nNo code changes required.\n\n## Non-trivial changes made\n\nNone.\n\n## Identified libdatadog issues\n\nNone.\n\n## Flaky / ignored failures\n\nNone.\n' > tmp/REPORT.md
       else
         # Failures remain: download traces and run Claude
-        compile_keywords="compile build sidecar tracing profil appsec"
+        compile_keywords="compile build sidecar tracing profil appsec preflight"
         while IFS= read -r job_json; do
           job_name=$(echo "${job_json}" | jq -r '.name')
           job_id=$(echo "${job_json}"   | jq -r '.id')

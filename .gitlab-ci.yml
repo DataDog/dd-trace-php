@@ -131,9 +131,56 @@ green-ci-exclude:
   script:
     - .gitlab/tag-pipeline-green-ci-excluded.sh
 
+# Fast Rust compile gate for scheduled libdatadog-latest pipelines before fanning
+# out to child pipelines; analyze-and-create-pr still collects this job's trace.
+libdatadog-preflight:
+  stage: build
+  image: registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-8.4_bookworm-19
+  tags: [ "arch:amd64" ]
+  needs:
+    - job: generate-templates
+      artifacts: true
+  rules:
+    - *llmval_setup_only
+    - if: '$SCHEDULED_LIBDATADOG_LATEST == "true"'
+      when: on_success
+    - when: never
+  retry:
+    max: 2
+    exit_codes:
+      - 75
+      - 128
+  variables:
+    KUBERNETES_CPU_REQUEST: 4
+    KUBERNETES_MEMORY_REQUEST: 8Gi
+    KUBERNETES_MEMORY_LIMIT: 16Gi
+    GIT_SUBMODULE_STRATEGY: recursive
+    GIT_SUBMODULE_PATHS: libdatadog appsec/third_party/libddwaf-rust
+  script:
+    - .gitlab/tag-job-green-ci-excluded.sh
+    - |
+      if [ "${LIBDATADOG_NO_CHANGES:-false}" = "true" ]; then
+        echo "libdatadog is already at the latest commit — skipping preflight."
+        exit 0
+      fi
+      git config --global --add safe.directory "${CI_PROJECT_DIR}/libdatadog"
+      (cd libdatadog && { git fetch --depth=1 origin "${LIBDATADOG_OVERRIDE_SHA}" 2>/dev/null || git fetch origin "${LIBDATADOG_OVERRIDE_SHA}" 2>&1; }) || exit $?
+      (cd libdatadog && git checkout FETCH_HEAD) || exit $?
+      switch-php nts
+      export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg php_shared_build"
+      export DDTRACE_PHP_INCLUDES="$(php-config --includes)"
+      .gitlab/run-with-retryable-download.sh cargo check --package datadog-php --lib --no-default-features --features tracer,tracer-runtime,profiling-embedded,profiling-runtime || exit $?
+      .gitlab/run-with-retryable-download.sh cargo check --package datadog-php --package datadog-php-common --lib --no-default-features --features datadog-php/profiling-embedded,datadog-php-common/tracer-runtime,datadog-php-common/profiling-runtime,datadog-php-common/profiling-dependencies || exit $?
+      .gitlab/run-with-retryable-download.sh cargo check --package datadog-php --lib --no-default-features --features profiling-standalone || exit $?
+
+.trigger-needs: &trigger_needs
+  - job: "generate-templates"
+  - job: "libdatadog-preflight"
+    optional: true
+
 tracer-trigger:
   stage: tests
-  needs: [ "generate-templates" ]
+  needs: *trigger_needs
   rules: [*llmval_setup_only, {when: on_success}]
   trigger:
     include:
@@ -147,7 +194,7 @@ tracer-trigger:
 
 appsec-trigger:
   stage: tests
-  needs: [ "generate-templates" ]
+  needs: *trigger_needs
   rules: [*llmval_setup_only, {when: on_success}]
   trigger:
     include:
@@ -177,7 +224,7 @@ ci-images:
 
 profiler-trigger:
   stage: tests
-  needs: [ "generate-templates" ]
+  needs: *trigger_needs
   rules: [*llmval_setup_only, {when: on_success}]
   trigger:
     include:
@@ -189,7 +236,7 @@ profiler-trigger:
 
 shared-trigger:
   stage: tests
-  needs: [ "generate-templates" ]
+  needs: *trigger_needs
   rules: [*llmval_setup_only, {when: on_success}]
   trigger:
     include:
@@ -223,7 +270,7 @@ merge-gate:
 
 package-trigger:
   stage: build
-  needs: [ "generate-templates" ]
+  needs: *trigger_needs
   rules: [*llmval_setup_only, {when: on_success}]
   inherit:
     variables: false
@@ -238,6 +285,7 @@ package-trigger:
   variables:
     PARENT_PIPELINE_ID: $CI_PIPELINE_ID
     NIGHTLY_BUILD: $NIGHTLY_BUILD
+    SCHEDULED_LIBDATADOG_LATEST: $SCHEDULED_LIBDATADOG_LATEST
     # CI_PARENT_PIPELINE_SOURCE is set to $CI_PIPELINE_SOURCE so benchmarks defined on
     # .gitlab/benchmarks.yml can use rules based on the original pipeline source, instead of the
     # default source "parent_pipeline", automatically set on any children pipeline.
@@ -258,6 +306,8 @@ analyze-and-create-pr:
   needs:
     - job: generate-templates
       artifacts: true
+    - job: libdatadog-preflight
+      optional: true
     - tracer-trigger
     - appsec-trigger
     - profiler-trigger
