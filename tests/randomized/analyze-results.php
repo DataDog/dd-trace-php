@@ -11,6 +11,7 @@ function analyze_web($tmpScenariosFolder)
     $possibleSegfaults = [];
     $minimumRequestCount = [];
     $prepareErrors = [];
+    $missingResults = [];
 
     foreach (scandir($resultsFolder) as $identifier) {
         if (in_array($identifier, ['.', '..'])) {
@@ -28,7 +29,17 @@ function analyze_web($tmpScenariosFolder)
             continue;
         }
 
-        $jsonResult = json_decode(file_get_contents($absFilePath), 1);
+        if (!is_readable($absFilePath)) {
+            $missingResults[$identifier] = "missing $absFilePath";
+            continue;
+        }
+
+        $rawResult = file_get_contents($absFilePath);
+        $jsonResult = is_string($rawResult) ? json_decode($rawResult, true) : null;
+        if (!is_array($jsonResult) || !isset($jsonResult['status_codes']) || !is_array($jsonResult['status_codes'])) {
+            $missingResults[$identifier] = "invalid or empty JSON in $absFilePath";
+            continue;
+        }
 
         // For now ERROR means that we receives status code different than:
         //   - 200: OK
@@ -80,9 +91,13 @@ function analyze_web($tmpScenariosFolder)
         echo "Minimum request not matched: " . var_export($minimumRequestCount, 1) . "\n";
         $isError = true;
     }
+    if (count($missingResults)) {
+        echo "Missing or invalid results.json: " . var_export($missingResults, 1) . "\n";
+        $isError = true;
+    }
     if (count($prepareErrors)) {
         echo "Prepare step failed with error: " . var_export($prepareErrors, 1) . "\n";
-        $isError = count($prepareErrors) > count($analyzed) / 2; // In that case it's probably not transient
+        $isError = $isError || (count($prepareErrors) > count($analyzed) / 2); // In that case it's probably not transient
     }
 
     if ($isError) {
@@ -136,8 +151,13 @@ function analyze_cli($tmpScenariosFolder)
             continue; // We already handled it in analyze_web
         }
 
+        if (!is_readable($absFilePath) || ($lines = file($absFilePath)) === false) {
+            $notEnoughResults[] = $identifier;
+            continue;
+        }
+
         $values = array_map('intval', array_filter(
-            file($absFilePath),
+            $lines,
             function ($l) {
                 // explicitly allow 0, as these occur when Zend MM is off
                 return $l != "";
@@ -208,12 +228,14 @@ function count_circleci_curl_error_7_failures($scenarioResultsRoot)
 {
     $count = 0;
 
-    $phpFpmLogs = $scenarioResultsRoot . DIRECTORY_SEPARATOR . 'php-fpm' . DIRECTORY_SEPARATOR . 'error.log';
-    $count += substr_count(file_get_contents($phpFpmLogs), 'cURL error 7');
-
-    $apacheLogs = $scenarioResultsRoot . DIRECTORY_SEPARATOR . 'apache' . DIRECTORY_SEPARATOR . 'error_log';
-    if (file_exists($apacheLogs)) {
-        $count += substr_count(file_get_contents($apacheLogs), 'cURL error 7');
+    foreach (['php-fpm/error.log', 'apache/error_log'] as $relPath) {
+        $logPath = $scenarioResultsRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relPath);
+        if (is_readable($logPath)) {
+            $content = file_get_contents($logPath);
+            if (is_string($content)) {
+                $count += substr_count($content, 'cURL error 7');
+            }
+        }
     }
 
     return $count;
@@ -224,9 +246,14 @@ function count_possible_segfaults($scenarioResultsRoot)
     $count = 0;
 
     $phpFpmLogs = $scenarioResultsRoot . DIRECTORY_SEPARATOR . 'php-fpm' . DIRECTORY_SEPARATOR . 'error.log';
+    if (!is_readable($phpFpmLogs)) {
+        echo "Warning: PHP-FPM error log not found at $phpFpmLogs\n";
+        return 1;
+    }
     $phpFpmLogsContent = file_get_contents($phpFpmLogs);
-    if (!$phpFpmLogsContent) {
-        throw new Exception("Error while reading file $phpFpmLogs");
+    if ($phpFpmLogsContent === false) {
+        echo "Warning: Failed to read PHP-FPM error log at $phpFpmLogs\n";
+        return 1;
     }
     $count += substr_count($phpFpmLogsContent, ' signal ');
 

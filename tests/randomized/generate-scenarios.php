@@ -161,7 +161,11 @@ function generateOne($scenarioSeed, array $restrictedPHPVersions, array $restric
         [
             'identifier' => $identifier,
             'scenario_folder' => $scenarioFolder,
-            'image' => "datadog/dd-trace-ci:php-randomizedtests-$selectedOs-$selectedPhpVersion-" . ($selectedOs == "centos7" ? 3 : 2),
+            'image' => getenv('GITLAB_CI') === 'true'
+                ? ($selectedOs == "centos7"
+                    ? "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-randomizedtests-centos7-$selectedPhpVersion-3"
+                    : "registry.ddbuild.io/images/mirror/datadog/dd-trace-ci:php-randomizedtests-$selectedOs-$selectedPhpVersion-2")
+                : "datadog/dd-trace-ci:php-randomizedtests-$selectedOs-$selectedPhpVersion" . ($selectedOs == "centos7" ? "-3" : "-2"),
             'php_version' => $selectedPhpVersion,
             'installation_method' => $selectedInstallationMethod,
             'project_root' => '../../../../',
