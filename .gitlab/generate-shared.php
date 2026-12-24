@@ -10,6 +10,16 @@ stages:
   - build
   - test
 
+"CI Vault API tests":
+  tags: [ "arch:amd64" ]
+  stage: test
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:bookworm-19"
+  needs: []
+  variables:
+    GIT_SUBMODULE_STRATEGY: none
+  script:
+    - command -v jq
+    - python3 .gitlab/tests/test_vault_api.py -v
 
 "C components ASAN":
   tags: [ "arch:amd64" ]
@@ -19,9 +29,9 @@ stages:
   parallel:
     matrix:
       - IMAGE:
-        - "centos-7-6"
+        - "centos-7-8"
         - "php-compile-extension-alpine"
-        - "bookworm-17"
+        - "bookworm-19"
   script:
     - if [ -f "/opt/libuv/lib/pkgconfig/libuv.pc" ]; then export PKG_CONFIG_PATH="/opt/libuv/lib/pkgconfig:$PKG_CONFIG_PATH"; fi
     - if [ -d "/opt/catch2" ]; then export CMAKE_PREFIX_PATH=/opt/catch2; fi
@@ -45,7 +55,7 @@ stages:
 "C components UBSAN":
   tags: [ "arch:amd64" ]
   stage: test
-  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:bookworm-17"
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:bookworm-19"
   needs: []
   script:
     - if [ -f "/opt/libuv/lib/pkgconfig/libuv.pc" ]; then export PKG_CONFIG_PATH="/opt/libuv/lib/pkgconfig:$PKG_CONFIG_PATH"; fi
@@ -69,7 +79,7 @@ stages:
 "Build & Test Tea":
   tags: [ "arch:amd64" ]
   stage: build
-  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-17"
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-19"
   parallel:
     matrix:
       - PHP_MAJOR_MINOR: *no_asan_minor_major_targets
@@ -98,7 +108,7 @@ stages:
 .tea_test:
   tags: [ "arch:amd64" ]
   stage: test
-  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-17"
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-19"
   interruptible: true
   rules:
     - if: $CI_COMMIT_BRANCH == "master"
@@ -135,7 +145,7 @@ stages:
   needs: []
   variables:
     PHP_MAJOR_MINOR: "<?= $latest_ga_minor_major ?>"
-  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-17"
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-19"
   script:
     - |
       if ! command -v cc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1; then
@@ -164,7 +174,7 @@ stages:
   variables:
     PHP_MAJOR_MINOR: "<?= $latest_ga_minor_major ?>"
     GIT_SUBMODULE_STRATEGY: none
-  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-17"
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-${PHP_MAJOR_MINOR}_bookworm-19"
   script:
     - switch-php nts
     - bash tooling/php-lint/run.sh
@@ -210,7 +220,7 @@ foreach (["7.4", "8.0"] as $major_minor):
 ?>
 "ZAI Shared Tests: [<?= $major_minor ?>]":
   extends: .tea_test
-  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-<?= $major_minor ?>-shared-ext-17"
+  image: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-<?= $major_minor ?>-shared-ext-19"
   needs:
     - job: "Build & Test Tea"
       parallel:

@@ -10,11 +10,7 @@ pub extern "C" fn datadog_profiling_notify_trace_finished(
     span_type: ZaiStr,
     resource: ZaiStr,
 ) {
-    crate::profiling::notify_trace_finished(
-        local_root_span_id,
-        span_type.to_string_lossy(),
-        resource.to_string_lossy(),
-    );
+    crate::profiling::notify_trace_finished(local_root_span_id, span_type, resource);
 }
 
 /// Alignment to 16 bytes was done by the C version of the profiler. It's not
@@ -44,7 +40,7 @@ extern "C" fn ddog_php_prof_trigger_time_sample() {
     // SAFETY: This callback runs on the active PHP request thread with live globals.
     let result = unsafe { super::RequestLocals::from_module_globals() }.try_with_borrow(|locals| {
         if locals.system_settings().profiling_enabled {
-            // Safety: only vm interrupts are stored there, or possibly null (edges only).
+            // SAFETY: only vm interrupts are stored there, or possibly null (edges only).
             if let Some(vm_interrupt) = unsafe { locals.vm_interrupt_addr.as_ref() } {
                 // SAFETY: this callback runs on an initialized PHP request thread.
                 let globals = unsafe { crate::profiling::module_globals::get_profiler_globals() };
