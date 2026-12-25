@@ -672,7 +672,6 @@ class ElasticSearchIntegrationTest extends IntegrationTestCase
     }
 
     /**
-     * @param $fn
      * @param null $tracer
      * @return array[]
      */
@@ -683,7 +682,6 @@ class ElasticSearchIntegrationTest extends IntegrationTestCase
     }
 
     /**
-     * @param $fn
      * @param null $tracer
      * @param array $config
      * @return array[]

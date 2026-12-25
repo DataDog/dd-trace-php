@@ -177,7 +177,6 @@ class PDOIntegration extends Integration
 
     /**
      * @param \PDO|\PDOStatement $pdoOrStatement
-     * @param SpanData $span
      */
     public static function detectError($pdoOrStatement, SpanData $span)
     {

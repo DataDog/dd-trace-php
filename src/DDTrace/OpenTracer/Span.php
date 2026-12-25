@@ -18,9 +18,6 @@ final class Span implements OTSpan
      */
     private $context;
 
-    /**
-     * @param SpanInterface $span
-     */
     public function __construct(SpanInterface $span)
     {
         $this->span = $span;
@@ -106,7 +103,6 @@ final class Span implements OTSpan
     /**
      * Converts an OpenTracing Span instance to a DD one
      *
-     * @param OTSpan $otSpan
      * @return DDSpan
      */
     public static function toDDSpan(OTSpan $otSpan)

@@ -22,7 +22,6 @@ final class EvaluationLog
      * @param mixed $defaultValue
      * @param string|null $targetingKey
      * @param array<string, mixed> $attributes
-     * @param EvaluationDetails $details
      */
     public static function debug(
         LoggerInterface $logger,

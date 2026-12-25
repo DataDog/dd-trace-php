@@ -18,8 +18,6 @@ class ZendFrameworkIntegration extends Integration
 
     /**
      * Loads the zend framework integration.
-     *
-     * @return int
      */
     public static function init(): int
     {

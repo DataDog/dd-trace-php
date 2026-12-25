@@ -9,9 +9,6 @@ final class IniSerializer
 {
     private $inis;
 
-    /**
-     * @param array $inis
-     */
     public function __construct(array $inis)
     {
         $this->inis = $inis;

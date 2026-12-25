@@ -97,7 +97,6 @@ interface Tracer
     public function startSpan($operationName, $options = []);
 
     /**
-     * @param SpanContext $spanContext
      * @param string $format
      * @param mixed $carrier
      *

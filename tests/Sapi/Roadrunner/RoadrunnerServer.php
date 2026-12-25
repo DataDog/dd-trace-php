@@ -46,8 +46,6 @@ final class RoadrunnerServer implements Sapi
      * @param string $workerFile
      * @param string $host
      * @param int $port
-     * @param array $envs
-     * @param array $inis
      */
     public function __construct($version, $workerFile, $host, $port, array $envs = [], array $inis = [])
     {

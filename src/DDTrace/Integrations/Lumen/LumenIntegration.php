@@ -14,9 +14,6 @@ class LumenIntegration extends Integration
 {
     const NAME = 'lumen';
 
-    /**
-     * @return int
-     */
     public static function init(): int
     {
         \DDTrace\hook_method(

@@ -38,7 +38,6 @@ final class Reference
 
     /**
      * @param string $type
-     * @param SpanContextInterface $context
      */
     private function __construct($type, SpanContextInterface $context)
     {

@@ -25,8 +25,6 @@ class MysqliIntegration extends Integration
 
     /**
      * Load the integration
-     *
-     * @return int
      */
     public static function init(): int
     {
@@ -380,10 +378,8 @@ class MysqliIntegration extends Integration
     /**
      * Initialize a span with the common attributes.
      *
-     * @param SpanData $span
      * @param string $name
      * @param string $resource
-     * @param $result
      */
     public static function setDefaultAttributes(SpanData $span, $name, $resource, $result = null)
     {
@@ -401,9 +397,6 @@ class MysqliIntegration extends Integration
 
     /**
      * Set connection info into an existing span.
-     *
-     * @param SpanData $span
-     * @param $mysqli
      */
     public static function setConnectionInfo(SpanData $span, $mysqli)
     {
@@ -430,8 +423,6 @@ class MysqliIntegration extends Integration
 
     /**
      * Extracts and sets the proper error info on the span if one is detected.
-     *
-     * @param SpanData $span
      */
     public static function trackPotentialError(SpanData $span)
     {

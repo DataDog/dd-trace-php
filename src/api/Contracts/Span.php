@@ -83,7 +83,6 @@ interface Span
      *
      * If the span is already finished, a warning should be logged.
      *
-     * @param array $fields
      * @param int|float|\DateTimeInterface $timestamp
      * @return void
      */

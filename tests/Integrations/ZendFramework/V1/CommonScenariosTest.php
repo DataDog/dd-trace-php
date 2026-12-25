@@ -33,8 +33,6 @@ class CommonScenariosTest extends WebFrameworkTestCase
 
     /**
      * @dataProvider provideSpecs
-     * @param RequestSpec $spec
-     * @param array $spanExpectations
      * @throws \Exception
      */
     public function testScenario(RequestSpec $spec, array $spanExpectations)

@@ -58,8 +58,6 @@ final class PhpApache implements Sapi
      * @param string $rootPath
      * @param string $host
      * @param int $port
-     * @param array $envs
-     * @param array $inis
      */
     public function loadConfig($rootPath, $host, $port, array $envs = [], array $inis = [])
     {

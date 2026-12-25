@@ -43,8 +43,6 @@ final class OctaneServer implements Sapi
      * @param string $artisanFile
      * @param string $host
      * @param int $port
-     * @param array $envs
-     * @param array $inis
      */
     public function __construct($artisanFile, $host, $port, array $envs = [], array $inis = [])
     {

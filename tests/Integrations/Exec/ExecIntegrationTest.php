@@ -50,7 +50,6 @@ class ExecIntegrationTest extends IntegrationTestCase
      * Test functions that need to have their arguments changed in order to
      * receive the exit code.
      * @dataProvider alterArgumentFunctionsProvider
-     * @param $sf
      * @return void
      * @throws \Exception
      */
@@ -81,7 +80,6 @@ class ExecIntegrationTest extends IntegrationTestCase
     /**
      * Test for proc_open and popen, where the handle is unset rather then closed.
      * @dataProvider handleShellFunctionsProvider
-     * @param $sf
      * @return void
      * @throws \Exception
      */
@@ -106,7 +104,6 @@ class ExecIntegrationTest extends IntegrationTestCase
     /**
      * Test where the process is killed with a signal.
      * @dataProvider allShellFunctionsProvider
-     * @param $sf
      * @return void
      */
     public function testKillShell($sf)
@@ -389,7 +386,6 @@ class ExecIntegrationTest extends IntegrationTestCase
      * Test that blank command results in no span.
      *
      * @dataProvider allShellFunctionsProvider
-     * @param $sf
      * @return void
      */
     public function testShellBlankCommand($sf)
@@ -415,7 +411,6 @@ class ExecIntegrationTest extends IntegrationTestCase
     /**
      * Test that a command with a NUL byte in it results in an error span.
      * @dataProvider functionsDisallowingNulProvider
-     * @param $sf
      * @return void
      */
     public function testShellCommandWithNul($sf)
@@ -455,7 +450,6 @@ class ExecIntegrationTest extends IntegrationTestCase
      * Test that bad arguments result in an error span.
      *
      * @dataProvider allShellFunctionsProvider
-     * @param $sf
      * @return void
      */
     public function testShellOtherBadArguments($sf)
@@ -525,7 +519,6 @@ class ExecIntegrationTest extends IntegrationTestCase
     /**
      * Test that the shell command is redacted.
      * @dataProvider allShellFunctionsProvider
-     * @param $sf
      * @return void
      */
     public function testShellRedaction($sf)

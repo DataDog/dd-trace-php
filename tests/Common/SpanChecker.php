@@ -28,9 +28,7 @@ final class SpanChecker
     /**
      * Asserts a flame graph with parent child relations.
      *
-     * @param array $traces
      * @param SpanAssertion[] $expectedFlameGraph
-     * @param bool $assertExactCount
      */
     public function assertFlameGraph(array $traces, array $expectedFlameGraph, bool $assertExactCount = true)
     {
@@ -198,13 +196,6 @@ final class SpanChecker
         return $out;
     }
 
-    /**
-     * @param array $graph
-     * @param SpanAssertion $expectedNodeRoot
-     * @param $parentName
-     * @param $parentResource
-     * @param bool $assertExactCount
-     */
     private function assertNode(
         array $graph,
         SpanAssertion $expectedNodeRoot,
@@ -377,7 +368,6 @@ final class SpanChecker
     }
 
     /**
-     * @param array $flatSpans
      * @return array
      */
     private function buildSpansGraph(array $flatSpans)
@@ -429,7 +419,6 @@ final class SpanChecker
     /**
      * Checks the exact match of a set of SpanAssertion with the provided Spans.
      *
-     * @param $traces
      * @param SpanAssertion[] $expectedSpans
      */
     public function assertSpans($traces, $expectedSpans)
@@ -472,7 +461,6 @@ final class SpanChecker
      * Checks that a span expectation is matched in a collection on Spans.
      *
      * @param array $span
-     * @param SpanAssertion $exp
      */
     public function assertSpan($span, SpanAssertion $exp)
     {

@@ -43,8 +43,6 @@ final class CliServer implements Sapi
      * @param string $indexFile
      * @param string $host
      * @param int $port
-     * @param array $envs
-     * @param array $inis
      */
     public function __construct($indexFile, $host, $port, array $envs = [], array $inis = [])
     {

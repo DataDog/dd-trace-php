@@ -43,7 +43,6 @@ final class StartSpanOptions
     private $ignoreActiveSpan = false;
 
     /**
-     * @param array $options
      * @throws InvalidSpanOption when one of the options is invalid
      * @throws InvalidReferencesSet when there are inconsistencies about the references
      * @return StartSpanOptions

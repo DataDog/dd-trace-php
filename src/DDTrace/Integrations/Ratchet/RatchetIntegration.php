@@ -45,9 +45,6 @@ class RatchetIntegration extends Integration
 {
     const NAME = 'ratchet';
 
-    /**
-     * @return int
-     */
     public static function init(): int
     {
         if (!self::shouldLoad(self::NAME)) {
