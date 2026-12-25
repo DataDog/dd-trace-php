@@ -29,7 +29,6 @@ final class Context implements ContextInterface
     /** @var ContextStorageInterface&ExecutionContextAwareInterface */
     private static ContextStorageInterface $storage;
 
-    /** @var string $storageClass */
     private static string $storageClass = '';
 
     // Optimization for spans to avoid copying the context array.
