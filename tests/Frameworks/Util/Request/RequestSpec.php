@@ -35,7 +35,6 @@ class RequestSpec
     private $body = [];
 
     /**
-     * @param $name
      * @param string $method
      * @param string $path
      * @param string[] $headers An indexed array as expected by `curl_setopt`.

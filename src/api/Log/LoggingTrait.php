@@ -8,7 +8,6 @@ trait LoggingTrait
      * Emits a log message at debug level.
      *
      * @param string $message
-     * @param array $context
      */
     protected static function logDebug($message, array $context = [])
     {
@@ -19,7 +18,6 @@ trait LoggingTrait
      * Emits a log message at warning level.
      *
      * @param string $message
-     * @param array $context
      */
     protected static function logWarning($message, array $context = [])
     {
@@ -30,7 +28,6 @@ trait LoggingTrait
      * Emits a log message at error level.
      *
      * @param string $message
-     * @param array $context
      */
     protected static function logError($message, array $context = [])
     {

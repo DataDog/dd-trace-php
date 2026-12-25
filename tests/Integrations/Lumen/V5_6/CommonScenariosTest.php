@@ -23,8 +23,6 @@ class CommonScenariosTest extends V5_2_CommonScenariosTest
 
     /**
      * @dataProvider provideSpecs
-     * @param RequestSpec $spec
-     * @param array $spanExpectations
      * @throws \Exception
      */
     public function testScenario(RequestSpec $spec, array $spanExpectations)

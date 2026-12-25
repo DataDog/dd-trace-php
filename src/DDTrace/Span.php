@@ -35,8 +35,6 @@ class Span extends DataSpan
 
     /**
      * Span constructor.
-     * @param SpanData $internalSpan
-     * @param SpanContext $context
      */
     public function __construct(SpanData $internalSpan, SpanContext $context)
     {

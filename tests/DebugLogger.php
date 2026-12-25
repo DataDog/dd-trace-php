@@ -19,7 +19,6 @@ class DebugLogger extends AbstractLogger
 
     /**
      * @param string $message
-     * @param array $context
      */
     public function debug($message, array $context = [])
     {
@@ -31,7 +30,6 @@ class DebugLogger extends AbstractLogger
 
     /**
      * @param string $message
-     * @param array $context
      */
     public function warning($message, array $context = array())
     {
@@ -43,7 +41,6 @@ class DebugLogger extends AbstractLogger
 
     /**
      * @param string $message
-     * @param array $context
      */
     public function error($message, array $context = array())
     {

@@ -38,7 +38,6 @@ final class Tracer implements OTTracer
     /**
      * @param Transport $transport
      * @param Propagator[] $propagators
-     * @param array $config
      * @return self
      */
     public static function make($transport = null, $propagators = null, array $config = [])

@@ -89,8 +89,6 @@ class EloquentIntegration extends Integration
 
     /**
      * Set common values shared by many different spans.
-     *
-     * @param SpanData $span
      */
     public static function setCommonValues(SpanData $span)
     {

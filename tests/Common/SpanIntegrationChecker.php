@@ -42,9 +42,6 @@ final class SpanIntegrationChecker
 
     /**
      * Checks that $span belongs to the proper integration.
-     *
-     * @param TestCase $test
-     * @param Span $span
      */
     public function checkIntegration(TestCase $test, Span $span)
     {

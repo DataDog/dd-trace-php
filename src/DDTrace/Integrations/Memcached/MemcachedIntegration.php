@@ -176,7 +176,6 @@ class MemcachedIntegration extends Integration
     /**
      * Sets common values shared by many commands.
      *
-     * @param SpanData $span
      * @param string $command
      */
     public static function setCommonData(SpanData $span, $command)
@@ -201,9 +200,6 @@ class MemcachedIntegration extends Integration
      * using the more stable API is that it is not possible to identify
      * the specific server used in the original call when there are
      * multiple servers.
-     *
-     * @param SpanData $span
-     * @param \Memcached $memcached
      */
     public static function setServerTags(SpanData $span, \Memcached $memcached)
     {

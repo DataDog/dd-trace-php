@@ -12,7 +12,6 @@ trait InterpolateTrait
      * https://www.php-fig.org/psr/psr-3/
      *
      * @param string $message
-     * @param array $context
      * @return string
      */
     public static function interpolate($message, array $context = [])

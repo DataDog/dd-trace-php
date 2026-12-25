@@ -10,7 +10,6 @@ final class WildcardToRegexTest extends BaseTestCase
     /**
      * @dataProvider wildcardToRegexExamples
      * @param string $withWildcards
-     * @param array $regexAndReplacement
      */
     public function testWildcardStringsCanConvertToRegex($withWildcards, array $regexAndReplacement)
     {

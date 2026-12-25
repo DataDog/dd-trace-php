@@ -13,9 +13,6 @@ final class SpanContext implements OTSpanContext
      */
     private $context;
 
-    /**
-     * @param SpanContextInterface $context
-     */
     public function __construct(SpanContextInterface $context)
     {
         $this->context = $context;
@@ -57,7 +54,6 @@ final class SpanContext implements OTSpanContext
     /**
      * Converts an OpenTracing SpanContext instance to a DD one
      *
-     * @param OTSpanContext $otContext
      * @return DDSpanContext
      */
     public static function toDDSpanContext(OTSpanContext $otContext)

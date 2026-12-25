@@ -63,13 +63,10 @@ final class PhpFpm implements Sapi
      * @param string $rootPath
      * @param string $host
      * @param int $port
-     * @param array $envs
-     * @param array $inis
      * @param int $maxChildren
      * @param string|null $fpmUser
      * @param string|null $fpmGroup
      * @param bool $runAsSudo
-     * @param array $masterInis
      */
     public function __construct($rootPath, $host, $port, array $envs = [], array $inis = [], $maxChildren = 1, $fpmUser = null, $fpmGroup = null, $runAsSudo = false, array $masterInis = [])
     {

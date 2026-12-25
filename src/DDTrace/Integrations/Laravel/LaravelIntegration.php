@@ -734,9 +734,6 @@ class LaravelIntegration extends Integration
         return self::$serviceName ?: 'laravel';
     }
 
-    /**
-     * @param $args
-     */
     public static function getLoginFromArgs($args)
     {
         if (\is_array($args) || $args instanceof \ArrayAccess) {
@@ -787,7 +784,6 @@ class LaravelIntegration extends Integration
     /**
      * Tells whether a span is a lumen request.
      *
-     * @param SpanData $rootSpan
      * @return bool
      */
     public static function isLumen(SpanData $rootSpan)

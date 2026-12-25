@@ -193,7 +193,6 @@ final class SpanAssertion
     }
 
     /**
-     * @param array $names
      * @param bool $merge If true, the provided names are merged with the default ones
      * @return $this
      */
@@ -409,7 +408,6 @@ final class SpanAssertion
     }
 
     /**
-     * @param $condition
      * @return $this
      */
     public function skipIf($condition)
@@ -419,7 +417,6 @@ final class SpanAssertion
     }
 
     /**
-     * @param $condition
      * @return $this
      */
     public function onlyIf($condition)

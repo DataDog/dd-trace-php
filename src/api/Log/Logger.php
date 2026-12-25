@@ -14,8 +14,6 @@ final class Logger
 
     /**
      * Sets the global logger instance.
-     *
-     * @param LoggerInterface $logger
      */
     public static function set(LoggerInterface $logger)
     {
