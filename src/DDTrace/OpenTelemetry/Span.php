@@ -591,7 +591,6 @@ final class Span extends API\Span implements ReadWriteSpanInterface
 
     /**
      * @internal
-     * @return SpanData
      */
     public function getDDSpan(): SpanData
     {
