@@ -25,8 +25,6 @@ class MysqliIntegration extends Integration
 
     /**
      * Load the integration
-     *
-     * @return int
      */
     public static function init(): int
     {

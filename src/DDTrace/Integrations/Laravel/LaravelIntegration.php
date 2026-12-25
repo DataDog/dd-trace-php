@@ -45,9 +45,6 @@ class LaravelIntegration extends Integration
             ]);
     }
 
-    /**
-     * @return int
-     */
     public static function init(): int
     {
         if (dd_trace_env_config("DD_TRACE_REMOVE_ROOT_SPAN_LARAVEL_QUEUE") && self::isArtisanQueueCommand()) {
