@@ -49,7 +49,6 @@ final class SpanBuilder implements API\SpanBuilderInterface
     /** @var list<EventInterface> */
     private array $events = [];
 
-    /** @var array */
     private array $attributes;
 
     private int $totalNumberOfLinksAdded = 0;
