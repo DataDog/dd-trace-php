@@ -9,9 +9,6 @@ final class EnvSerializer
 {
     private $envs;
 
-    /**
-     * @param array $envs
-     */
     public function __construct(array $envs)
     {
         $this->envs = $envs;

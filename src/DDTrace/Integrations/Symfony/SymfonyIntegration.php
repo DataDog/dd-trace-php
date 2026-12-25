@@ -769,7 +769,6 @@ class SymfonyIntegration extends Integration
     /**
      * @param \Symfony\Component\EventDispatcher\Event $event
      * @param string $eventName
-     * @param SpanData $requestSpan
      */
     public static function injectActionInfo($event, $eventName, SpanData $requestSpan)
     {

@@ -6,9 +6,6 @@ use DDTrace\Contracts\Tracer as TracerInterface;
 
 interface Transport
 {
-    /**
-     * @param TracerInterface $tracer
-     */
     public function send(TracerInterface $tracer);
 
     /**

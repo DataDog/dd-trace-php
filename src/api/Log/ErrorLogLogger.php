@@ -14,7 +14,6 @@ class ErrorLogLogger extends AbstractLogger
      * https://www.php-fig.org/psr/psr-3/
      *
      * @param string $message
-     * @param array $context
      */
     public function debug($message, array $context = [])
     {
@@ -27,7 +26,6 @@ class ErrorLogLogger extends AbstractLogger
      * Logs a warning at the debug level.
      *
      * @param string $message
-     * @param array $context
      *
      * @return void
      */
@@ -42,7 +40,6 @@ class ErrorLogLogger extends AbstractLogger
      * Logs a error at the debug level.
      *
      * @param string $message
-     * @param array $context
      *
      * @return void
      */
@@ -55,7 +52,6 @@ class ErrorLogLogger extends AbstractLogger
 
     /**
      * @param string $message
-     * @param array $context
      * @param string $level
      */
     private function emit($level, $message, array $context = [])

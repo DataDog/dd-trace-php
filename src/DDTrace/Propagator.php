@@ -20,7 +20,6 @@ interface Propagator
      * Inject takes the SpanContext and injects it into the carrier using
      * an implementation specific method.
      *
-     * @param SpanContextInterface $spanContext
      * @param array|\ArrayAccess $carrier
      * @return void
      */

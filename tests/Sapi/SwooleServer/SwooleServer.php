@@ -37,8 +37,6 @@ final class SwooleServer implements Sapi
     /**
      * @param string $indexFile
      * @param int $port
-     * @param array $envs
-     * @param array $inis
      */
     public function __construct($indexFile, $port, array $envs = [], array $inis = [])
     {

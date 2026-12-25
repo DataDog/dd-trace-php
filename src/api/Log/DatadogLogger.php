@@ -44,7 +44,6 @@ final class DatadogLogger
 
     /**
      * @param string|\Stringable $message
-     * @param array $context
      * @return void
      */
     public function emergency($message, array $context = [])
@@ -54,7 +53,6 @@ final class DatadogLogger
 
     /**
      * @param string|\Stringable $message
-     * @param array $context
      * @return void
      */
     public function alert($message, array $context = [])
@@ -64,7 +62,6 @@ final class DatadogLogger
 
     /**
      * @param string|\Stringable $message
-     * @param array $context
      * @return void
      */
     public function critical($message, array $context = [])
@@ -74,7 +71,6 @@ final class DatadogLogger
 
     /**
      * @param string|\Stringable $message
-     * @param array $context
      * @return void
      */
     public function error($message, array $context = [])
@@ -84,7 +80,6 @@ final class DatadogLogger
 
     /**
      * @param string|\Stringable $message
-     * @param array $context
      * @return void
      */
     public function warning($message, array $context = [])
@@ -94,7 +89,6 @@ final class DatadogLogger
 
     /**
      * @param string|\Stringable $message
-     * @param array $context
      * @return void
      */
     public function notice($message, array $context = [])
@@ -104,7 +98,6 @@ final class DatadogLogger
 
     /**
      * @param string|\Stringable $message
-     * @param array $context
      * @return void
      */
     public function info($message, array $context = [])
@@ -114,7 +107,6 @@ final class DatadogLogger
 
     /**
      * @param string|\Stringable $message
-     * @param array $context
      * @return void
      */
     public function debug($message, array $context = [])
@@ -123,9 +115,7 @@ final class DatadogLogger
     }
 
     /**
-     * @param string $level
      * @param string|\Stringable $message
-     * @param array $context
      * @return void
      */
     public function log(string $level, $message, array $context = [])

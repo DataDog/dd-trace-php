@@ -18,9 +18,6 @@ final class TextMap implements Propagator
      */
     private $tracer;
 
-    /**
-     * @param Tracer $tracer
-     */
     public function __construct(Tracer $tracer)
     {
         $this->tracer = $tracer;
@@ -110,7 +107,6 @@ final class TextMap implements Propagator
     /**
      * Extract from carrier the propagated priority sampling.
      *
-     * @param SpanContextInterface $spanContext
      * @param array $carrier
      */
     private function extractPrioritySampling(SpanContextInterface $spanContext, $carrier)
@@ -124,7 +120,6 @@ final class TextMap implements Propagator
     /**
      * Extract the origin from the carrier.
      *
-     * @param SpanContextInterface $spanContext
      * @param array $carrier
      */
     private function extractOrigin(SpanContextInterface $spanContext, $carrier)

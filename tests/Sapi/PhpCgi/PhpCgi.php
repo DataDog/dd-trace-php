@@ -42,8 +42,6 @@ final class PhpCgi implements Sapi
     /**
      * @param string $host
      * @param int $port
-     * @param array $envs
-     * @param array $inis
      */
     public function __construct($host, $port, array $envs = [], array $inis = [], $ddprofServiceName = null)
     {
