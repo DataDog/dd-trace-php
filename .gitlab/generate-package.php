@@ -2332,48 +2332,22 @@ foreach ($arch_targets as $arch) {
     paths:
       - packages/datadog-setup.php
 
-# Runs on every non-default branch so system tests can be run against any (non-default) in-progress branch.
-"publish docker image for system tests (token)":
+# Runs on non-default branches so system-tests can load PR builds via LIBRARY_TARGET_BRANCH from S3.
+"publish bundles for system tests":
   stage: release
-  # Mint the token as soon as the bundles the next job publishes exist, without waiting for earlier stages; no downloads.
-  needs:
-    - job: "package extension (bundles): [amd64, x86_64-unknown-linux-gnu]"
-      artifacts: false
-    - job: "package extension (bundles): [arm64, aarch64-unknown-linux-gnu]"
-      artifacts: false
-  image: registry.ddbuild.io/images/dd-octo-sts-ci-base:2025.06-1
+  image: registry.ddbuild.io/images/mirror/amazon/aws-cli:2.17.32
   tags: [ "arch:amd64" ]
-  id_tokens:
-    DDOCTOSTS_ID_TOKEN:
-      aud: dd-octo-sts
+  resource_group: "publish-system-tests-bundles-${CI_COMMIT_REF_SLUG}"
+  interruptible: false
   rules:
+    - if: $CI_COMMIT_BRANCH == null
+      when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: never
-    - when: on_success
-  allow_failure: true
-  variables:
-    GIT_STRATEGY: none
-  script:
-    - dd-octo-sts token --scope DataDog/dd-trace-php --policy gitlab-ci-publish-packages > github_token_system_tests.txt
-  artifacts:
-    paths:
-      - github_token_system_tests.txt
-    expire_in: 1 hour
-    when: on_success
-
-"publish docker image for system tests":
-  stage: release
-  image: 486234852809.dkr.ecr.us-east-1.amazonaws.com/docker:29.4.0-noble
-  tags: [ "docker-in-docker:amd64" ]
-  resource_group: "publish-system-tests-image-${CI_COMMIT_REF_SLUG}"
-  interruptible: true
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $SCHEDULED_LIBDATADOG_LATEST == "true"
       when: never
     - when: on_success
   needs:
-    - job: "publish docker image for system tests (token)"
-      artifacts: true
     - job: "datadog-setup.php"
       artifacts: true
     - job: "package extension (bundles): [amd64, x86_64-unknown-linux-gnu]"
@@ -2382,77 +2356,50 @@ foreach ($arch_targets as $arch) {
       artifacts: true
   variables:
     GIT_STRATEGY: none
+    AWS_RETRY_MODE: "standard"
+    AWS_MAX_ATTEMPTS: "6"
   allow_failure: true
   script: |
-    set -e
-    IMAGE="ghcr.io/datadog/dd-trace-php/dd-library-php:${CI_COMMIT_REF_SLUG}"
-    VERSIONS_URL="https://api.github.com/orgs/DataDog/packages/container/dd-trace-php%2Fdd-library-php/versions"
-    GITHUB_TOKEN=$(<github_token_system_tests.txt)
+    set -euo pipefail
+    SETUP_PATH="packages/datadog-setup.php"
+    [ -f "${SETUP_PATH}" ] || { echo "ERROR: missing ${SETUP_PATH}" >&2; exit 1; }
 
-    apt-get update -qq && apt-get install -y -qq curl jq > /dev/null
-
-    STATUS=$(curl -s --retry 5 --retry-delay 2 --retry-connrefused -o /tmp/pulls.json -w "%{http_code}" -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" \
-        "https://api.github.com/repos/DataDog/dd-trace-php/pulls?head=DataDog:${CI_COMMIT_BRANCH}&state=open") || true
-    # `|| true`: with no response, curl exits non-zero and writes 000, which must reach the retry mapping below (set -e)
-    if [ "${STATUS}" != "200" ]; then
-      echo "ERROR: failed to check for an open PR on branch ${CI_COMMIT_BRANCH} (HTTP ${STATUS}):"; cat /tmp/pulls.json || true
-      # 000 (no response after curl's retries) and 5xx are transient: exit 75 for GitLab's job retry
-      case "${STATUS}" in 000|5??) exit 75 ;; esac
+    VERSION_HASH=$(sed -nE \
+      -e "s/.*define\('RELEASE_VERSION', urlencode\('([^']+)'\)\).*/\1/p" \
+      -e "s/.*const RELEASE_VERSION = '([^']+)'.*/\1/p" \
+      "${SETUP_PATH}")
+    VERSION_HASH=${VERSION_HASH%%$'\n'*}
+    if [ -z "${VERSION_HASH}" ] || [ "${VERSION_HASH}" = "@release_version@" ]; then
+      echo "ERROR: failed to extract RELEASE_VERSION from ${SETUP_PATH}" >&2
       exit 1
     fi
-    PR_COUNT=$(jq 'length' /tmp/pulls.json)
-    if [ "${PR_COUNT}" -eq 0 ]; then
-      echo "No open PR for branch ${CI_COMMIT_BRANCH}; skipping system-tests image publish."
-      exit 3
-    fi
-    echo "Found open PR(s) on branch ${CI_COMMIT_BRANCH}, continuing"
 
-    docker login ghcr.io -u DataDog --password-stdin < github_token_system_tests.txt
-    echo "Docker login to ghcr.io succeeded"
+    AMD64_NAME="dd-library-php-${VERSION_HASH}-x86_64-linux-gnu.tar.gz"
+    ARM64_NAME="dd-library-php-${VERSION_HASH}-aarch64-linux-gnu.tar.gz"
+    AMD64_PATH="packages/${AMD64_NAME}"
+    ARM64_PATH="packages/${ARM64_NAME}"
+    [ -f "${AMD64_PATH}" ] || { echo "ERROR: missing ${AMD64_PATH}" >&2; exit 1; }
+    [ -f "${ARM64_PATH}" ] || { echo "ERROR: missing ${ARM64_PATH}" >&2; exit 1; }
 
-    gh_api() { curl -s --retry 5 --retry-delay 2 --retry-connrefused -o /tmp/resp.json -w "%{http_code}" -X "$1" \
-        -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" "$2"; }
-
-    # delete any pre-existing image with the same tag so pushing with the same tag doesn't pile up untagged versions.
-    echo "== Checking token and existing image tagged ${CI_COMMIT_REF_SLUG} =="
-    STATUS=$(gh_api GET "$VERSIONS_URL")
-    if [ "$STATUS" != "200" ]; then
-      echo "WARNING: token check failed (HTTP ${STATUS}), skipping pre-delete:"; cat /tmp/resp.json
-    else
-      echo "Token OK (HTTP 200): listed package versions for dd-trace-php/dd-library-php"
-      VERSION_ID=$(jq -r --arg TAG "${CI_COMMIT_REF_SLUG}" \
-          '.[] | select(.metadata.container.tags[]? == $TAG) | .id' /tmp/resp.json | head -n1)
-      if [ -z "$VERSION_ID" ]; then
-        echo "No pre-existing image tagged ${CI_COMMIT_REF_SLUG} found, nothing to delete"
-      else
-        STATUS=$(gh_api DELETE "${VERSIONS_URL}/${VERSION_ID}")
-        if [ "$STATUS" = "204" ]; then
-          echo "Deleted existing image version ${VERSION_ID} (HTTP 204)"
-        else
-          echo "WARNING: failed to delete existing image version ${VERSION_ID} (HTTP ${STATUS}), continuing anyway:"
-          cat /tmp/resp.json
-        fi
-      fi
+    # Match system-tests/utils/scripts/load-binary.sh normalization identically across Linux and macOS.
+    BRANCH_SLUG=$(printf '%s' "${CI_COMMIT_BRANCH}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sed -E 's/[^a-z0-9]+/-/g; s/^-+//' | LC_ALL=C cut -c1-63 | LC_ALL=C sed -E 's/-+$//')
+    if [ -z "${BRANCH_SLUG}" ] || [ "${BRANCH_SLUG}" = "master" ]; then
+      echo "ERROR: invalid branch slug '${BRANCH_SLUG}' from '${CI_COMMIT_BRANCH}'" >&2
+      exit 1
     fi
 
-    echo "== Building and pushing ${IMAGE} (linux/amd64, linux/arm64) =="
-    # stage each arch's tarball under its own dir so the Dockerfile can pick the right one via buildx's TARGETARCH arg.
-    mkdir -p packages/amd64 packages/arm64
-    cp packages/dd-library-php-*-x86_64-linux-gnu.tar.gz packages/amd64/
-    cp packages/dd-library-php-*-aarch64-linux-gnu.tar.gz packages/arm64/
-    cp packages/datadog-setup.php packages/amd64/
-    cp packages/datadog-setup.php packages/arm64/
+    S3_PREFIX="s3://dd-trace-php-builds/branches/${BRANCH_SLUG}"
+    # Upload immutable versioned bundles before updating datadog-setup.php so readers see a consistent build.
+    aws s3 cp "${AMD64_PATH}" "${S3_PREFIX}/${VERSION_HASH}/${AMD64_NAME}"
+    aws s3 cp "${ARM64_PATH}" "${S3_PREFIX}/${VERSION_HASH}/${ARM64_NAME}"
+    aws s3 cp "${SETUP_PATH}" "${S3_PREFIX}/datadog-setup.php"
 
-    printf 'FROM scratch\nARG TARGETARCH\nCOPY packages/${TARGETARCH}/dd-library-php-*-linux-gnu.tar.gz /\nCOPY packages/${TARGETARCH}/datadog-setup.php /\n' \
-        > Dockerfile.system-tests
-    BUILDER="system-tests-builder-${CI_JOB_ID}"
-    docker buildx create --name "$BUILDER" --driver docker-container
-    docker buildx build --builder "$BUILDER" --platform linux/amd64,linux/arm64 \
-        -f Dockerfile.system-tests -t "$IMAGE" --push .
-    echo "Pushed $IMAGE"
-  after_script:
-    - rm -f github_token_system_tests.txt
-    - docker buildx rm "system-tests-builder-${CI_JOB_ID}" || true
+    VERSION_HASH_ENCODED=${VERSION_HASH//+/%2B}
+    BASE_URL="https://s3.us-east-1.amazonaws.com/dd-trace-php-builds/branches/${BRANCH_SLUG}"
+    echo "Published system-tests bundles for branch ${CI_COMMIT_BRANCH} (${VERSION_HASH}):"
+    echo "  ${BASE_URL}/datadog-setup.php"
+    echo "  ${BASE_URL}/${VERSION_HASH_ENCODED}/dd-library-php-${VERSION_HASH_ENCODED}-x86_64-linux-gnu.tar.gz"
+    echo "  ${BASE_URL}/${VERSION_HASH_ENCODED}/dd-library-php-${VERSION_HASH_ENCODED}-aarch64-linux-gnu.tar.gz"
 
 "bundle for reliability env":
   stage: shared-pipeline-build
