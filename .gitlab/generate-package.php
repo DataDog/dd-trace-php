@@ -2332,17 +2332,15 @@ foreach ($arch_targets as $arch) {
     paths:
       - packages/datadog-setup.php
 
-# GHCR rejects GitHub App installation tokens (dd-octo-sts) for writing org container packages,
-# so GitLab stages the bundles in S3 and dispatches .github/workflows/publish-pr-image.yml, which
-# pushes ghcr.io/datadog/dd-trace-php/dd-library-php:${CI_COMMIT_REF_SLUG} using GITHUB_TOKEN.
-"publish docker image for system tests (stage)":
+# Runs on non-default branches so system-tests can load PR builds via LIBRARY_TARGET_BRANCH from S3.
+"publish bundles for system tests":
   stage: release
   image: registry.ddbuild.io/images/mirror/amazon/aws-cli:2.17.32
   tags: [ "arch:amd64" ]
-  resource_group: "publish-system-tests-image-${CI_COMMIT_REF_SLUG}"
-  interruptible: true
+  resource_group: "publish-system-tests-bundles-${CI_COMMIT_REF_SLUG}"
+  interruptible: false
   rules:
-    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH == null
       when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: never
@@ -2358,194 +2356,50 @@ foreach ($arch_targets as $arch) {
       artifacts: true
   variables:
     GIT_STRATEGY: none
+    AWS_RETRY_MODE: "standard"
+    AWS_MAX_ATTEMPTS: "6"
   allow_failure: true
   script: |
     set -euo pipefail
-    set -- packages/dd-library-php-*-x86_64-linux-gnu.tar.gz
-    [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "ERROR: expected 1 amd64 bundle, found $#" >&2; exit 1; }
-    AMD64_PATH="$1"
-    set -- packages/dd-library-php-*-aarch64-linux-gnu.tar.gz
-    [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "ERROR: expected 1 arm64 bundle, found $#" >&2; exit 1; }
-    ARM64_PATH="$1"
     SETUP_PATH="packages/datadog-setup.php"
     [ -f "${SETUP_PATH}" ] || { echo "ERROR: missing ${SETUP_PATH}" >&2; exit 1; }
 
-    AMD64_SHA256=$(sha256sum "${AMD64_PATH}" | awk '{print $1}')
-    ARM64_SHA256=$(sha256sum "${ARM64_PATH}" | awk '{print $1}')
-    SETUP_SHA256=$(sha256sum "${SETUP_PATH}" | awk '{print $1}')
+    VERSION_HASH=$(sed -nE \
+      -e "s/.*define\('RELEASE_VERSION', urlencode\('([^']+)'\)\).*/\1/p" \
+      -e "s/.*const RELEASE_VERSION = '([^']+)'.*/\1/p" \
+      "${SETUP_PATH}")
+    VERSION_HASH=${VERSION_HASH%%$'\n'*}
+    if [ -z "${VERSION_HASH}" ] || [ "${VERSION_HASH}" = "@release_version@" ]; then
+      echo "ERROR: failed to extract RELEASE_VERSION from ${SETUP_PATH}" >&2
+      exit 1
+    fi
 
-    S3_PREFIX="s3://dd-trace-php-builds/system-tests-staging/${CI_COMMIT_REF_SLUG}/${CI_PIPELINE_ID}"
-    aws s3 cp "${AMD64_PATH}" "${S3_PREFIX}/amd64.tar.gz"
-    aws s3 cp "${ARM64_PATH}" "${S3_PREFIX}/arm64.tar.gz"
+    AMD64_NAME="dd-library-php-${VERSION_HASH}-x86_64-linux-gnu.tar.gz"
+    ARM64_NAME="dd-library-php-${VERSION_HASH}-aarch64-linux-gnu.tar.gz"
+    AMD64_PATH="packages/${AMD64_NAME}"
+    ARM64_PATH="packages/${ARM64_NAME}"
+    [ -f "${AMD64_PATH}" ] || { echo "ERROR: missing ${AMD64_PATH}" >&2; exit 1; }
+    [ -f "${ARM64_PATH}" ] || { echo "ERROR: missing ${ARM64_PATH}" >&2; exit 1; }
+
+    # Match system-tests/utils/scripts/load-binary.sh normalization identically across Linux and macOS.
+    BRANCH_SLUG=$(printf '%s' "${CI_COMMIT_BRANCH}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sed -E 's/[^a-z0-9]+/-/g; s/^-+//' | LC_ALL=C cut -c1-63 | LC_ALL=C sed -E 's/-+$//')
+    if [ -z "${BRANCH_SLUG}" ] || [ "${BRANCH_SLUG}" = "master" ]; then
+      echo "ERROR: invalid branch slug '${BRANCH_SLUG}' from '${CI_COMMIT_BRANCH}'" >&2
+      exit 1
+    fi
+
+    S3_PREFIX="s3://dd-trace-php-builds/branches/${BRANCH_SLUG}"
+    # Upload immutable versioned bundles before updating datadog-setup.php so readers see a consistent build.
+    aws s3 cp "${AMD64_PATH}" "${S3_PREFIX}/${VERSION_HASH}/${AMD64_NAME}"
+    aws s3 cp "${ARM64_PATH}" "${S3_PREFIX}/${VERSION_HASH}/${ARM64_NAME}"
     aws s3 cp "${SETUP_PATH}" "${S3_PREFIX}/datadog-setup.php"
 
-    cat > system-tests-staging.env <<EOF
-    STAGING_ID=${CI_PIPELINE_ID}
-    AMD64_FILE=$(basename "${AMD64_PATH}")
-    ARM64_FILE=$(basename "${ARM64_PATH}")
-    AMD64_SHA256=${AMD64_SHA256}
-    ARM64_SHA256=${ARM64_SHA256}
-    SETUP_SHA256=${SETUP_SHA256}
-    EOF
-  artifacts:
-    reports:
-      dotenv: system-tests-staging.env
-    expire_in: 1 hour
-
-"publish docker image for system tests":
-  stage: release
-  image: registry.ddbuild.io/images/dd-octo-sts-ci-base:2025.06-1
-  tags: [ "arch:amd64" ]
-  resource_group: "publish-system-tests-image-${CI_COMMIT_REF_SLUG}"
-  interruptible: true
-  id_tokens:
-    DDOCTOSTS_ID_TOKEN:
-      aud: dd-octo-sts
-  rules:
-    - if: $CI_COMMIT_TAG
-      when: never
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      when: never
-    - if: $SCHEDULED_LIBDATADOG_LATEST == "true"
-      when: never
-    - when: on_success
-  needs:
-    - job: "publish docker image for system tests (stage)"
-      artifacts: true
-  variables:
-    GIT_STRATEGY: none
-  allow_failure: true
-  script: |
-    set -euo pipefail
-    for var in STAGING_ID AMD64_FILE ARM64_FILE AMD64_SHA256 ARM64_SHA256 SETUP_SHA256; do
-      [ -n "${!var:-}" ] || { echo "ERROR: missing ${var} from stage job; skipping dispatch." >&2; exit 1; }
-    done
-
-    dd-octo-sts token --scope DataDog/dd-trace-php --policy gitlab-ci-publish-packages > github_token_system_tests.txt
-    GITHUB_TOKEN=$(<github_token_system_tests.txt)
-
-    STATUS=$(curl -s --get --retry 5 --retry-delay 2 --retry-connrefused \
-      -o /tmp/pulls.json -w "%{http_code}" \
-      -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-      -H "Accept: application/vnd.github+json" \
-      --data-urlencode "head=DataDog:${CI_COMMIT_BRANCH}" \
-      --data "state=open" \
-      "https://api.github.com/repos/DataDog/dd-trace-php/pulls") || true
-    # `|| true`: with no response, curl exits non-zero and writes 000, which must reach the retry mapping below (set -e)
-    if [ "${STATUS}" != "200" ]; then
-      echo "ERROR: failed to check for an open PR on branch ${CI_COMMIT_BRANCH} (HTTP ${STATUS}):"; cat /tmp/pulls.json || true
-      case "${STATUS}" in 000|5??) exit 75 ;; esac
-      exit 1
-    fi
-    PR_COUNT=$(jq 'length' /tmp/pulls.json)
-    if [ "${PR_COUNT}" -eq 0 ]; then
-      echo "No open PR for branch ${CI_COMMIT_BRANCH}; skipping system-tests image publish."
-      exit 0
-    fi
-    echo "Found open PR(s) on branch ${CI_COMMIT_BRANCH}; dispatching GitHub Actions publish workflow"
-
-    PAYLOAD=$(jq -n \
-      --arg ref "${CI_DEFAULT_BRANCH}" \
-      --arg branch_slug "${CI_COMMIT_REF_SLUG}" \
-      --arg staging_id "${STAGING_ID}" \
-      --arg amd64_file "${AMD64_FILE}" \
-      --arg arm64_file "${ARM64_FILE}" \
-      --arg amd64_sha256 "${AMD64_SHA256}" \
-      --arg arm64_sha256 "${ARM64_SHA256}" \
-      --arg setup_sha256 "${SETUP_SHA256}" \
-      '{
-        ref: $ref,
-        inputs: {
-          branch_slug: $branch_slug,
-          staging_id: $staging_id,
-          amd64_file: $amd64_file,
-          arm64_file: $arm64_file,
-          amd64_sha256: $amd64_sha256,
-          arm64_sha256: $arm64_sha256,
-          setup_sha256: $setup_sha256
-        }
-      }')
-
-    EXPECTED_TITLE="Publish PR image (${CI_COMMIT_REF_SLUG} #${STAGING_ID})"
-    PREV_MAX_ID=0
-    STATUS=$(curl -s --retry 5 --retry-delay 2 --retry-connrefused \
-      -o /tmp/runs_before.json -w "%{http_code}" \
-      -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-      -H "Accept: application/vnd.github+json" \
-      "https://api.github.com/repos/DataDog/dd-trace-php/actions/workflows/publish-pr-image.yml/runs?event=workflow_dispatch&per_page=20") || true
-    if [ "${STATUS}" = "200" ]; then
-      PREV_MAX_ID=$(jq -r --arg title "${EXPECTED_TITLE}" \
-        '[.workflow_runs[] | select(.display_title == $title) | .id] | max // 0' /tmp/runs_before.json)
-    fi
-
-    STATUS=$(curl -s --retry 5 --retry-delay 2 --retry-connrefused \
-      -o /tmp/dispatch.json -w "%{http_code}" -X POST \
-      -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-      -H "Accept: application/vnd.github+json" \
-      -H "Content-Type: application/json" \
-      -d "${PAYLOAD}" \
-      "https://api.github.com/repos/DataDog/dd-trace-php/actions/workflows/publish-pr-image.yml/dispatches") || true
-    if [ "${STATUS}" != "204" ]; then
-      echo "ERROR: failed to dispatch publish-pr-image.yml (HTTP ${STATUS}):"; cat /tmp/dispatch.json || true
-      case "${STATUS}" in 000|5??) exit 75 ;; esac
-      exit 1
-    fi
-    echo "Dispatched publish-pr-image.yml (${EXPECTED_TITLE}); waiting for completion..."
-
-    RUN_ID=""
-    RUN_URL=""
-    for _ in $(seq 1 18); do
-      sleep 5
-      STATUS=$(curl -s --retry 5 --retry-delay 2 --retry-connrefused \
-        -o /tmp/runs.json -w "%{http_code}" \
-        -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-        -H "Accept: application/vnd.github+json" \
-        "https://api.github.com/repos/DataDog/dd-trace-php/actions/workflows/publish-pr-image.yml/runs?event=workflow_dispatch&per_page=20") || true
-      if [ "${STATUS}" = "200" ]; then
-        RUN_ID=$(jq -r --arg title "${EXPECTED_TITLE}" --argjson prev_max_id "${PREV_MAX_ID}" \
-          '[.workflow_runs[] | select(.display_title == $title and .id > $prev_max_id) | .id] | first // empty' /tmp/runs.json)
-        RUN_URL=$(jq -r --arg title "${EXPECTED_TITLE}" --argjson prev_max_id "${PREV_MAX_ID}" \
-          '[.workflow_runs[] | select(.display_title == $title and .id > $prev_max_id) | .html_url] | first // empty' /tmp/runs.json)
-        [ -n "${RUN_ID}" ] && break
-      fi
-    done
-    if [ -z "${RUN_ID}" ]; then
-      echo "ERROR: could not find dispatched workflow run '${EXPECTED_TITLE}' after 90s" >&2
-      exit 1
-    fi
-    echo "Tracking workflow run ${RUN_ID}: ${RUN_URL}"
-
-    for _ in $(seq 1 60); do
-      STATUS=$(curl -s --retry 5 --retry-delay 2 --retry-connrefused \
-        -o /tmp/run.json -w "%{http_code}" \
-        -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-        -H "Accept: application/vnd.github+json" \
-        "https://api.github.com/repos/DataDog/dd-trace-php/actions/runs/${RUN_ID}") || true
-      if [ "${STATUS}" != "200" ]; then
-        case "${STATUS}" in 000|5??) sleep 15; continue ;; esac
-        echo "ERROR: failed to poll workflow run ${RUN_ID} (HTTP ${STATUS}):"; cat /tmp/run.json || true
-        exit 1
-      fi
-      RUN_STATUS=$(jq -r '.status // empty' /tmp/run.json)
-      if [ "${RUN_STATUS}" = "completed" ]; then
-        CONCLUSION=$(jq -r '.conclusion // empty' /tmp/run.json)
-        if [ "${CONCLUSION}" = "success" ]; then
-          echo "Published ghcr.io/datadog/dd-trace-php/dd-library-php:${CI_COMMIT_REF_SLUG} (${RUN_URL})"
-          exit 0
-        elif [ "${CONCLUSION}" = "cancelled" ]; then
-          echo "Workflow run ${RUN_ID} was superseded/cancelled by a newer push (${RUN_URL})"
-          exit 0
-        else
-          echo "ERROR: publish-pr-image.yml finished with conclusion '${CONCLUSION}' (${RUN_URL})" >&2
-          exit 1
-        fi
-      fi
-      sleep 15
-    done
-    echo "ERROR: timed out waiting for publish-pr-image.yml run ${RUN_ID} (${RUN_URL})" >&2
-    exit 1
-  after_script:
-    - if [ -f github_token_system_tests.txt ]; then dd-octo-sts revoke -t "$(cat github_token_system_tests.txt)" || true; rm -f github_token_system_tests.txt; fi
+    VERSION_HASH_ENCODED=${VERSION_HASH//+/%2B}
+    BASE_URL="https://s3.us-east-1.amazonaws.com/dd-trace-php-builds/branches/${BRANCH_SLUG}"
+    echo "Published system-tests bundles for branch ${CI_COMMIT_BRANCH} (${VERSION_HASH}):"
+    echo "  ${BASE_URL}/datadog-setup.php"
+    echo "  ${BASE_URL}/${VERSION_HASH_ENCODED}/dd-library-php-${VERSION_HASH_ENCODED}-x86_64-linux-gnu.tar.gz"
+    echo "  ${BASE_URL}/${VERSION_HASH_ENCODED}/dd-library-php-${VERSION_HASH_ENCODED}-aarch64-linux-gnu.tar.gz"
 
 "bundle for reliability env":
   stage: shared-pipeline-build
