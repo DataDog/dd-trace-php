@@ -15,6 +15,7 @@ final class ResultMapper
     const BRIDGE_REASON_SPLIT = 3;
     const BRIDGE_REASON_DISABLED = 4;
     const BRIDGE_REASON_ERROR = 5;
+    const BRIDGE_REASON_UNKNOWN = 6;
 
     const BRIDGE_ERROR_NONE = 0;
     const BRIDGE_ERROR_TYPE_MISMATCH = 1;
@@ -260,6 +261,8 @@ final class ResultMapper
                 return EvaluationReason::DISABLED;
             case self::BRIDGE_REASON_ERROR:
                 return EvaluationReason::ERROR;
+            case self::BRIDGE_REASON_UNKNOWN:
+                return EvaluationReason::UNKNOWN;
             case self::BRIDGE_REASON_DEFAULT:
             default:
                 return EvaluationReason::DEFAULT_REASON;

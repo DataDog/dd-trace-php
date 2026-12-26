@@ -1609,6 +1609,8 @@ static const char *ddtrace_ffe_reason_name(int32_t reason) {
             return "DISABLED";
         case 5:
             return "ERROR";
+        case 6:
+            return "UNKNOWN";
         case 1:
         default:
             return "DEFAULT";

@@ -1,4 +1,4 @@
-use datadog_ffe::cdn::{CdnConfig, CdnEndpoint, EndpointError};
+use datadog_ffe::cdn::{CdnConfig, CdnEndpoint, CdnProxy, EndpointError};
 use datadog_ffe::rules_based::{
     self as ffe, AssignmentReason, AssignmentValue, Attribute, Configuration, EvaluationContext,
     EvaluationError, ExpectedFlagType, Feature, FeatureValue, Str, UniversalFlagConfig,
@@ -226,6 +226,9 @@ pub extern "C" fn ddog_ffe_cdn_config_new(
         };
     })
     .ok()?;
+    let proxy = cdn_proxy(endpoint.uri().scheme_str() == Some("https"), |name| {
+        std::env::var(name).ok()
+    });
     Some(Box::new(FfeCdnConfig(CdnConfig {
         endpoint,
         poll_interval: Duration::from_secs(poll_interval_secs.into()),
@@ -233,7 +236,43 @@ pub extern "C" fn ddog_ffe_cdn_config_new(
         language: "php".to_string(),
         version: include_str!("../../VERSION").trim().into(),
         service: Some(service.to_utf8_lossy().into_owned()).filter(|s| !s.is_empty()),
+        proxy,
     })))
+}
+
+/// The proxy settings of the environment for CDN requests, which libdatadog no
+/// longer reads itself. Same precedence as hyper-util's `Matcher::from_env()`:
+/// `HTTPS_PROXY` or `HTTP_PROXY` by destination scheme, then `ALL_PROXY`.
+fn cdn_proxy(https_destination: bool, env: impl Fn(&str) -> Option<String>) -> CdnProxy {
+    // Under CGI, HTTP_PROXY can come from a "Proxy" request header (httpoxy).
+    if env("REQUEST_METHOD").is_some() {
+        return CdnProxy::default();
+    }
+    let first = |names: [&str; 2]| names.into_iter().find_map(&env);
+    let by_scheme = if https_destination {
+        ["HTTPS_PROXY", "https_proxy"]
+    } else {
+        ["HTTP_PROXY", "http_proxy"]
+    };
+    let url = [by_scheme, ["ALL_PROXY", "all_proxy"]]
+        .into_iter()
+        .filter_map(first)
+        .find_map(usable_proxy_url);
+    let no_proxy = url.as_ref().and_then(|_| first(["NO_PROXY", "no_proxy"]));
+    CdnProxy { url, no_proxy }
+}
+
+/// `None` for values that `Matcher::from_env()` ignores too. SOCKS URLs are kept
+/// although they cannot be dialed: the CDN configuration is then rejected with
+/// a warning, instead of silently bypassing the proxy.
+fn usable_proxy_url(value: String) -> Option<String> {
+    let url = if value.contains("://") {
+        value
+    } else {
+        format!("http://{value}")
+    };
+    let is_socks = url.starts_with("socks5://") || url.starts_with("socks5h://");
+    (is_socks || libdd_networking::connector::proxy_url_routable(&url)).then_some(url)
 }
 
 #[no_mangle]
@@ -284,6 +323,7 @@ const REASON_TARGETING_MATCH: i32 = 2;
 const REASON_SPLIT: i32 = 3;
 const REASON_DISABLED: i32 = 4;
 const REASON_ERROR: i32 = 5;
+const REASON_UNKNOWN: i32 = 6;
 
 const ERROR_NONE: i32 = 0;
 const ERROR_TYPE_MISMATCH: i32 = 1;
@@ -660,6 +700,8 @@ fn result_from_assignment(assignment: Result<ffe::Assignment, EvaluationError>) 
                     AssignmentReason::TargetingMatch => REASON_TARGETING_MATCH,
                     AssignmentReason::Split => REASON_SPLIT,
                     AssignmentReason::Default => REASON_DEFAULT,
+                    // `Unknown`, and any reason added later: the enum is non-exhaustive.
+                    _ => REASON_UNKNOWN,
                 },
                 error_code: ERROR_NONE,
                 serial_id: assignment.serial_id.unwrap_or(0),
@@ -764,6 +806,71 @@ mod tests {
         for key in ["", "key\r\nInjected: value"] {
             assert!(ddog_ffe_evp_endpoint_new("datadoghq.com".into(), key.into()).is_none());
         }
+    }
+
+    fn proxy_from(https: bool, vars: &[(&str, &str)]) -> (Option<String>, Option<String>) {
+        let proxy = cdn_proxy(https, |name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        });
+        (proxy.url, proxy.no_proxy)
+    }
+
+    #[test]
+    fn cdn_proxy_follows_the_environment() {
+        let url = |url: &str| (Some(url.to_string()), None);
+        let vars = [
+            ("HTTP_PROXY", "http://plain:1"),
+            ("https_proxy", "http://user:pass@secure:2"),
+            ("ALL_PROXY", "http://all:3"),
+        ];
+        assert_eq!(proxy_from(true, &vars), url("http://user:pass@secure:2"));
+        assert_eq!(proxy_from(false, &vars), url("http://plain:1"));
+        assert_eq!(proxy_from(true, &vars[2..]), url("http://all:3"));
+        assert_eq!(proxy_from(true, &vars[..1]), (None, None));
+        // A missing scheme means http.
+        assert_eq!(
+            proxy_from(true, &[("HTTPS_PROXY", "proxy:8080")]),
+            url("http://proxy:8080")
+        );
+        assert_eq!(
+            proxy_from(
+                true,
+                &[("HTTPS_PROXY", "http://p:1"), ("NO_PROXY", ".internal")]
+            ),
+            (Some("http://p:1".into()), Some(".internal".into()))
+        );
+    }
+
+    #[test]
+    fn cdn_proxy_ignores_unusable_and_cgi_values() {
+        assert_eq!(proxy_from(true, &[]), (None, None));
+        assert_eq!(proxy_from(true, &[("HTTPS_PROXY", "")]), (None, None));
+        assert_eq!(
+            proxy_from(false, &[("HTTP_PROXY", "http://p:1"), ("REQUEST_METHOD", "GET")]),
+            (None, None)
+        );
+        // Kept, so that validation reports it.
+        assert_eq!(
+            proxy_from(true, &[("ALL_PROXY", "socks5://p:1")]).0.as_deref(),
+            Some("socks5://p:1")
+        );
+    }
+
+    #[test]
+    fn unknown_assignment_reason_is_reported_as_unknown() {
+        let result = result_from_assignment(Ok(ffe::Assignment {
+            value: AssignmentValue::Boolean(true),
+            variation_key: Str::from("on"),
+            allocation_key: Str::from("allocation"),
+            reason: AssignmentReason::Unknown,
+            serial_id: None,
+            do_log: false,
+            features: None,
+        }));
+        assert_eq!(result.reason, REASON_UNKNOWN);
+        assert_eq!(result.error_code, ERROR_NONE);
     }
 
     fn char_slice(value: &CString) -> CharSlice<'_> {

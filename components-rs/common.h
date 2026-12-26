@@ -2007,10 +2007,15 @@ typedef struct ddog_crasht_Config {
    */
   bool collect_all_threads;
   /**
-   * If true, the collector will read OTel thread-level context (trace_id, span_id, etc.) from
-   * each thread's TLS and include them in the crash report under `experimental`.
+   * If true, the collector will read OTel thread-level contexts from all
+   * threads and include them in the crash report. Requires `collect_all_threads`.
    */
   bool collect_otel_thread_contexts;
+  /**
+   * If true, the collector will read the OTel process-level context and
+   * include it in the crash report. Does not require `collect_all_threads`.
+   */
+  bool collect_otel_process_context;
   bool create_alt_stack;
   bool demangle_names;
   /**
