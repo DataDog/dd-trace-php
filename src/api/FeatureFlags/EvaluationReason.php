@@ -10,6 +10,7 @@ final class EvaluationReason
     const SPLIT = 'SPLIT';
     const DISABLED = 'DISABLED';
     const ERROR = 'ERROR';
+    const UNKNOWN = 'UNKNOWN';
 
     private static $valid = array(
         self::STATIC_REASON => true,
@@ -18,6 +19,7 @@ final class EvaluationReason
         self::SPLIT => true,
         self::DISABLED => true,
         self::ERROR => true,
+        self::UNKNOWN => true,
     );
 
     private function __construct()

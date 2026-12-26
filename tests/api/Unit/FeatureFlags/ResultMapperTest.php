@@ -359,6 +359,7 @@ final class ResultMapperTest extends TestCase
             'split' => array(ResultMapper::BRIDGE_REASON_SPLIT, EvaluationReason::SPLIT),
             'disabled' => array(ResultMapper::BRIDGE_REASON_DISABLED, EvaluationReason::DISABLED),
             'error' => array(ResultMapper::BRIDGE_REASON_ERROR, EvaluationReason::ERROR),
+            'unknown' => array(ResultMapper::BRIDGE_REASON_UNKNOWN, EvaluationReason::UNKNOWN),
         );
     }
 
