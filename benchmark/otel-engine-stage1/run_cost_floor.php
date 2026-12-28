@@ -8,29 +8,30 @@ declare(strict_types=1);
  * Measures per-request cost across fresh PHP requests (so per-request OTel SDK
  * setup cost from opentelemetry-php#2153 is honestly captured, never amortized):
  *
- *   A        : Baseline (no ddtrace, no OTel SDK)
- *   B        : Native APM engine (DD_TRACE_OTEL_ENABLED=1, DD_TRACE_ENGINE=native)
- *   B_AA     : Native APM A/A noise check (B vs B)
- *   D0       : OTel-SDK engine (DD_TRACE_ENGINE=otel, NoopSpanExporter, SdkAutoloader)
- *   D0_LAZY  : OTel-SDK engine (DD_TRACE_ENGINE=otel, NoopSpanExporter, Globals lazy)
- *   F        : Stock OTel SDK (no ddtrace.so, OTEL_PHP_AUTOLOAD_ENABLED=true, OTEL_TRACES_EXPORTER=none)
+ *   A         : Baseline (no ddtrace, no OTel SDK)
+ *   B_NATIVE  : Native C engine (pure DDTrace API, no OTel SDK loaded)
+ *   B_OTEL    : Native engine via OTel bridge (DD_TRACE_OTEL_ENABLED=1)
+ *   B_OTEL_AA : A/A noise check on B_OTEL
+ *   D0        : OTel-SDK engine (DD_TRACE_ENGINE=otel, SdkAutoloader, NoopSpanExporter)
+ *   D0_LAZY   : OTel-SDK engine (DD_TRACE_ENGINE=otel, lazy Globals, NoopSpanExporter)
+ *   F         : Stock OTel SDK only (no ddtrace.so, OTEL_PHP_AUTOLOAD_ENABLED=true)
  *
  * Workloads:
- *   light  (1 span  — simulates unsampled/minimal Laravel welcome page)
+ *   light  (1 span   — welcome-page proxy, tests SDK setup cost floor)
  *   medium (10 spans — HTTP server + DB/cache/client child spans)
- *   heavy  (100 spans — simulates Laravel 100-model page / WordPress / Symfony)
+ *   heavy  (100 spans — 100-model Laravel / Symfony / WordPress proxy)
  *
  * Usage:
- *   php benchmark/otel-engine-stage1/run_cost_floor.php [--runs=10] [--requests=50]
+ *   php benchmark/otel-engine-stage1/run_cost_floor.php [--runs=10] [--requests=10]
  */
 
 $runs = 10;
-$requestsPerRun = 50;
+$requestsPerRun = 10;
 foreach ($argv as $arg) {
     if (str_starts_with($arg, '--runs=')) {
         $runs = max(3, (int) substr($arg, 7));
     } elseif (str_starts_with($arg, '--requests=')) {
-        $requestsPerRun = max(5, (int) substr($arg, 11));
+        $requestsPerRun = max(3, (int) substr($arg, 11));
     }
 }
 
@@ -44,6 +45,22 @@ if (!is_file($otelAutoload)) {
 $workerScript = __DIR__ . '/worker_request.php';
 $sourcesPath = $repoRoot . '/src';
 
+$commonDdEnv = [
+    'DD_TRACE_ENABLED' => '1',
+    'DD_TRACE_GENERATE_ROOT_SPAN' => '0',
+    'DD_TRACE_CLI_ENABLED' => '1',
+    'DD_TRACE_AUTO_FLUSH_ENABLED' => '0',
+    'DD_TRACE_SIDECAR_TRACE_SENDER' => '0',
+    'DD_TRACE_BGS_CONNECT_TIMEOUT' => '1',
+    'DD_TRACE_BGS_TIMEOUT' => '1',
+    'DD_TRACE_AGENT_URL' => 'http://127.0.0.1:1',
+    'DD_TRACE_GIT_METADATA_ENABLED' => '0',
+    'DD_PROFILING_ENABLED' => '0',
+    'DD_APPSEC_ENABLED' => '0',
+    'DD_REMOTE_CONFIG_ENABLED' => '0',
+    'DD_INSTRUMENTATION_TELEMETRY_ENABLED' => '0',
+];
+
 $setups = [
     'A' => [
         'desc' => 'Baseline (no tracer, no OTel)',
@@ -51,81 +68,62 @@ $setups = [
         'env' => [],
         'mode' => 'baseline',
     ],
-    'B' => [
-        'desc' => 'Native APM (DD_TRACE_OTEL_ENABLED=1)',
+    'B_NATIVE' => [
+        'desc' => 'Native C engine (DDTrace API, no OTel SDK)',
         'no_ddtrace' => false,
-        'env' => [
+        'env' => array_merge($commonDdEnv, [
+            'DD_TRACE_ENGINE' => 'native',
+            'DD_TRACE_OTEL_ENABLED' => '0',
+        ]),
+        'mode' => 'dd_native',
+    ],
+    'B_OTEL' => [
+        'desc' => 'Native engine + OTel bridge (DD_TRACE_OTEL_ENABLED=1)',
+        'no_ddtrace' => false,
+        'env' => array_merge($commonDdEnv, [
             'DD_TRACE_ENGINE' => 'native',
             'DD_TRACE_OTEL_ENABLED' => '1',
-            'DD_TRACE_GENERATE_ROOT_SPAN' => '0',
-            'DD_PROFILING_ENABLED' => '0',
-            'DD_APPSEC_ENABLED' => '0',
-            'DD_REMOTE_CONFIG_ENABLED' => '0',
-            'DD_INSTRUMENTATION_TELEMETRY_ENABLED' => '0',
-            'DD_TRACE_CLI_ENABLED' => '1',
-            'DD_TRACE_AUTO_FLUSH_ENABLED' => '0',
-            'DD_TRACE_SEND_TRACES' => '0',
             'OTEL_PHP_AUTOLOAD_ENABLED' => 'true',
             'OTEL_TRACES_EXPORTER' => 'none',
             'OTEL_METRICS_EXPORTER' => 'none',
             'OTEL_LOGS_EXPORTER' => 'none',
-        ],
+        ]),
         'mode' => 'otel_api',
     ],
-    'B_AA' => [
-        'desc' => 'Native APM A/A reference',
+    'B_OTEL_AA' => [
+        'desc' => 'A/A noise check on B_OTEL',
         'no_ddtrace' => false,
-        'env' => [
+        'env' => array_merge($commonDdEnv, [
             'DD_TRACE_ENGINE' => 'native',
             'DD_TRACE_OTEL_ENABLED' => '1',
-            'DD_TRACE_GENERATE_ROOT_SPAN' => '0',
-            'DD_PROFILING_ENABLED' => '0',
-            'DD_APPSEC_ENABLED' => '0',
-            'DD_REMOTE_CONFIG_ENABLED' => '0',
-            'DD_INSTRUMENTATION_TELEMETRY_ENABLED' => '0',
-            'DD_TRACE_CLI_ENABLED' => '1',
-            'DD_TRACE_AUTO_FLUSH_ENABLED' => '0',
-            'DD_TRACE_SEND_TRACES' => '0',
             'OTEL_PHP_AUTOLOAD_ENABLED' => 'true',
             'OTEL_TRACES_EXPORTER' => 'none',
             'OTEL_METRICS_EXPORTER' => 'none',
             'OTEL_LOGS_EXPORTER' => 'none',
-        ],
+        ]),
         'mode' => 'otel_api',
     ],
     'D0' => [
         'desc' => 'OTel engine D0 (SdkAutoloader + NoopExporter)',
         'no_ddtrace' => false,
-        'env' => [
+        'env' => array_merge($commonDdEnv, [
             'DD_TRACE_ENGINE' => 'otel',
             'DD_TRACE_OTEL_ENABLED' => '0',
-            'DD_TRACE_GENERATE_ROOT_SPAN' => '0',
-            'DD_PROFILING_ENABLED' => '0',
-            'DD_APPSEC_ENABLED' => '0',
-            'DD_REMOTE_CONFIG_ENABLED' => '0',
-            'DD_INSTRUMENTATION_TELEMETRY_ENABLED' => '0',
-            'DD_TRACE_CLI_ENABLED' => '1',
             'OTEL_PHP_AUTOLOAD_ENABLED' => 'true',
             'OTEL_TRACES_EXPORTER' => 'none',
             'OTEL_METRICS_EXPORTER' => 'none',
             'OTEL_LOGS_EXPORTER' => 'none',
-        ],
+        ]),
         'mode' => 'otel_api',
     ],
     'D0_LAZY' => [
-        'desc' => 'OTel engine D0 (no SdkAutoloader, lazy Globals)',
+        'desc' => 'OTel engine D0 (lazy Globals, no SdkAutoloader)',
         'no_ddtrace' => false,
-        'env' => [
+        'env' => array_merge($commonDdEnv, [
             'DD_TRACE_ENGINE' => 'otel',
             'DD_TRACE_OTEL_ENABLED' => '0',
-            'DD_TRACE_GENERATE_ROOT_SPAN' => '0',
-            'DD_PROFILING_ENABLED' => '0',
-            'DD_APPSEC_ENABLED' => '0',
-            'DD_REMOTE_CONFIG_ENABLED' => '0',
-            'DD_INSTRUMENTATION_TELEMETRY_ENABLED' => '0',
-            'DD_TRACE_CLI_ENABLED' => '1',
             'OTEL_PHP_AUTOLOAD_ENABLED' => 'false',
-        ],
+        ]),
         'mode' => 'otel_api',
     ],
     'F' => [
@@ -149,14 +147,13 @@ $workloads = [
 
 /**
  * @param array<string, mixed> $setup
- * @return array{wall_ms: float, cpu_ms: float, rss_kb: int, spans: int}
+ * @return array{wall_ms: float, wall_p99_ms: float, cpu_ms: float, rss_kb: int, spans: int}
  */
 function measureBatch(string $workerScript, string $otelAutoload, string $sourcesPath, array $setup, int $spanCount, int $requests): array
 {
     $phpBin = PHP_BINARY;
-    $cmd = [$phpBin];
+    $cmd = [$phpBin, '-d', 'display_errors=stderr'];
     if ($setup['no_ddtrace']) {
-        // Run without ddtrace.so by scanning no extra INI dirs
         $cmd[] = '-n';
     } else {
         $cmd[] = '-d';
@@ -168,7 +165,6 @@ function measureBatch(string $workerScript, string $otelAutoload, string $source
     $cmd[] = (string) $spanCount;
 
     $baseEnv = array_merge($_ENV, getenv());
-    // Strip inherited DD_/OTEL_ vars so every setup is clean
     foreach (array_keys($baseEnv) as $k) {
         if (str_starts_with($k, 'DD_') || str_starts_with($k, 'OTEL_')) {
             unset($baseEnv[$k]);
@@ -200,7 +196,9 @@ function measureBatch(string $workerScript, string $otelAutoload, string $source
         if ($code !== 0) {
             throw new RuntimeException("Worker exited $code: $err (stdout: $out)");
         }
-        $data = json_decode(trim((string) $out), true);
+        $lines = array_values(array_filter(array_map('trim', explode("\n", (string) $out)), static fn ($l) => $l !== ''));
+        $jsonLine = $lines !== [] ? $lines[count($lines) - 1] : '';
+        $data = json_decode($jsonLine, true);
         if (!is_array($data)) {
             throw new RuntimeException("Invalid JSON from worker: $out (stderr: $err)");
         }
@@ -269,11 +267,13 @@ function summarizeRuns(array $values): array
 
 echo "=== Stage 1 (Gate G1) Cost-Floor Benchmark ===\n";
 echo sprintf("PHP %s | runs=%d (interleaved) | requests/run=%d\n\n", PHP_VERSION, $runs, $requestsPerRun);
+fflush(STDOUT);
 
 $setupKeys = array_keys($setups);
 
 foreach ($workloads as $wKey => $w) {
     echo "--- Workload: {$w['label']} (Gate G1 CPU budget: <= +{$w['budget_pct']}% vs B) ---\n";
+    fflush(STDOUT);
     $results = [];
     foreach ($setupKeys as $sk) {
         $results[$sk] = ['cpu' => [], 'wall' => [], 'p99' => [], 'rss' => [], 'spans' => 0];
@@ -281,7 +281,7 @@ foreach ($workloads as $wKey => $w) {
 
     // Warmup 1 iteration
     foreach ($setupKeys as $sk) {
-        measureBatch($workerScript, $otelAutoload, $sourcesPath, $setups[$sk], $w['spans'], 3);
+        measureBatch($workerScript, $otelAutoload, $sourcesPath, $setups[$sk], $w['spans'], 2);
     }
 
     // Interleaved runs
@@ -300,46 +300,47 @@ foreach ($workloads as $wKey => $w) {
         }
     }
 
-    $bCpu = summarizeRuns($results['B']['cpu'])['median'];
-    $bP99 = summarizeRuns($results['B']['p99'])['median'];
-    $bRss = summarizeRuns($results['B']['rss'])['median'];
+    $bOtelCpu = summarizeRuns($results['B_OTEL']['cpu'])['median'];
+    $bNativeCpu = summarizeRuns($results['B_NATIVE']['cpu'])['median'];
+    $bOtelRss = summarizeRuns($results['B_OTEL']['rss'])['median'];
 
     printf(
-        "%-9s | %10s | %17s | %8s | %9s | %8s | %8s | %5s\n",
-        'Setup', 'CPU med ms', 'CPU 95% CI', 'vs B %', 'p99 ms', 'RSS KB', 'RSS vs B', 'Spans'
+        "%-10s | %10s | %17s | %10s | %11s | %9s | %8s | %5s\n",
+        'Setup', 'CPU med ms', 'CPU 95% CI', 'vs B_OTEL', 'vs B_NATIVE', 'p99 ms', 'RSS KB', 'Spans'
     );
-    echo str_repeat('-', 96) . "\n";
+    echo str_repeat('-', 104) . "\n";
 
     foreach ($setupKeys as $sk) {
         $cpu = summarizeRuns($results[$sk]['cpu']);
         $p99 = summarizeRuns($results[$sk]['p99']);
         $rss = summarizeRuns($results[$sk]['rss']);
-        $cpuDelta = $bCpu > 0 ? (($cpu['median'] - $bCpu) / $bCpu) * 100.0 : 0.0;
-        $rssDelta = $bRss > 0 ? (($rss['median'] - $bRss) / $bRss) * 100.0 : 0.0;
+        $vsBOtel = $bOtelCpu > 0 ? (($cpu['median'] - $bOtelCpu) / $bOtelCpu) * 100.0 : 0.0;
+        $vsBNative = $bNativeCpu > 0 ? (($cpu['median'] - $bNativeCpu) / $bNativeCpu) * 100.0 : 0.0;
 
         printf(
-            "%-9s | %10.3f | [%6.3f, %6.3f] | %+7.2f%% | %9.3f | %8.0f | %+7.1f%% | %5d\n",
+            "%-10s | %10.3f | [%6.3f, %6.3f] | %+9.2f%% | %+10.2f%% | %9.3f | %8.0f | %5d\n",
             $sk,
             $cpu['median'],
             $cpu['ci95_low'],
             $cpu['ci95_high'],
-            $cpuDelta,
+            $vsBOtel,
+            $vsBNative,
             $p99['median'],
             $rss['median'],
-            $rssDelta,
             $results[$sk]['spans']
         );
     }
 
-    $d0Delta = $bCpu > 0 ? ((summarizeRuns($results['D0']['cpu'])['median'] - $bCpu) / $bCpu) * 100.0 : 0.0;
-    $d0LazyDelta = $bCpu > 0 ? ((summarizeRuns($results['D0_LAZY']['cpu'])['median'] - $bCpu) / $bCpu) * 100.0 : 0.0;
-    $aaDelta = $bCpu > 0 ? ((summarizeRuns($results['B_AA']['cpu'])['median'] - $bCpu) / $bCpu) * 100.0 : 0.0;
+    $aaDelta = $bOtelCpu > 0 ? ((summarizeRuns($results['B_OTEL_AA']['cpu'])['median'] - $bOtelCpu) / $bOtelCpu) * 100.0 : 0.0;
+    $d0VsBOtel = $bOtelCpu > 0 ? ((summarizeRuns($results['D0']['cpu'])['median'] - $bOtelCpu) / $bOtelCpu) * 100.0 : 0.0;
+    $d0LazyVsBOtel = $bOtelCpu > 0 ? ((summarizeRuns($results['D0_LAZY']['cpu'])['median'] - $bOtelCpu) / $bOtelCpu) * 100.0 : 0.0;
     echo sprintf(
-        "A/A noise (B_AA vs B): %+.2f%% | D0 vs B: %+.2f%% (%s) | D0_LAZY vs B: %+.2f%% (%s)\n\n",
+        "A/A noise (B_OTEL_AA vs B_OTEL): %+.2f%% | D0 vs B_OTEL: %+.2f%% (%s) | D0_LAZY vs B_OTEL: %+.2f%% (%s)\n\n",
         $aaDelta,
-        $d0Delta,
-        $d0Delta <= $w['budget_pct'] ? 'WITHIN BUDGET' : 'OVER BUDGET',
-        $d0LazyDelta,
-        $d0LazyDelta <= $w['budget_pct'] ? 'WITHIN BUDGET' : 'OVER BUDGET'
+        $d0VsBOtel,
+        $d0VsBOtel <= $w['budget_pct'] ? 'WITHIN BUDGET' : 'OVER BUDGET',
+        $d0LazyVsBOtel,
+        $d0LazyVsBOtel <= $w['budget_pct'] ? 'WITHIN BUDGET' : 'OVER BUDGET'
     );
+    fflush(STDOUT);
 }

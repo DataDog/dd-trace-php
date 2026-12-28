@@ -28,6 +28,38 @@ if ($mode === 'baseline') {
     if ($acc < 0) {
         echo $acc;
     }
+} elseif ($mode === 'dd_native') {
+    $root = \DDTrace\start_trace_span();
+    $root->name = 'http.server.request';
+    $root->resource = 'GET /items';
+    $root->type = 'web';
+    $root->meta['http.request.method'] = 'GET';
+    $root->meta['http.route'] = '/items';
+    $root->meta['http.response.status_code'] = '200';
+    $spansCreated++;
+
+    $children = $spanCount - 1;
+    $acc = 0;
+    for ($i = 0; $i < $children; $i++) {
+        $child = \DDTrace\start_span();
+        $child->name = 'mysql.query';
+        $child->resource = 'SELECT id, name, price FROM items WHERE id = ?';
+        $child->type = 'sql';
+        $child->meta['db.system'] = 'mysql';
+        $child->metrics['item.index'] = $i;
+
+        $row = ['id' => $i, 'name' => "item_$i", 'price' => $i * 1.5];
+        $acc += strlen($row['name']);
+
+        \DDTrace\close_span();
+        $spansCreated++;
+    }
+
+    if ($acc < 0) {
+        echo $acc;
+    }
+
+    \DDTrace\close_span();
 } else {
     require $autoload;
 
