@@ -197,6 +197,13 @@ PHP_FUNCTION(DDTrace_normalized_route_cache_set) {
         Z_PARAM_STR(value)
     ZEND_PARSE_PARAMETERS_END();
 
+    /* Oversized values are dropped before the cache is touched: the lookup
+     * below could promote the key's previous value, which can rotate an
+     * arena. */
+    if (ZSTR_LEN(value) > DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE) {
+        return;
+    }
+
     struct ddog_sgc_Participant *participant = ddtrace_normalized_route_cache_participant();
     if (!participant) {
         return;
@@ -211,7 +218,10 @@ PHP_FUNCTION(DDTrace_normalized_route_cache_set) {
      * this check the copies fill the record area, and the rotations they
      * force evict the entries that would have hit, making more workers miss
      * together. Skipping a value the key already holds leaves only the sets
-     * that race within this lookup-to-insert window. */
+     * that race within this lookup-to-insert window. The lookup does not say
+     * which generation it hit, so a previous-generation hit it could not
+     * promote is skipped too: the entry then lives as long as the racing set
+     * made it, and later lookups promote it as they would any other entry. */
     uint64_t out_words[DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE / sizeof(uint64_t)];
     size_t cached_len = 0;
     if (ddtrace_normalized_route_cache_lookup(participant, hash, out_words, &cached_len)
@@ -220,7 +230,7 @@ PHP_FUNCTION(DDTrace_normalized_route_cache_set) {
         return;
     }
 
-    /* Oversized values are dropped; the cache is best-effort and a set never
+    /* The cache is best-effort: a failed insert is dropped and a set never
      * raises an exception. Keys are always 8 bytes. */
     (void)ddog_sgc_insert(
         participant,
