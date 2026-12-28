@@ -13,7 +13,7 @@
  * private to the process. Entries are never invalidated by the tracer, only
  * evicted by the approximate-LRU generational policy of
  * shm_generational_cache when an arena reaches
- * DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_OCCUPANCY.
+ * DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_OCCUPANCY or fills its record area.
  *
  * Only values that are fully determined by their key may be stored here (no
  * per-request derived data), and each caller prefixes its keys with an
@@ -40,6 +40,28 @@
 /* Longest value accepted by normalized_route_cache_set. Values above this are
  * silently not stored. Normalized routes well over 4 KiB are extreme. */
 #define DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE 4096
+
+/* Record bytes per arena. A record takes 24 bytes (header, lengths and the
+ * 8-byte key) plus the value padded to 8 bytes. Normalized routes are short:
+ * Laravel and Laminas store a route pattern and Symfony a path plus its
+ * normalization, typically 64-160 B records; Symfony entries that also carry
+ * the route's matcher regex reach ~480 B. Budgeting 512 B per entry fits
+ * DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_OCCUPANCY of the largest of these in an
+ * arena, so occupancy, not record space, drives rotation. Larger values (up to
+ * DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE) are still stored; they only
+ * make the arena rotate sooner. The shm_generational_cache default, room for a
+ * max-size value in every bucket (1024 * 4120 B, ~4 MiB per arena, ~12 MiB
+ * for the mapping), is zeroed at creation and so resident in every process
+ * from MINIT on, although the cache never uses more than this budget. */
+#define DDTRACE_NORMALIZED_ROUTE_CACHE_RECORD_AREA_SIZE (DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_OCCUPANCY * 512)
+
+/* Bytes a participant claims at once from an arena's record area. Every
+ * record is at least 24 B, so 8 (the minimum) makes each insert claim exactly
+ * its own record. The default chunk, five max-size records (20600 B), leaves a
+ * mostly unused tail per inserting worker: a dozen workers inserting once
+ * would exhaust the record area above. Inserts only happen on misses, so the
+ * shared reservation update that batching avoids costs nothing here. */
+#define DDTRACE_NORMALIZED_ROUTE_CACHE_RESERVATION_CHUNK_SIZE 8
 
 /* Process-wide init (before fork) and teardown. */
 bool ddtrace_normalized_route_cache_minit(void);

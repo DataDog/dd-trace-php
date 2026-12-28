@@ -110,9 +110,9 @@ bool ddtrace_normalized_route_cache_minit(void) {
         .bucket_count = 1024,
         .max_key_size = DDTRACE_NORMALIZED_ROUTE_CACHE_KEY_SIZE,
         .max_value_size = DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE,
-        .record_area_size = 0,
+        .record_area_size = DDTRACE_NORMALIZED_ROUTE_CACHE_RECORD_AREA_SIZE,
         .max_occupancy = DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_OCCUPANCY,
-        .reservation_chunk_size = 0,
+        .reservation_chunk_size = DDTRACE_NORMALIZED_ROUTE_CACHE_RESERVATION_CHUNK_SIZE,
         .always_exact_occupancy = false,
     };
     struct ddog_sgc_Cache *cache = NULL;
