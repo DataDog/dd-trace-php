@@ -31,4 +31,17 @@ void ddtrace_decide_on_closed_span_sampling(ddtrace_span_data *span);
 
 void ddtrace_try_read_agent_rate(void);
 
+void ddtrace_sample_trace_from_php(
+    zval *return_value,
+    zend_string *trace_id_hex,
+    zend_array *spans,
+    bool has_parent,
+    bool has_propagated_priority,
+    zend_long propagated_priority,
+    zend_string *root_service,
+    zend_string *root_env,
+    bool has_limiter_state,
+    zend_long limiter_state
+);
+
 #endif  // DDTRACE_PRIORITY_SAMPLING_H

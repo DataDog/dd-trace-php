@@ -1107,6 +1107,12 @@ TEST_INTEGRATIONS_82 := \
 	test_integrations_stripe_latest \
 	test_opentelemetry_1 \
 	test_opentelemetry_beta \
+	test_opentelemetry_sdk_1_16 \
+	test_opentelemetry_sdk_1_17 \
+	test_opentelemetry_sdk_1_18 \
+	test_opentelemetry_sdk_1_19 \
+	test_opentelemetry_sdk_1_20 \
+	test_opentelemetry_sdk_1_21 \
 	test_integrations_googlespanner_latest \
 	test_integrations_guzzle_latest \
 	test_integrations_pcntl \
@@ -1176,6 +1182,12 @@ TEST_INTEGRATIONS_83 := \
 	test_integrations_stripe_latest \
 	test_opentelemetry_1 \
 	test_opentelemetry_beta \
+	test_opentelemetry_sdk_1_16 \
+	test_opentelemetry_sdk_1_17 \
+	test_opentelemetry_sdk_1_18 \
+	test_opentelemetry_sdk_1_19 \
+	test_opentelemetry_sdk_1_20 \
+	test_opentelemetry_sdk_1_21 \
 	test_integrations_googlespanner_latest \
 	test_integrations_guzzle_latest \
 	test_integrations_pcntl \
@@ -1239,6 +1251,12 @@ TEST_INTEGRATIONS_84 := \
 	test_integrations_openai_latest \
 	test_integrations_stripe_latest \
 	test_opentelemetry_1 \
+	test_opentelemetry_sdk_1_16 \
+	test_opentelemetry_sdk_1_17 \
+	test_opentelemetry_sdk_1_18 \
+	test_opentelemetry_sdk_1_19 \
+	test_opentelemetry_sdk_1_20 \
+	test_opentelemetry_sdk_1_21 \
 	test_integrations_googlespanner_latest \
 	test_integrations_guzzle_latest \
 	test_integrations_pcntl \
@@ -1289,6 +1307,12 @@ TEST_INTEGRATIONS_85 := \
 	test_integrations_openai_latest \
 	test_integrations_stripe_latest \
 	test_opentelemetry_1 \
+	test_opentelemetry_sdk_1_16 \
+	test_opentelemetry_sdk_1_17 \
+	test_opentelemetry_sdk_1_18 \
+	test_opentelemetry_sdk_1_19 \
+	test_opentelemetry_sdk_1_20 \
+	test_opentelemetry_sdk_1_21 \
 	test_integrations_guzzle_latest \
 	test_integrations_pcntl \
 	test_integrations_exec \
@@ -1334,6 +1358,12 @@ TEST_INTEGRATIONS_86 := \
 	test_integrations_openai_latest \
 	test_integrations_stripe_latest \
 	test_opentelemetry_1 \
+	test_opentelemetry_sdk_1_16 \
+	test_opentelemetry_sdk_1_17 \
+	test_opentelemetry_sdk_1_18 \
+	test_opentelemetry_sdk_1_19 \
+	test_opentelemetry_sdk_1_20 \
+	test_opentelemetry_sdk_1_21 \
 	test_integrations_guzzle_latest \
 	test_integrations_pcntl \
 	test_integrations_exec \
@@ -1536,6 +1566,14 @@ tests/OpenTelemetry/composer-%.lock-php$(PHP_MAJOR_MINOR): tests/OpenTelemetry/c
 
 test_opentelemetry_1: global_test_run_dependencies tests/Frameworks/Custom/OpenTelemetry/composer.lock-php$(PHP_MAJOR_MINOR) tests/OpenTelemetry/composer$(shell [ $(PHP_MAJOR_MINOR) -le 81 ] && echo "-pre-8.1" || echo '').lock-php$(PHP_MAJOR_MINOR)
 	$(call run_opentelemetry_tests)
+
+define define_otel_sdk_pinned_target
+test_opentelemetry_sdk_$(subst .,_,$(1)): global_test_run_dependencies tests/Frameworks/Custom/OpenTelemetry/composer.lock-php$$(PHP_MAJOR_MINOR) tests/OpenTelemetry/composer-sdk-$(1).lock-php$$(PHP_MAJOR_MINOR)
+	$$(call run_opentelemetry_tests, TESTSUITE_VENDOR_DIR=vendor-sdk-$(1))
+endef
+
+OTEL_SDK_PINNED_VERSIONS := 1.16 1.17 1.18 1.19 1.20 1.21
+$(foreach ver,$(OTEL_SDK_PINNED_VERSIONS),$(eval $(call define_otel_sdk_pinned_target,$(ver))))
 
 test_opentracing_10: global_test_run_dependencies tests/OpenTracer1Unit/composer.lock-php$(PHP_MAJOR_MINOR) tests/Frameworks/Custom/OpenTracing/composer.lock-php$(PHP_MAJOR_MINOR)
 	$(call run_tests,tests/OpenTracer1Unit)

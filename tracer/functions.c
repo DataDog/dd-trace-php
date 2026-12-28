@@ -1385,6 +1385,42 @@ PHP_FUNCTION(DDTrace_Internal_handle_fork) {
     datadog_internal_handle_fork();
 }
 
+PHP_FUNCTION(DDTrace_Internal_sample_trace) {
+    zend_string *trace_id_hex = NULL;
+    zend_array *spans = NULL;
+    zend_bool has_parent = 0;
+    zend_long propagated_priority = 0;
+    zend_bool propagated_priority_is_null = 1;
+    zend_string *root_service = NULL;
+    zend_string *root_env = NULL;
+    zend_long limiter_state = 0;
+    zend_bool limiter_state_is_null = 1;
+
+    ZEND_PARSE_PARAMETERS_START(2, 7)
+        Z_PARAM_STR(trace_id_hex)
+        Z_PARAM_ARRAY_HT(spans)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_BOOL(has_parent)
+        Z_PARAM_LONG_EX(propagated_priority, propagated_priority_is_null, 1, 0)
+        Z_PARAM_STR(root_service)
+        Z_PARAM_STR(root_env)
+        Z_PARAM_LONG_EX(limiter_state, limiter_state_is_null, 1, 0)
+    ZEND_PARSE_PARAMETERS_END();
+
+    ddtrace_sample_trace_from_php(
+        return_value,
+        trace_id_hex,
+        spans,
+        has_parent != 0,
+        !propagated_priority_is_null,
+        propagated_priority,
+        root_service,
+        root_env,
+        !limiter_state_is_null,
+        limiter_state
+    );
+}
+
 PHP_FUNCTION(DDTrace_Testing_flush_ffe_exposures) {
     ZEND_PARSE_PARAMETERS_NONE();
 

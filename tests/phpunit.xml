@@ -87,6 +87,7 @@
             <directory>./OpenTelemetry/Unit/API</directory>
             <directory>./OpenTelemetry/Unit/Context</directory>
             <directory>./OpenTelemetry/Unit/Propagation</directory>
+            <file phpVersion="8.2.0" phpVersionOperator="&gt;=">./OpenTelemetry/Unit/SDK/SdkContractTest.php</file>
             <directory>./OpenTelemetry/Integration/API</directory>
             <directory phpVersion="8.1.0" phpVersionOperator="&gt;=">./OpenTelemetry/Integration/Context</directory>
             <directory phpVersion="8.2.0" phpVersionOperator="&gt;=">./OpenTelemetry/Integration/SpanProvenanceTest.php</directory>

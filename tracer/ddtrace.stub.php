@@ -1258,6 +1258,49 @@ namespace DDTrace\Internal {
      */
     function kafka_cluster_id(object $kafka, ?string $bootstrapServers = null, int $waitMs = 0): ?string {}
 
+    /**
+     * Evaluate Datadog trace sampling (rules, default rate, agent rate, and rate limiter)
+     * using the native C sampler.
+     *
+     * @internal
+     *
+     * @param string $traceIdHex Hex trace ID (32 or 16 hex chars; low 64 bits used for Knuth hashing)
+     * @param array<int, array{
+     *     service?: string|null,
+     *     name?: string|null,
+     *     resource?: string|null,
+     *     tags?: array<string, mixed>,
+     *     is_root?: bool
+     * }> $spans Spans in the trace to evaluate rules against
+     * @param bool $hasParent Whether the local root has an upstream parent span
+     * @param int|null $propagatedPriority Upstream sampling priority, or null if none/unknown
+     * @param string $rootService Local root service name (for agent rate lookup)
+     * @param string $rootEnv Local root env (empty falls back to DD_ENV / agent info)
+     * @param int|null $limiterState Cached limiter state from a prior evaluation of the same trace (0=unchecked, 1=limited, 2=unlimited)
+     * @return array{
+     *     priority: int,
+     *     mechanism: int,
+     *     sample_rate: float|null,
+     *     decision_maker: string|null,
+     *     rule_psr: float|null,
+     *     agent_psr: float|null,
+     *     limit_psr: float|null,
+     *     ksr: string|null,
+     *     limiter_state: int,
+     *     otel_rv: string|null,
+     *     otel_th: string|null
+     * }
+     */
+    function sample_trace(
+        string $traceIdHex,
+        array $spans,
+        bool $hasParent = false,
+        ?int $propagatedPriority = null,
+        string $rootService = '',
+        string $rootEnv = '',
+        ?int $limiterState = null
+    ): array {}
+
 }
 
 namespace datadog\appsec\v2 {

@@ -1,5 +1,8 @@
 **/vendor
 !/tracer/vendor
+tests/OpenTelemetry/vendor-beta
+tests/OpenTelemetry/vendor-sdk-*
+tests/OpenTelemetry/composer-*.lock*
 tmp/
 composer.lock*
 !tests/Frameworks/Symfony/Version_6_2/composer.lock

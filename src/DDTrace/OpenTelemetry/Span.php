@@ -82,6 +82,10 @@ final class Span extends API\Span implements ReadWriteSpanInterface
 
     private string $operationNameConvention = "";
 
+    private bool $isEnding = false;
+
+    private ?int $endingEpochNanos = null;
+
     private function __construct(
         SpanData $span,
         API\SpanContextInterface $context,
@@ -254,7 +258,7 @@ final class Span extends API\Span implements ReadWriteSpanInterface
                 $this->totalRecordedEvents,
                 $this->totalRecordedLinks,
                 StatusData::create($this->status->getCode(), $this->status->getDescription()),
-                $hasEnded ? $this->span->getStartTime() + $this->span->getDuration() : 0,
+                $hasEnded ? $this->span->getStartTime() + $this->span->getDuration() : ($this->endingEpochNanos ?? 0),
                 $this->hasEnded(),
             );
         } else {
@@ -266,7 +270,7 @@ final class Span extends API\Span implements ReadWriteSpanInterface
                 Attributes::create($this->getAttributes()),
                 $this->totalRecordedEvents,
                 StatusData::create($this->status->getCode(), $this->status->getDescription()),
-                $hasEnded ? $this->span->getStartTime() + $this->span->getDuration() : 0,
+                $hasEnded ? $this->span->getStartTime() + $this->span->getDuration() : ($this->endingEpochNanos ?? 0),
                 $this->hasEnded(),
             );
         }
@@ -277,7 +281,11 @@ final class Span extends API\Span implements ReadWriteSpanInterface
      */
     public function getDuration(): int
     {
-        return $this->span->getDuration() ?: ClockFactory::getDefault()->now() - $this->span->getStartTime();
+        if ($duration = $this->span->getDuration()) {
+            return $duration;
+        }
+
+        return ($this->endingEpochNanos ?? ClockFactory::getDefault()->now()) - $this->span->getStartTime();
     }
 
     /**
@@ -550,18 +558,30 @@ final class Span extends API\Span implements ReadWriteSpanInterface
      */
     public function end(?int $endEpochNanos = null): void
     {
-        if ($this->hasEnded()) {
+        if ($this->isEnding || $this->hasEnded()) {
             return;
         }
 
-        $this->endOTelSpan($endEpochNanos);
+        $this->isEnding = true;
+        $this->endingEpochNanos = $endEpochNanos;
 
-        switch_stack($this->span);
-        // Like when closing a dd span, the spans still open on top of it are closed along with it. This fails if one
-        // of them belongs to a function which is still executing, which will close its span on return, not this one
-        if (close_spans_until($this->span) !== false) {
-            close_span($endEpochNanos !== null ? $endEpochNanos / 1000000000 : 0);
+        try {
+            if ($this->spanProcessor instanceof ExtendedSpanProcessorInterface) {
+                $this->spanProcessor->onEnding($this);
+            }
+        } finally {
+            $this->endOTelSpan($endEpochNanos);
+
+            switch_stack($this->span);
+            // Like when closing a dd span, the spans still open on top of it are closed along with it. This fails if one
+            // of them belongs to a function which is still executing, which will close its span on return, not this one
+            if (close_spans_until($this->span) !== false) {
+                close_span($endEpochNanos !== null ? $endEpochNanos / 1000000000 : 0);
+            }
+            $this->isEnding = false;
+            $this->endingEpochNanos = null;
         }
+
         $this->spanProcessor->onEnd($this);
     }
 
