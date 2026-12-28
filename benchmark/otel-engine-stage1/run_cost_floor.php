@@ -42,6 +42,7 @@ if (!is_file($otelAutoload)) {
 }
 
 $workerScript = __DIR__ . '/worker_request.php';
+$sourcesPath = $repoRoot . '/src';
 
 $setups = [
     'A' => [
@@ -150,13 +151,16 @@ $workloads = [
  * @param array<string, mixed> $setup
  * @return array{wall_ms: float, cpu_ms: float, rss_kb: int, spans: int}
  */
-function measureBatch(string $workerScript, string $otelAutoload, array $setup, int $spanCount, int $requests): array
+function measureBatch(string $workerScript, string $otelAutoload, string $sourcesPath, array $setup, int $spanCount, int $requests): array
 {
     $phpBin = PHP_BINARY;
     $cmd = [$phpBin];
     if ($setup['no_ddtrace']) {
         // Run without ddtrace.so by scanning no extra INI dirs
         $cmd[] = '-n';
+    } else {
+        $cmd[] = '-d';
+        $cmd[] = 'datadog.trace.sources_path=' . $sourcesPath;
     }
     $cmd[] = $workerScript;
     $cmd[] = $otelAutoload;
@@ -277,7 +281,7 @@ foreach ($workloads as $wKey => $w) {
 
     // Warmup 1 iteration
     foreach ($setupKeys as $sk) {
-        measureBatch($workerScript, $otelAutoload, $setups[$sk], $w['spans'], 3);
+        measureBatch($workerScript, $otelAutoload, $sourcesPath, $setups[$sk], $w['spans'], 3);
     }
 
     // Interleaved runs
@@ -287,7 +291,7 @@ foreach ($workloads as $wKey => $w) {
             $order = array_reverse($order);
         }
         foreach ($order as $sk) {
-            $m = measureBatch($workerScript, $otelAutoload, $setups[$sk], $w['spans'], $requestsPerRun);
+            $m = measureBatch($workerScript, $otelAutoload, $sourcesPath, $setups[$sk], $w['spans'], $requestsPerRun);
             $results[$sk]['cpu'][] = $m['cpu_ms'];
             $results[$sk]['wall'][] = $m['wall_ms'];
             $results[$sk]['p99'][] = $m['wall_p99_ms'];

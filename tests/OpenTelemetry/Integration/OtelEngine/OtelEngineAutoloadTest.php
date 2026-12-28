@@ -45,7 +45,11 @@ final class OtelEngineAutoloadTest extends TestCase
         ];
 
         $mergedEnv = array_merge($_ENV, getenv(), $env);
-        $cmd = [PHP_BINARY, '-r', $phpCode];
+        $sourcesPath = ini_get('datadog.trace.sources_path');
+        if (!is_string($sourcesPath) || $sourcesPath === '') {
+            $sourcesPath = realpath(__DIR__ . '/../../../../src') ?: '';
+        }
+        $cmd = [PHP_BINARY, '-d', 'datadog.trace.sources_path=' . $sourcesPath, '-r', $phpCode];
         $proc = proc_open($cmd, $descriptors, $pipes, null, $mergedEnv);
         $this->assertIsResource($proc);
 
