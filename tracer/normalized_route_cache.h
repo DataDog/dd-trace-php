@@ -47,12 +47,16 @@
  * normalization, typically 64-160 B records; Symfony entries that also carry
  * the route's matcher regex reach ~480 B. Budgeting 512 B per entry fits
  * DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_OCCUPANCY of the largest of these in an
- * arena, so occupancy, not record space, drives rotation. Larger values (up to
- * DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE) are still stored; they only
- * make the arena rotate sooner. The shm_generational_cache default, room for a
- * max-size value in every bucket (1024 * 4120 B, ~4 MiB per arena, ~12 MiB
- * for the mapping), is zeroed at creation and so resident in every process
- * from MINIT on, although the cache never uses more than this budget. */
+ * arena, so occupancy, not record space, drives rotation. Larger values (up
+ * to DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE) are still stored; they
+ * only make the arena rotate sooner. Replacing a key's entry also takes record
+ * space but adds no occupancy, which is why normalized_route_cache_set skips
+ * a value the key already holds: workers setting the same keys at once would
+ * otherwise fill the area with copies. The shm_generational_cache default,
+ * room for a max-size value in every bucket (1024 * 4120 B, ~4 MiB per arena,
+ * ~12 MiB for the mapping), is zeroed at creation and so resident in every
+ * process from MINIT on, although the cache never uses more than this
+ * budget. */
 #define DDTRACE_NORMALIZED_ROUTE_CACHE_RECORD_AREA_SIZE (DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_OCCUPANCY * 512)
 
 /* Bytes a participant claims at once from an arena's record area. Every
