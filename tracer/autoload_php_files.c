@@ -275,6 +275,15 @@ static zend_class_entry *dd_perform_autoload(zend_string *class_name, zend_strin
             }
         }
 
+#if PHP_VERSION_ID >= 80200
+        if (get_global_DD_TRACE_ENGINE() == DD_TRACE_ENGINE_OTEL && zend_string_starts_with_literal(lc_name, "opentelemetry\\") && !DDTRACE_G(otel_is_loaded)) {
+            DDTRACE_G(otel_is_loaded) = 1;
+            dd_load_file("DDTrace\\OtelEngine\\bootstrap_init");
+            if ((ce = zend_hash_find_ptr(EG(class_table), lc_name))) {
+                return ce;
+            }
+        } else
+#endif
         if ((get_DD_TRACE_OTEL_ENABLED() || get_DD_METRICS_OTEL_ENABLED() || get_DD_LOGS_OTEL_ENABLED()) && zend_string_starts_with_literal(lc_name, "opentelemetry\\") && !DDTRACE_G(otel_is_loaded)) {
             DDTRACE_G(otel_is_loaded) = 1;
 #if PHP_VERSION_ID >= 70400 && PHP_VERSION_ID < 80000

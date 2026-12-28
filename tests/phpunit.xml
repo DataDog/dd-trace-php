@@ -146,6 +146,10 @@
             <directory phpVersion="8.0.0" phpVersionOperator="&gt;=">./OpenFeature/</directory>
             <directory suffix=".phpt" phpVersion="8.0.0" phpVersionOperator="&gt;=">./OpenFeature/</directory>
         </testsuite>
+        <testsuite name="otel-engine">
+            <directory phpVersion="8.2.0" phpVersionOperator="&gt;=">./OpenTelemetry/Unit/OtelEngine</directory>
+            <directory phpVersion="8.2.0" phpVersionOperator="&gt;=">./OpenTelemetry/Integration/OtelEngine</directory>
+        </testsuite>
     </testsuites>
 
     <coverage includeUncoveredFiles="false">

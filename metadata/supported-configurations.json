@@ -1078,6 +1078,13 @@
         "default": "true"
       }
     ],
+    "DD_TRACE_ENGINE": [
+      {
+        "implementation": "A",
+        "type": "string",
+        "default": "native"
+      }
+    ],
     "DD_TRACE_EXEC_ENABLED": [
       {
         "implementation": "A",

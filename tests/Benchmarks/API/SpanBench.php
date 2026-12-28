@@ -103,4 +103,80 @@ class SpanBench
     {
         $this->otelTracer = (new TracerProvider())->getTracer('benchmarks');
     }
+
+    /** @var \OpenTelemetry\API\Trace\TracerInterface */
+    public $otelEngineTracer;
+
+    public function setUpOtelEngine()
+    {
+        $exporter = new \DDTrace\OtelEngine\NoopSpanExporter();
+        $registry = new \DDTrace\OtelEngine\TraceRegistry('benchmarks', 'bench');
+        $provider = \DDTrace\OtelEngine\Bootstrap::createTracerProvider(
+            $exporter,
+            \OpenTelemetry\SDK\Resource\ResourceInfoFactory::emptyResource(),
+            $registry
+        );
+        $this->otelEngineTracer = $provider->getTracer('benchmarks');
+    }
+
+    /**
+     * @Revs(1000)
+     * @Iterations(10)
+     * @OutputTimeUnit("microseconds")
+     * @RetryThreshold(10.0)
+     * @BeforeMethods("setUpOtelEngine")
+     * @Warmup(1)
+     */
+    public function benchOtelEngineStartEndAndAttributes()
+    {
+        $span = $this->otelEngineTracer->spanBuilder('bench.basic_scenario')->setParent(false)->startSpan();
+        $span->setAttribute('foo', 'bar');
+        $span->setAttribute('bar', 1);
+
+        $spans = [];
+        for ($i = 0; $i < 6; $i++) {
+            $childSpan = $this->otelEngineTracer->spanBuilder('bench.basic_scenario.child')->startSpan();
+            $childSpan->setAttribute('foo', 'bar');
+            $childSpan->setAttribute('bar', 1);
+            $spans[] = $childSpan;
+        }
+
+        for ($i = 5; $i >= 0; $i--) {
+            $spans[$i]->end();
+        }
+
+        $span->end();
+    }
+
+    /**
+     * @Revs(500)
+     * @Iterations(10)
+     * @OutputTimeUnit("microseconds")
+     * @RetryThreshold(10.0)
+     * @BeforeMethods("setUpOtelEngine")
+     * @Warmup(1)
+     */
+    public function benchOtelEngineTwentySpanChunk()
+    {
+        $root = $this->otelEngineTracer->spanBuilder('bench.chunk.root')
+            ->setParent(false)
+            ->setSpanKind(\OpenTelemetry\API\Trace\SpanKind::KIND_SERVER)
+            ->setAttribute('http.request.method', 'GET')
+            ->setAttribute('http.route', '/items')
+            ->startSpan();
+        $scope = $root->activate();
+
+        for ($i = 0; $i < 19; $i++) {
+            $child = $this->otelEngineTracer->spanBuilder('bench.chunk.child')
+                ->setSpanKind(\OpenTelemetry\API\Trace\SpanKind::KIND_CLIENT)
+                ->setAttribute('db.system', 'mysql')
+                ->setAttribute('db.statement', 'SELECT * FROM items WHERE id = ?')
+                ->setAttribute('item.index', $i)
+                ->startSpan();
+            $child->end();
+        }
+
+        $scope->detach();
+        $root->end();
+    }
 }

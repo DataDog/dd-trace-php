@@ -123,6 +123,19 @@ static bool dd_parse_sampling_rules_format(zai_str value, zval *decoded_value, b
     return true;
 }
 
+static bool dd_parse_trace_engine(zai_str value, zval *decoded_value, bool persistent) {
+    UNUSED(persistent);
+    if (zai_str_eq_ci_cstr(value, "native")) {
+        ZVAL_LONG(decoded_value, DD_TRACE_ENGINE_NATIVE);
+    } else if (zai_str_eq_ci_cstr(value, "otel")) {
+        ZVAL_LONG(decoded_value, DD_TRACE_ENGINE_OTEL);
+    } else {
+        return false;
+    }
+
+    return true;
+}
+
 static bool dd_parse_sidecar_connection_mode(zai_str value, zval *decoded_value, bool persistent) {
     UNUSED(persistent);
     if (zai_str_eq_ci_cstr(value, "auto")) {

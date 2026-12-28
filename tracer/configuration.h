@@ -127,6 +127,7 @@
     CONFIG(BOOL, DD_METRICS_OTEL_ENABLED, "false")                                                             \
     CONFIG(BOOL, DD_LOGS_OTEL_ENABLED, "false")                                                                \
     CONFIG(BOOL, DD_TRACE_OTEL_ENABLED, "false")                                                               \
+    CONFIG(CUSTOM(INT), DD_TRACE_ENGINE, "native", .ini_change = zai_config_system_ini_change, .parser = dd_parse_trace_engine) \
     CONFIG(STRING, DD_OPENAI_SERVICE, "")                                                                      \
     CONFIG(BOOL, DD_OPENAI_METRICS_ENABLED, "true")                                                            \
     CONFIG(BOOL, DD_OPENAI_LOGS_ENABLED, "false")                                                              \
@@ -200,6 +201,11 @@ enum ddtrace_propagation_behavior_extract {
     DD_TRACE_PROPAGATION_BEHAVIOR_EXTRACT_CONTINUE = 0,
     DD_TRACE_PROPAGATION_BEHAVIOR_EXTRACT_RESTART,
     DD_TRACE_PROPAGATION_BEHAVIOR_EXTRACT_IGNORE,
+};
+
+enum ddtrace_trace_engine {
+    DD_TRACE_ENGINE_NATIVE = 0,
+    DD_TRACE_ENGINE_OTEL = 1,
 };
 
 #define DD_CONFIGURATION DDTRACE_CONFIGURATION

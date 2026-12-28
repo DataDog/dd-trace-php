@@ -559,6 +559,18 @@ void ddtrace_rinit_early(void) {
 }
 
 void ddtrace_rinit(void) {
+#if PHP_VERSION_ID < 80200
+    if (get_global_DD_TRACE_ENGINE() == DD_TRACE_ENGINE_OTEL) {
+        static bool dd_otel_engine_php_version_warned = false;
+        if (!dd_otel_engine_php_version_warned) {
+            dd_otel_engine_php_version_warned = true;
+            LOG(WARN, "DD_TRACE_ENGINE=otel requires PHP 8.2 or later; falling back to native engine");
+            if (get_global_DD_INSTRUMENTATION_TELEMETRY_ENABLED() && get_DD_TELEMETRY_LOG_COLLECTION_ENABLED()) {
+                INTEGRATION_ERROR_TELEMETRY(WARN, "DD_TRACE_ENGINE=otel requires PHP 8.2 or later; falling back to native engine");
+            }
+        }
+    }
+#endif
     if (get_global_DD_EXPERIMENTAL_FLAGGING_PROVIDER_ENABLED()) {
         LOG(DEBUG, "Feature Flags: request initialization started");
     }

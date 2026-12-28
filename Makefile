@@ -1575,6 +1575,21 @@ endef
 OTEL_SDK_PINNED_VERSIONS := 1.16 1.17 1.18 1.19 1.20 1.21
 $(foreach ver,$(OTEL_SDK_PINNED_VERSIONS),$(eval $(call define_otel_sdk_pinned_target,$(ver))))
 
+define run_otel_engine_tests
+	$(eval TEST_EXTRA_ENV=DD_TRACE_ENGINE=otel DD_TRACE_GENERATE_ROOT_SPAN=0 $1)
+	$(call run_tests,--testsuite=otel-engine $(TESTS))
+	$(eval TEST_EXTRA_ENV=)
+endef
+
+test_otel_engine: global_test_run_dependencies tests/OpenTelemetry/composer$(shell [ $(PHP_MAJOR_MINOR) -le 81 ] && echo "-pre-8.1" || echo '').lock-php$(PHP_MAJOR_MINOR)
+	$(call run_otel_engine_tests)
+
+define define_otel_engine_sdk_pinned_target
+test_otel_engine_sdk_$(subst .,_,$(1)): global_test_run_dependencies tests/OpenTelemetry/composer-sdk-$(1).lock-php$$(PHP_MAJOR_MINOR)
+	$$(call run_otel_engine_tests, TESTSUITE_VENDOR_DIR=vendor-sdk-$(1))
+endef
+$(foreach ver,$(OTEL_SDK_PINNED_VERSIONS),$(eval $(call define_otel_engine_sdk_pinned_target,$(ver))))
+
 test_opentracing_10: global_test_run_dependencies tests/OpenTracer1Unit/composer.lock-php$(PHP_MAJOR_MINOR) tests/Frameworks/Custom/OpenTracing/composer.lock-php$(PHP_MAJOR_MINOR)
 	$(call run_tests,tests/OpenTracer1Unit)
 	$(call run_tests,tests/OpenTracing)

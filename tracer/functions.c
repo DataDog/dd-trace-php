@@ -2259,6 +2259,15 @@ PHP_FUNCTION(dd_trace_internal_fn) {
                 zend_hash_update(&DATADOG_G(otel_config_telemetry), Z_STR_P(config_name), &value_copy);
                 RETVAL_TRUE;
             }
+        } else if (params_count == 1 && FUNCTION_NAME_MATCHES("otel_engine_fallback_log")) {
+            zval *reason = ZVAL_VARARG_PARAM(params, 0);
+            if (Z_TYPE_P(reason) == IS_STRING) {
+                LOG(WARN, "DD_TRACE_ENGINE=otel falling back to native engine: %s", Z_STRVAL_P(reason));
+                if (get_global_DD_INSTRUMENTATION_TELEMETRY_ENABLED() && get_DD_TELEMETRY_LOG_COLLECTION_ENABLED()) {
+                    INTEGRATION_ERROR_TELEMETRY(WARN, "DD_TRACE_ENGINE=otel falling back to native engine: %s", Z_STRVAL_P(reason));
+                }
+                RETVAL_TRUE;
+            }
         } else if (params_count == 3 && FUNCTION_NAME_MATCHES("track_telemetry_metrics")) {
             zval *metric_name = ZVAL_VARARG_PARAM(params, 0);
             zval *metric_value = ZVAL_VARARG_PARAM(params, 1);
