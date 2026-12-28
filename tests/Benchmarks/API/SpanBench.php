@@ -104,11 +104,18 @@ class SpanBench
         $this->otelTracer = (new TracerProvider())->getTracer('benchmarks');
     }
 
-    /** @var \OpenTelemetry\API\Trace\TracerInterface */
-    public $otelEngineTracer;
+    /** @var \OpenTelemetry\API\Trace\TracerInterface|null */
+    public $otelEngineTracer = null;
 
     public function setUpOtelEngine()
     {
+        if (
+            \PHP_VERSION_ID < 80200
+            || !\interface_exists(\OpenTelemetry\SDK\Trace\ExtendedSpanProcessorInterface::class)
+        ) {
+            $this->otelEngineTracer = null;
+            return;
+        }
         $exporter = new \DDTrace\OtelEngine\NoopSpanExporter();
         $registry = new \DDTrace\OtelEngine\TraceRegistry('benchmarks', 'bench');
         $provider = \DDTrace\OtelEngine\Bootstrap::createTracerProvider(
@@ -129,6 +136,9 @@ class SpanBench
      */
     public function benchOtelEngineStartEndAndAttributes()
     {
+        if ($this->otelEngineTracer === null) {
+            return;
+        }
         $span = $this->otelEngineTracer->spanBuilder('bench.basic_scenario')->setParent(false)->startSpan();
         $span->setAttribute('foo', 'bar');
         $span->setAttribute('bar', 1);
@@ -158,6 +168,9 @@ class SpanBench
      */
     public function benchOtelEngineTwentySpanChunk()
     {
+        if ($this->otelEngineTracer === null) {
+            return;
+        }
         $root = $this->otelEngineTracer->spanBuilder('bench.chunk.root')
             ->setParent(false)
             ->setSpanKind(\OpenTelemetry\API\Trace\SpanKind::KIND_SERVER)

@@ -1113,6 +1113,7 @@ TEST_INTEGRATIONS_82 := \
 	test_opentelemetry_sdk_1_19 \
 	test_opentelemetry_sdk_1_20 \
 	test_opentelemetry_sdk_1_21 \
+	test_otel_engine \
 	test_integrations_googlespanner_latest \
 	test_integrations_guzzle_latest \
 	test_integrations_pcntl \
@@ -1188,6 +1189,7 @@ TEST_INTEGRATIONS_83 := \
 	test_opentelemetry_sdk_1_19 \
 	test_opentelemetry_sdk_1_20 \
 	test_opentelemetry_sdk_1_21 \
+	test_otel_engine \
 	test_integrations_googlespanner_latest \
 	test_integrations_guzzle_latest \
 	test_integrations_pcntl \
@@ -1257,6 +1259,7 @@ TEST_INTEGRATIONS_84 := \
 	test_opentelemetry_sdk_1_19 \
 	test_opentelemetry_sdk_1_20 \
 	test_opentelemetry_sdk_1_21 \
+	test_otel_engine \
 	test_integrations_googlespanner_latest \
 	test_integrations_guzzle_latest \
 	test_integrations_pcntl \
@@ -1313,6 +1316,7 @@ TEST_INTEGRATIONS_85 := \
 	test_opentelemetry_sdk_1_19 \
 	test_opentelemetry_sdk_1_20 \
 	test_opentelemetry_sdk_1_21 \
+	test_otel_engine \
 	test_integrations_guzzle_latest \
 	test_integrations_pcntl \
 	test_integrations_exec \
@@ -1364,6 +1368,7 @@ TEST_INTEGRATIONS_86 := \
 	test_opentelemetry_sdk_1_19 \
 	test_opentelemetry_sdk_1_20 \
 	test_opentelemetry_sdk_1_21 \
+	test_otel_engine \
 	test_integrations_guzzle_latest \
 	test_integrations_pcntl \
 	test_integrations_exec \
