@@ -13,8 +13,8 @@ import static com.datadog.appsec.php.integration.TestParams.getPhpVersion
 import static com.datadog.appsec.php.integration.TestParams.getVariant
 
 /**
- * Covers the newest Laravel release (currently Laravel 12). Same event-based
- * auth hooks as 8.x+. Pinned to PHP 8.4-release; the fixture's docker-init.sh
+ * Covers the newest Laravel release (currently Laravel 13). Same event-based
+ * auth hooks as 8.x+. Pinned to PHP 8.5-release; the fixture's docker-init.sh
  * runs {@code composer update} on container startup, so the resolved
  * dependency set is pinned by the container's PHP version rather than by a
  * committed lock file.
@@ -23,7 +23,7 @@ import static com.datadog.appsec.php.integration.TestParams.getVariant
 @EnabledIf('isExpectedVersion')
 @TestMethodOrder(MethodOrderer.OrderAnnotation)
 class LaravelLatestTests extends AbstractLaravelAppsecTests {
-    static boolean expectedVersion = phpVersion.contains('8.4') && variant == 'release'
+    static boolean expectedVersion = phpVersion.contains('8.5') && variant == 'release'
 
     @Container
     @FailOnUnmatchedTraces

@@ -1140,7 +1140,7 @@ TEST_WEB_82 := \
 	test_web_laravel_9x \
 	test_web_laravel_10x \
 	test_web_laravel_11x \
-	test_web_laravel_latest \
+	test_web_laravel_12x \
 	test_web_laravel_octane_latest \
 	test_web_lumen_81 \
 	test_web_lumen_90 \
@@ -1206,6 +1206,7 @@ TEST_WEB_83 := \
 	test_web_laravel_9x \
 	test_web_laravel_10x \
 	test_web_laravel_11x \
+	test_web_laravel_12x \
 	test_web_laravel_latest \
 	test_web_laravel_octane_latest \
 	test_web_lumen_81 \
@@ -1261,6 +1262,7 @@ TEST_WEB_84 := \
 	test_web_cakephp_latest \
 	test_web_codeigniter_22 \
 	test_web_codeigniter_31 \
+	test_web_laravel_latest \
 	test_web_laravel_octane_latest \
 	test_web_lumen_100 \
 	test_web_nette_latest \
@@ -1308,6 +1310,7 @@ TEST_WEB_85 := \
 	test_web_cakephp_latest \
 	test_web_codeigniter_22 \
 	test_web_codeigniter_31 \
+	test_web_laravel_latest \
 	test_web_lumen_100 \
 	test_web_slim_312 \
 	test_web_symfony_73 \
@@ -1362,7 +1365,7 @@ TEST_WEB_86 := \
 	test_web_custom \
 	test_web_zend_1_21
 
-# to check: test_web_drupal_95, test_web_laravel_latest, test_web_slim_latest, test_integrations_phpredis6
+# to check: test_web_drupal_95, test_web_slim_latest, test_integrations_phpredis6
 
 FILTER ?= .
 MAX_RETRIES := 3
@@ -1688,6 +1691,8 @@ test_web_laravel_10x: global_test_run_dependencies tests/Frameworks/Laravel/Vers
 	$(call run_tests_debug,--testsuite=laravel-10x-test)
 test_web_laravel_11x: global_test_run_dependencies tests/Frameworks/Laravel/Version_11_x/composer.lock-php$(PHP_MAJOR_MINOR)
 	$(call run_tests_debug,--testsuite=laravel-11x-test)
+test_web_laravel_12x: global_test_run_dependencies tests/Frameworks/Laravel/Version_12_x/composer.lock-php$(PHP_MAJOR_MINOR)
+	$(call run_tests_debug,--testsuite=laravel-12x-test)
 test_web_laravel_latest: global_test_run_dependencies tests/Frameworks/Laravel/Latest/composer.lock-php$(PHP_MAJOR_MINOR)
 	$(call run_tests_debug,--testsuite=laravel-latest-test)
 test_web_laravel_octane_latest: global_test_run_dependencies tests/Frameworks/Laravel/Octane/Latest/composer.lock-php$(PHP_MAJOR_MINOR)
