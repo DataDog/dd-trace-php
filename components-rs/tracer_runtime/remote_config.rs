@@ -11,10 +11,11 @@ use datadog_sidecar_ffi::ddog_sidecar_send_debugger_diagnostics;
 use itertools::Itertools;
 use libdd_live_debugger::debugger_defs::{DebuggerData, DebuggerPayload};
 use libdd_live_debugger::{FilterList, LiveDebuggingData, ServiceConfiguration};
-use libdd_live_debugger_ffi::data::Probe;
+use libdd_live_debugger_ffi::data::{InvalidProbe, Probe};
 use libdd_live_debugger_ffi::evaluator::{ddog_register_expr_evaluator, Evaluator};
 use libdd_live_debugger_ffi::send_data::{
-    ddog_debugger_diagnostics_create_unboxed, ddog_snapshot_redacted_type,
+    ddog_debugger_diagnostics_create_unboxed, ddog_invalid_probe_diagnostics_create_unboxed,
+    ddog_snapshot_redacted_type,
 };
 use libdd_remote_config::config::dynamic::{
     Configs, DynamicConfigFile, TracingSamplingRuleProvenance,
@@ -114,6 +115,8 @@ pub struct LiveDebuggerSetup<'a> {
 pub struct LiveDebuggerCallbacks {
     pub set_probe: extern "C" fn(probe: Probe, limiter: &MaybeShmLimiter) -> i64,
     pub remove_probe: extern "C" fn(id: i64),
+    /// Reports that a probe definition was rejected because it is invalid.
+    pub report_invalid_probe: extern "C" fn(probe: &InvalidProbe),
 }
 
 #[derive(Default)]
@@ -608,13 +611,7 @@ fn apply_config(
             LiveDebuggingData::Probe(probe) => {
                 debug!("Applying live debugger probe {probe:?}");
                 if remote_config.live_debugger.di_enabled {
-                    // Tear down any hook already installed for this config before
-                    // replacing it, so it isn't left dangling into the dropped config.
-                    if let Some(old_hook_id) =
-                        remote_config.live_debugger.spans_map.remove(config_id)
-                    {
-                        (callbacks.remove_probe)(old_hook_id);
-                    }
+                    remove_replaced_hook(remote_config, callbacks, config_id);
                     let hook_id = (callbacks.set_probe)(probe.into(), limiter);
                     if hook_id != 0 {
                         // Key by config_id, not probe.id: distinct configs can share a
@@ -627,6 +624,13 @@ fn apply_config(
                 }
                 // If di_enabled is false, probe is stored in `active` but hook is not installed.
                 // It will be installed when di_enabled transitions to true.
+            }
+            LiveDebuggingData::InvalidProbe(probe) => {
+                debug!("Rejecting invalid live debugger probe {probe:?}");
+                if remote_config.live_debugger.di_enabled {
+                    remove_replaced_hook(remote_config, callbacks, config_id);
+                    (callbacks.report_invalid_probe)(&probe.into());
+                }
             }
             LiveDebuggingData::ServiceConfiguration(config) => {
                 debug!("Applying live debugger service config {config:?}");
@@ -659,6 +663,18 @@ fn apply_config(
     }
 }
 
+/// Removes the hook installed for a config whose content is being replaced, so that the hook is not
+/// left referencing the dropped content.
+fn remove_replaced_hook(
+    remote_config: &mut RemoteConfigState,
+    callbacks: &LiveDebuggerCallbacks,
+    config_id: &str,
+) {
+    if let Some(old_hook_id) = remote_config.live_debugger.spans_map.remove(config_id) {
+        (callbacks.remove_probe)(old_hook_id);
+    }
+}
+
 fn remove_config(
     remote_config: &mut RemoteConfigState,
     config_id: &str,
@@ -675,6 +691,7 @@ fn remove_config(
                     (callbacks.remove_probe)(id);
                 }
             }
+            LiveDebuggingData::InvalidProbe(_) => {}
             LiveDebuggingData::ServiceConfiguration(ServiceConfiguration { id, .. }) => {
                 // There can only be one active service configuration, but I don't want to rely on the order of adding and removing service configurations
                 if id == &remote_config.live_debugger.config_id {
@@ -689,8 +706,9 @@ fn remove_config(
 
 /// Returns all loaded remote config entries as a JSON object, which maps each config id to a
 /// summary of its content. Live debugger entries are summarized as
-/// `{"type": "probe", "id": <probe id>}` and `{"type": "service_config", "id": <config id>}`,
-/// dynamic config entries as `{"type": "apm_tracing"}`.
+/// `{"type": "probe", "id": <probe id>}`, `{"type": "invalid_probe", "id": <probe id>}` and
+/// `{"type": "service_config", "id": <config id>}`, dynamic config entries as
+/// `{"type": "apm_tracing"}`.
 /// The returned pointer must be freed with `ddog_remote_config_loaded_configs_free`.
 #[no_mangle]
 pub extern "C" fn ddog_remote_config_get_loaded_configs(
@@ -702,6 +720,9 @@ pub extern "C" fn ddog_remote_config_get_loaded_configs(
         if let Some(debugger) = boxed.0.downcast::<LiveDebuggingData>() {
             let value = match debugger {
                 LiveDebuggingData::Probe(p) => serde_json::json!({"type": "probe", "id": p.id}),
+                LiveDebuggingData::InvalidProbe(p) => {
+                    serde_json::json!({"type": "invalid_probe", "id": p.id})
+                }
                 LiveDebuggingData::ServiceConfiguration(sc) => {
                     serde_json::json!({"type": "service_config", "id": sc.id})
                 }
@@ -933,18 +954,23 @@ pub extern "C" fn ddog_set_dynamic_instrumentation_enabled(
                 (callbacks.remove_probe)(hook_id);
             }
         } else {
-            // Reinstall all probes in `active`, keyed by config_id (like apply/remove).
+            // Reinstall all probes in `active`, keyed by config_id (like apply/remove), and
+            // report the rejection of the invalid ones.
             for (config_id, boxed) in remote_config.live_debugger.active.iter() {
-                if let Some(LiveDebuggingData::Probe(probe)) =
-                    boxed.0.downcast::<LiveDebuggingData>()
-                {
-                    let hook_id = (callbacks.set_probe)(probe.into(), &boxed.1);
-                    if hook_id != 0 {
-                        remote_config
-                            .live_debugger
-                            .spans_map
-                            .insert(config_id.clone(), hook_id);
+                match boxed.0.downcast::<LiveDebuggingData>() {
+                    Some(LiveDebuggingData::Probe(probe)) => {
+                        let hook_id = (callbacks.set_probe)(probe.into(), &boxed.1);
+                        if hook_id != 0 {
+                            remote_config
+                                .live_debugger
+                                .spans_map
+                                .insert(config_id.clone(), hook_id);
+                        }
                     }
+                    Some(LiveDebuggingData::InvalidProbe(probe)) => {
+                        (callbacks.report_invalid_probe)(&probe.into());
+                    }
+                    _ => {}
                 }
             }
         }
@@ -998,18 +1024,49 @@ pub unsafe extern "C" fn ddog_send_debugger_diagnostics<'a>(
     probe: &'a Probe,
     timestamp: u64,
 ) -> MaybeError {
-    let service = Cow::Borrowed(
+    let payload = ddog_debugger_diagnostics_create_unboxed(
+        probe,
+        diagnostics_service(remote_config_state),
+        Cow::Borrowed(&instance_id.runtime_id),
+        timestamp,
+    );
+    send_diagnostics(remote_config_state, transport, payload)
+}
+
+/// Sends the ERROR diagnostics of a probe whose definition is invalid.
+#[no_mangle]
+pub unsafe extern "C" fn ddog_send_invalid_probe_diagnostics<'a>(
+    remote_config_state: &RemoteConfigState,
+    transport: &mut Box<SidecarTransport>,
+    instance_id: &InstanceId,
+    probe: &'a InvalidProbe,
+    timestamp: u64,
+) -> MaybeError {
+    let payload = ddog_invalid_probe_diagnostics_create_unboxed(
+        probe,
+        diagnostics_service(remote_config_state),
+        Cow::Borrowed(&instance_id.runtime_id),
+        timestamp,
+    );
+    send_diagnostics(remote_config_state, transport, payload)
+}
+
+/// Returns the service which diagnostics are reported for.
+fn diagnostics_service(remote_config_state: &RemoteConfigState) -> Cow<'_, str> {
+    Cow::Borrowed(
         remote_config_state
             .manager
             .get_target()
             .map_or("", |t| t.service()),
-    );
-    let mut payload = ddog_debugger_diagnostics_create_unboxed(
-        probe,
-        service,
-        Cow::Borrowed(&instance_id.runtime_id),
-        timestamp,
-    );
+    )
+}
+
+/// Attributes diagnostics to the remote config client and sends them to the sidecar.
+unsafe fn send_diagnostics<'a>(
+    remote_config_state: &'a RemoteConfigState,
+    transport: &mut Box<SidecarTransport>,
+    mut payload: DebuggerPayload<'a>,
+) -> MaybeError {
     let DebuggerData::Diagnostics(ref mut diagnostics) = payload.debugger else {
         unreachable!();
     };

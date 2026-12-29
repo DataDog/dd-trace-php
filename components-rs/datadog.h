@@ -441,6 +441,15 @@ ddog_MaybeError ddog_send_debugger_diagnostics(const struct ddog_RemoteConfigSta
                                                const struct ddog_Probe *probe,
                                                uint64_t timestamp);
 
+/**
+ * Sends the ERROR diagnostics of a probe whose definition is invalid.
+ */
+ddog_MaybeError ddog_send_invalid_probe_diagnostics(const struct ddog_RemoteConfigState *remote_config_state,
+                                                    struct ddog_SidecarTransport **transport,
+                                                    const struct ddog_InstanceId *instance_id,
+                                                    const struct ddog_InvalidProbe *probe,
+                                                    uint64_t timestamp);
+
 struct ddog_VoidResult datadog_crasht_init_with_sidecar(struct ddog_Config ffi_config,
                                                         ddog_crasht_Metadata metadata,
                                                         struct ddog_SidecarTransport *transport,

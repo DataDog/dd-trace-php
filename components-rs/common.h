@@ -840,9 +840,32 @@ typedef struct ddog_Probe {
   ddog_CharSlice status_stacktrace;
 } ddog_Probe;
 
+/**
+ * A probe definition which identifies its probe but cannot be installed, because the rest of the
+ * definition is invalid.
+ */
+typedef struct ddog_InvalidProbe {
+  /**
+   * The id of the probe.
+   */
+  ddog_CharSlice id;
+  /**
+   * The version of the probe definition.
+   */
+  uint64_t version;
+  /**
+   * The reason the definition is invalid.
+   */
+  ddog_CharSlice error;
+} ddog_InvalidProbe;
+
 typedef struct ddog_LiveDebuggerCallbacks {
   int64_t (*set_probe)(struct ddog_Probe probe, const struct ddog_MaybeShmLimiter *limiter);
   void (*remove_probe)(int64_t id);
+  /**
+   * Reports that a probe definition was rejected because it is invalid.
+   */
+  void (*report_invalid_probe)(const struct ddog_InvalidProbe *probe);
 } ddog_LiveDebuggerCallbacks;
 
 typedef struct ddog_LiveDebuggerSetup {
@@ -1199,6 +1222,7 @@ typedef enum ddog_LiveDebuggingData_Tag {
   DDOG_LIVE_DEBUGGING_DATA_NONE,
   DDOG_LIVE_DEBUGGING_DATA_PROBE,
   DDOG_LIVE_DEBUGGING_DATA_SERVICE_CONFIGURATION,
+  DDOG_LIVE_DEBUGGING_DATA_INVALID_PROBE,
 } ddog_LiveDebuggingData_Tag;
 
 typedef struct ddog_LiveDebuggingData {
@@ -1209,6 +1233,9 @@ typedef struct ddog_LiveDebuggingData {
     };
     struct {
       struct ddog_ServiceConfiguration service_configuration;
+    };
+    struct {
+      struct ddog_InvalidProbe invalid_probe;
     };
   };
 } ddog_LiveDebuggingData;

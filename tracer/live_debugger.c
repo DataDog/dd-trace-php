@@ -379,6 +379,11 @@ static void dd_probe_send_status(dd_probe_def *def) {
     ddog_send_debugger_diagnostics(DATADOG_G(remote_config_state), &DATADOG_G(sidecar), datadog_sidecar_instance_id, &def->probe, ddtrace_nanoseconds_realtime() / 1000000);
 }
 
+static void dd_report_invalid_probe(const ddog_InvalidProbe *probe) {
+    datadog_ffi_try("Failed sending live debugger diagnostics",
+        ddog_send_invalid_probe_diagnostics(DATADOG_G(remote_config_state), &DATADOG_G(sidecar), datadog_sidecar_instance_id, probe, ddtrace_nanoseconds_realtime() / 1000000));
+}
+
 // Sets the fields only; callers decide when to publish, as the goto error path in dd_init_live_debugger_probe does.
 static void dd_probe_set_error(dd_probe_def *def, ddog_CharSlice msg, ddog_CharSlice exception) {
     def->probe.status = DDOG_PROBE_STATUS_ERROR;
@@ -2493,6 +2498,7 @@ ddog_LiveDebuggerSetup ddtrace_live_debugger_setup = {
     .callbacks = {
         .set_probe = dd_set_probe,
         .remove_probe = dd_remove_live_debugger_probe,
+        .report_invalid_probe = dd_report_invalid_probe,
     },
     .evaluator = &dd_evaluator,
 };
