@@ -496,23 +496,33 @@ mod tests {
     use libdd_ipc::one_way_shared_memory::OneWayShmWriter;
     use libdd_ipc::platform::NamedShmHandle;
 
-    #[test]
-    fn caches_follow_a_new_thread_master() {
-        const CHILD: &str = "DD_TEST_PHP_SHM_MASTER_CHANGE";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "sidecar::tests::caches_follow_a_new_thread_master",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
+    const CHILD_PROCESS: &str = "DD_TEST_PHP_SIDECAR_CHILD_PROCESS";
+
+    /// Runs `test` in a child process with a shared-memory namespace of its own, so that the
+    /// segments it creates and the readers it opens do not affect the other tests.
+    fn run_in_private_shm_namespace(test: fn()) {
+        if std::env::var_os(CHILD_PROCESS).is_some() {
+            datadog_sidecar::use_thread_sidecar_shm_namespace(Some(std::process::id()));
+            test();
             return;
         }
+        let thread = std::thread::current();
+        // libtest names the test thread after the fully qualified test function.
+        let name = thread.name().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(CHILD_PROCESS, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
 
-        datadog_sidecar::use_thread_sidecar_shm_namespace(Some(std::process::id()));
+    #[test]
+    fn caches_follow_a_new_thread_master() {
+        run_in_private_shm_namespace(check_caches_follow_a_new_thread_master);
+    }
+
+    fn check_caches_follow_a_new_thread_master() {
         let mut old = ProbeLimiterMemory::create(shm_limiter_path()).unwrap();
         let old_slot = old.alloc().unwrap();
         let reader = MaybeShmLimiter::open(old_slot.index());
@@ -569,21 +579,10 @@ mod tests {
 
     #[test]
     fn the_evaluation_error_budget_is_shared_per_slot_and_local_when_the_slot_cannot_be_opened() {
-        const CHILD: &str = "DD_TEST_PHP_EVALUATION_ERROR_BUDGET";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "sidecar::tests::the_evaluation_error_budget_is_shared_per_slot_and_local_when_the_slot_cannot_be_opened",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            return;
-        }
+        run_in_private_shm_namespace(check_the_evaluation_error_budget);
+    }
 
-        datadog_sidecar::use_thread_sidecar_shm_namespace(Some(std::process::id()));
+    fn check_the_evaluation_error_budget() {
         let unlimited = MaybeShmLimiter::open(0);
         assert!(unlimited.inc_evaluation_error());
         assert!(
