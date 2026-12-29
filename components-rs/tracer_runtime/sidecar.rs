@@ -408,11 +408,15 @@ const EVALUATION_ERROR_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(5 * 60)
 /// The rate limiters of a live debugging config's probe.
 ///
 /// They live in the config's slot of the sidecar's shared arena, so that every process limits
-/// the probe together; in process-local limiters when that slot cannot be opened; or nowhere
-/// when the sidecar assigned no slot, which leaves the probe unlimited.
-pub struct MaybeShmLimiter(Option<Limiter>);
+/// the probe together. When that slot cannot be opened, or the sidecar assigned none, the
+/// process limits the probe on its own.
+pub struct MaybeShmLimiter(Limiter);
 
 enum Limiter {
+    /// The sidecar assigned no slot: snapshots are not limited, and evaluation errors are
+    /// limited within the process.
+    Unassigned(ProbeLimiterData),
+    /// The assigned slot cannot be opened: both budgets are limited within the process.
     Local(LocalLimiter, ProbeLimiterData),
     Shm(ShmLimiter<ProbeLimiterData>),
 }
@@ -421,26 +425,24 @@ impl MaybeShmLimiter {
     /// Opens the limiters of the slot at `index` of the shared arena; 0 is no slot.
     pub fn open(index: u32) -> Self {
         MaybeShmLimiter(if index == 0 {
-            None
+            Limiter::Unassigned(ProbeLimiterData::default())
         } else {
-            Some(
-                LIMITERS
-                    .probes
-                    .get(index)
-                    .map(Limiter::Shm)
-                    .unwrap_or_else(|| {
-                        Limiter::Local(LocalLimiter::default(), ProbeLimiterData::default())
-                    }),
-            )
+            LIMITERS
+                .probes
+                .get(index)
+                .map(Limiter::Shm)
+                .unwrap_or_else(|| {
+                    Limiter::Local(LocalLimiter::default(), ProbeLimiterData::default())
+                })
         })
     }
 
     /// Admits one of `limit` snapshots of the probe per second.
     pub fn inc(&self, limit: u32) -> bool {
         match &self.0 {
-            Some(Limiter::Local(limiter, _)) => limiter.inc(limit, SHM_LIMITER_GRANULARITY),
-            Some(Limiter::Shm(limiter)) => limiter.inc(limit, SHM_LIMITER_GRANULARITY),
-            None => true,
+            Limiter::Unassigned(_) => true,
+            Limiter::Local(limiter, _) => limiter.inc(limit, SHM_LIMITER_GRANULARITY),
+            Limiter::Shm(limiter) => limiter.inc(limit, SHM_LIMITER_GRANULARITY),
         }
     }
 
@@ -448,16 +450,15 @@ impl MaybeShmLimiter {
     /// `EVALUATION_ERROR_SNAPSHOT_INTERVAL`.
     pub fn inc_evaluation_error(&self) -> bool {
         match &self.0 {
-            Some(Limiter::Local(_, data)) => data
+            Limiter::Unassigned(data) | Limiter::Local(_, data) => data
                 .evaluation_errors
                 .inc(1, EVALUATION_ERROR_SNAPSHOT_INTERVAL),
-            Some(Limiter::Shm(limiter)) => limiter
+            Limiter::Shm(limiter) => limiter
                 .with_data(|data| {
                     data.evaluation_errors
                         .inc(1, EVALUATION_ERROR_SNAPSHOT_INTERVAL)
                 })
                 .unwrap_or(false),
-            None => true,
         }
     }
 }
@@ -578,16 +579,21 @@ mod tests {
     }
 
     #[test]
-    fn the_evaluation_error_budget_is_shared_per_slot_and_local_when_the_slot_cannot_be_opened() {
-        run_in_private_shm_namespace(check_the_evaluation_error_budget);
+    fn evaluation_errors_are_limited_per_slot_and_per_process_without_a_usable_slot() {
+        run_in_private_shm_namespace(check_evaluation_error_limits);
     }
 
-    fn check_the_evaluation_error_budget() {
-        let unlimited = MaybeShmLimiter::open(0);
-        assert!(unlimited.inc_evaluation_error());
+    fn check_evaluation_error_limits() {
+        let unassigned = MaybeShmLimiter::open(0);
+        assert!(unassigned.inc(1));
         assert!(
-            unlimited.inc_evaluation_error(),
-            "a probe without a slot is not limited"
+            unassigned.inc(1),
+            "the snapshots of a probe without a slot are not limited"
+        );
+        assert!(unassigned.inc_evaluation_error());
+        assert!(
+            !unassigned.inc_evaluation_error(),
+            "the evaluation errors of a probe without a slot are limited within the process"
         );
 
         // No arena exists in this namespace yet, so the slot cannot be opened.
