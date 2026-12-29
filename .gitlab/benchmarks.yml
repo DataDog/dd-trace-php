@@ -16,22 +16,22 @@ include:
   # See .gitlab/benchmarks/README.md.
   - project: 'DataDog/apm-reliability/speedlab'
     file: '.gitlab/ci-sdk-php-laravel-realworld.yml'
-    ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+    ref: '574b08f80d46ef0a0cc63579652dca134f985b8f'
     inputs:
       stage: benchmarks
-      speedlab_ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+      speedlab_ref: '574b08f80d46ef0a0cc63579652dca134f985b8f'
   - project: 'DataDog/apm-reliability/speedlab'
     file: '.gitlab/ci-sdk-php-symfony-realworld.yml'
-    ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+    ref: '574b08f80d46ef0a0cc63579652dca134f985b8f'
     inputs:
       stage: benchmarks
-      speedlab_ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+      speedlab_ref: '574b08f80d46ef0a0cc63579652dca134f985b8f'
   - project: 'DataDog/apm-reliability/speedlab'
     file: '.gitlab/ci-sdk-php-wordpress.yml'
-    ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+    ref: '574b08f80d46ef0a0cc63579652dca134f985b8f'
     inputs:
       stage: benchmarks
-      speedlab_ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
+      speedlab_ref: '574b08f80d46ef0a0cc63579652dca134f985b8f'
 
 # Allows benchmark flakiness monitoring pipelines to run a job.
 # See https://github.com/DataDog/benchmarking-platform-tools/tree/main/scripts/stability#stability-monitoring-ci.
