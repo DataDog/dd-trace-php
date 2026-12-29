@@ -17,6 +17,7 @@
 #include <components-rs/datadog.h>
 #include <components-rs/sidecar.h>
 #endif
+#include "profiling.h"
 #include "random.h"
 #include "serializer.h"
 #include "span_tags_view.h"
@@ -1434,6 +1435,35 @@ PHP_FUNCTION(DDTrace_Internal_export_otel_chunk) {
     ZEND_PARSE_PARAMETERS_END();
 
     ddtrace_export_otel_chunk(return_value, chunk, send != 0, return_view != 0);
+}
+
+PHP_FUNCTION(DDTrace_Internal_set_otel_profiling_context) {
+    zend_string *span_id = NULL;
+    zend_string *local_root_span_id = NULL;
+
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+        Z_PARAM_STR_OR_NULL(span_id)
+        Z_PARAM_STR_OR_NULL(local_root_span_id)
+    ZEND_PARSE_PARAMETERS_END();
+
+    DDTRACE_G(otel_engine_span_id) = (span_id && ZSTR_LEN(span_id) > 0)
+        ? ddtrace_parse_hex_span_id_str(ZSTR_VAL(span_id), ZSTR_LEN(span_id))
+        : 0;
+    DDTRACE_G(otel_engine_local_root_span_id) = (local_root_span_id && ZSTR_LEN(local_root_span_id) > 0)
+        ? ddtrace_parse_hex_span_id_str(ZSTR_VAL(local_root_span_id), ZSTR_LEN(local_root_span_id))
+        : 0;
+}
+
+PHP_FUNCTION(DDTrace_Internal_get_otel_profiling_context) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
+    struct ddtrace_profiling_context ctx = ddtrace_get_profiling_context();
+    array_init_size(return_value, 2);
+    char buf[32];
+    int len = snprintf(buf, sizeof(buf), "%" PRIu64, ctx.span_id);
+    add_assoc_stringl(return_value, "span_id", buf, (size_t)len);
+    len = snprintf(buf, sizeof(buf), "%" PRIu64, ctx.local_root_span_id);
+    add_assoc_stringl(return_value, "local_root_span_id", buf, (size_t)len);
 }
 
 PHP_FUNCTION(DDTrace_Testing_flush_ffe_exposures) {

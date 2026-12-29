@@ -86,6 +86,8 @@ typedef struct {
     datadog_trace_id distributed_trace_id;
     uint64_t distributed_parent_trace_id;
     uint8_t distributed_trace_flags;
+    uint64_t otel_engine_span_id;
+    uint64_t otel_engine_local_root_span_id;
     zend_string *dd_origin;
     zend_reference *curl_multi_injecting_spans;
 

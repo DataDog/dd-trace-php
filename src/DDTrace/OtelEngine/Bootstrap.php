@@ -163,10 +163,10 @@ final class Bootstrap
         }
 
         self::$activated = true;
-        self::$contextStorage = new DatadogContextStorage();
+        self::$registry = new TraceRegistry();
+        self::$contextStorage = new DatadogContextStorage(self::$registry);
         Context::setStorage(self::$contextStorage);
 
-        self::$registry = new TraceRegistry();
         self::$sampler = new DatadogSampler();
         self::$exporter = $exporter ?? new DatadogExporter(self::$registry);
         self::$processor = new DatadogTraceProcessor(self::$exporter, self::$registry);
@@ -210,6 +210,11 @@ final class Bootstrap
         return self::$registry;
     }
 
+    public static function getContextStorage(): ?DatadogContextStorage
+    {
+        return self::$contextStorage;
+    }
+
     public static function getPropagator(): ?DatadogPropagator
     {
         return self::$propagator;
@@ -218,11 +223,6 @@ final class Bootstrap
     public static function getExporter(): ?SpanExporterInterface
     {
         return self::$exporter;
-    }
-
-    public static function getContextStorage(): ?DatadogContextStorage
-    {
-        return self::$contextStorage;
     }
 
     /**

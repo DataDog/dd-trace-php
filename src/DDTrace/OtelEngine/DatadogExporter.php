@@ -190,6 +190,7 @@ final class DatadogExporter implements SpanExporterInterface
         $localRootSpanId = $meta['localRootSpanId'] ?? self::detectLocalRootSpanId($spans);
         $origin = $meta['origin'] ?? null;
         $propagatedTags = $meta['propagatedTags'] ?? [];
+        $sideChannelAttrs = $meta['sideChannelAttributes'] ?? ($this->registry !== null ? $this->registry->getSideChannelAttributes($traceId) : []);
         $rootEnv = $meta['rootEnv'] ?? '';
         $rootVersion = $meta['rootVersion'] ?? '';
         $defaultType = \PHP_SAPI === 'cli' ? 'cli' : 'web';
@@ -475,6 +476,9 @@ final class DatadogExporter implements SpanExporterInterface
             'root_version' => $rootVersion !== '' ? $rootVersion : null,
             'spans' => $encodedSpans,
         ];
+        if ($sideChannelAttrs !== []) {
+            $descriptor['side_channel_attributes'] = $sideChannelAttrs;
+        }
 
         return $descriptor;
     }

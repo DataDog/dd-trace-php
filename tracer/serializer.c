@@ -20,6 +20,7 @@
 #include <SAPI.h>
 #include <exceptions/exceptions.h>
 
+#include "asm_event.h"
 #include <ext/process_tags.h>
 #ifndef _WIN32
 #include <stdatomic.h>
@@ -2458,6 +2459,9 @@ void ddtrace_export_otel_chunk(zval *return_value, zend_array *chunk_arr, bool s
     zval *prop_tags_zv = zend_hash_str_find_deref(chunk_arr, ZEND_STRL("propagated_tags"));
     zend_array *prop_tags_arr = (prop_tags_zv && Z_TYPE_P(prop_tags_zv) == IS_ARRAY) ? Z_ARR_P(prop_tags_zv) : NULL;
 
+    zval *side_attrs_zv = zend_hash_str_find_deref(chunk_arr, ZEND_STRL("side_channel_attributes"));
+    zend_array *side_attrs_arr = (side_attrs_zv && Z_TYPE_P(side_attrs_zv) == IS_ARRAY) ? Z_ARR_P(side_attrs_zv) : NULL;
+
     // Resolve default env/version (DD_ENV/DD_VERSION > DD_TAGS > chunk root_env/root_version)
     zend_string *default_env = NULL;
     if (ZSTR_LEN(get_DD_ENV()) > 0) {
@@ -2505,7 +2509,10 @@ void ddtrace_export_otel_chunk(zval *return_value, zend_array *chunk_arr, bool s
     zend_string *root_mapped_service = NULL;
     bool root_has_svc_src = false;
     bool chunk_has_error = false;
-    bool chunk_has_asm = false;
+    bool chunk_has_asm = ddtrace_asm_event_emitted();
+    if (!chunk_has_asm && side_attrs_arr && ddtrace_trace_source_is_asm_sourced(side_attrs_arr)) {
+        chunk_has_asm = true;
+    }
 
     zval *span_zv;
     ZEND_HASH_FOREACH_VAL(spans_arr, span_zv) {
@@ -2794,6 +2801,16 @@ void ddtrace_export_otel_chunk(zval *return_value, zend_array *chunk_arr, bool s
                 } ZEND_HASH_FOREACH_END();
             }
 
+            if (side_attrs_arr) {
+                zend_string *skey;
+                zend_ulong sidx;
+                zval *sval;
+                ZEND_HASH_FOREACH_KEY_VAL_IND(side_attrs_arr, sidx, skey, sval) {
+                    char numbuf[24];
+                    dd_attr_emit(rattrs, dd_native_member_key(skey, sidx, numbuf), skey, sval);
+                } ZEND_HASH_FOREACH_END();
+            }
+
             if (!payload_fields_set) {
                 payload_fields_set = true;
                 zval git_meta;
@@ -2851,6 +2868,11 @@ void ddtrace_export_otel_chunk(zval *return_value, zend_array *chunk_arr, bool s
 #endif
         ;
         if (is_entrypoint_root) {
+            if (profiling_notify_trace_finished && pre.resource) {
+                zai_str ptype = pre.type ? (zai_str) ZAI_STR_FROM_ZSTR(pre.type) : (zai_str) ZAI_STRL("custom");
+                zai_str presource = (zai_str) ZAI_STR_FROM_ZSTR(pre.resource);
+                profiling_notify_trace_finished(span_id, ptype, presource);
+            }
             if (get_DD_TRACE_MEASURE_COMPILE_TIME()) {
                 ddog_attributes_add_double_lit(rattrs, "php.compilation.total_time_ms", ddtrace_compile_time_get() / 1000.);
             }

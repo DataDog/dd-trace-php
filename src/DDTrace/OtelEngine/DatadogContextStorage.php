@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace DDTrace\OtelEngine;
 
 use Fiber;
+use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\Context\ContextInterface;
 use OpenTelemetry\Context\ContextStorageInterface;
@@ -29,13 +30,37 @@ final class DatadogContextStorage implements ContextStorageInterface, ExecutionC
     private bool $usingForks = false;
     /** @var array<int|string, object> */
     private array $forks = [];
+    private ?TraceRegistry $registry;
+    private bool $syncNativeContext;
 
-    public function __construct()
+    public function __construct(?TraceRegistry $registry = null, ?bool $syncNativeContext = null)
     {
         $this->heads = new WeakMap();
         $this->mainHead = self::createHead();
         $this->activeHead = $this->mainHead;
         $this->heads[$this] = $this->mainHead;
+        $this->registry = $registry;
+        if ($syncNativeContext !== null) {
+            $this->syncNativeContext = $syncNativeContext;
+        } else {
+            $this->syncNativeContext = \function_exists('dd_trace_env_config')
+                && (bool) \dd_trace_env_config('DD_PROFILING_ENABLED');
+        }
+    }
+
+    public function setRegistry(?TraceRegistry $registry): void
+    {
+        $this->registry = $registry;
+    }
+
+    public function enableNativeContextSync(bool $enabled): void
+    {
+        $this->syncNativeContext = $enabled;
+        if ($enabled) {
+            $this->publishActiveContext($this->currentHead());
+        } elseif (\function_exists('DDTrace\\Internal\\set_otel_profiling_context')) {
+            \DDTrace\Internal\set_otel_profiling_context(null, null);
+        }
     }
 
     public function scope(): ?ContextStorageScopeInterface
@@ -65,6 +90,10 @@ final class DatadogContextStorage implements ContextStorageInterface, ExecutionC
         $scope = new DatadogContextScope($context, $this, $head, $head->node);
         $head->node = $scope;
 
+        if ($this->syncNativeContext) {
+            $this->publishActiveContext($head);
+        }
+
         return $scope;
     }
 
@@ -80,6 +109,9 @@ final class DatadogContextStorage implements ContextStorageInterface, ExecutionC
     {
         $this->usingForks = true;
         $this->activeHead = $this->forks[$id] ?? $this->mainHead;
+        if ($this->syncNativeContext) {
+            $this->publishActiveContext($this->activeHead);
+        }
     }
 
     public function destroy(int|string $id): void
@@ -100,6 +132,9 @@ final class DatadogContextStorage implements ContextStorageInterface, ExecutionC
         if ($head->node === $scope) {
             $head->node = $scope->previous;
             $scope->previous = null;
+            if ($this->syncNativeContext && ($flags & ScopeInterface::INACTIVE) === 0) {
+                $this->publishActiveContext($head);
+            }
             return $flags;
         }
 
@@ -135,6 +170,34 @@ final class DatadogContextStorage implements ContextStorageInterface, ExecutionC
         }
 
         return $this->heads[$key] = self::createHead();
+    }
+
+    private function publishActiveContext(object $head): void
+    {
+        if (!\function_exists('DDTrace\\Internal\\set_otel_profiling_context')) {
+            return;
+        }
+
+        $node = $head->node;
+        if ($node === null && !$this->usingForks && Fiber::getCurrent() !== null) {
+            $node = $this->mainHead->node;
+        }
+        if ($node === null) {
+            \DDTrace\Internal\set_otel_profiling_context(null, null);
+            return;
+        }
+
+        $spanCtx = Span::fromContext($node->context())->getContext();
+        if (!$spanCtx->isValid()) {
+            \DDTrace\Internal\set_otel_profiling_context(null, null);
+            return;
+        }
+
+        $spanId = $spanCtx->getSpanId();
+        $localRootId = $this->registry !== null
+            ? ($this->registry->getLocalRootSpanId($spanCtx->getTraceId()) ?? $spanId)
+            : $spanId;
+        \DDTrace\Internal\set_otel_profiling_context($spanId, $localRootId);
     }
 
     private static function createHead(): object

@@ -1319,6 +1319,22 @@ namespace DDTrace\Internal {
         bool $returnView = false
     ): array|bool {}
 
+    /**
+     * Publishes the active OTel-SDK engine span and local root span IDs to
+     * native profiler thread context (ddtrace_get_profiling_context).
+     *
+     * @internal
+     */
+    function set_otel_profiling_context(?string $spanId, ?string $localRootSpanId): void {}
+
+    /**
+     * Returns the current native profiling context (decimal u64 strings).
+     *
+     * @internal
+     * @return array{span_id: string, local_root_span_id: string}
+     */
+    function get_otel_profiling_context(): array {}
+
 }
 
 namespace datadog\appsec\v2 {

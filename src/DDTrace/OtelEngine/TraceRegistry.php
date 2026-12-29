@@ -33,6 +33,8 @@ final class TraceRegistry
      *     decision: ?array<string, mixed>,
      *     limiterState: ?int,
      *     lateKeepPriority: ?int,
+     *     lateKeepMechanism: ?int,
+     *     sideChannelAttributes: array<string, mixed>,
      *     spans: list<SpanDataInterface>,
      *     samplingSpans: list<array<string, mixed>>,
      * }>
@@ -41,11 +43,26 @@ final class TraceRegistry
 
     private string $defaultService;
     private string $defaultEnv;
+    private int $pid;
 
     public function __construct(?string $defaultService = null, ?string $defaultEnv = null)
     {
         $this->defaultService = $defaultService ?? self::resolveDefaultService();
         $this->defaultEnv = $defaultEnv ?? self::resolveDefaultEnv();
+        $this->pid = (int) \getmypid();
+    }
+
+    /**
+     * Guards against pcntl_fork(): if the current PID changed since state was
+     * recorded, discard parent-owned buffered spans so children never double-export.
+     */
+    private function ensurePid(): void
+    {
+        $currentPid = (int) \getmypid();
+        if ($currentPid !== $this->pid) {
+            $this->traces = [];
+            $this->pid = $currentPid;
+        }
     }
 
     /**
@@ -64,6 +81,8 @@ final class TraceRegistry
         ?string $otelRv = null,
         ?string $otelTh = null,
     ): void {
+        $this->ensurePid();
+
         if (!isset($this->traces[$traceId])) {
             $this->traces[$traceId] = [
                 'localRootSpanId' => $spanId,
@@ -82,6 +101,8 @@ final class TraceRegistry
                 'decision' => null,
                 'limiterState' => null,
                 'lateKeepPriority' => null,
+                'lateKeepMechanism' => null,
+                'sideChannelAttributes' => [],
                 'spans' => [],
                 'samplingSpans' => [],
             ];
@@ -121,15 +142,63 @@ final class TraceRegistry
         return isset($this->traces[$traceId]) && $this->traces[$traceId]['localRootSpanId'] === $spanId;
     }
 
-    public function recordLateKeep(string $traceId, int $priority): void
+    public function getLocalRootSpanId(string $traceId): ?string
     {
+        $id = $this->traces[$traceId]['localRootSpanId'] ?? null;
+        return ($id !== null && $id !== '') ? $id : null;
+    }
+
+    public function recordLateKeep(string $traceId, int $priority, int $mechanism = 4): void
+    {
+        $this->ensurePid();
         if (!isset($this->traces[$traceId])) {
             return;
         }
 
         $this->traces[$traceId]['lateKeepPriority'] = $priority;
+        $this->traces[$traceId]['lateKeepMechanism'] = $mechanism;
         // Re-evaluate sampling lazily on flush/injection if already decided
         $this->traces[$traceId]['decision'] = null;
+    }
+
+    /**
+     * Attaches arbitrary (including nested) product attributes such as AppSec's
+     * `_dd.stack.exploit` via a side channel because OTel span attributes cannot nest.
+     *
+     * @param array<string, mixed> $attributes
+     */
+    public function addSideChannelAttributes(string $traceId, array $attributes): void
+    {
+        $this->ensurePid();
+        if (!isset($this->traces[$traceId]) || $attributes === []) {
+            return;
+        }
+
+        foreach ($attributes as $k => $v) {
+            $this->traces[$traceId]['sideChannelAttributes'][$k] = $v;
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function getSideChannelAttributes(string $traceId): array
+    {
+        return $this->traces[$traceId]['sideChannelAttributes'] ?? [];
+    }
+
+    /**
+     * Forces USER_KEEP with AppSec mechanism (-8) and `_dd.p.appsec=1` propagated tag.
+     */
+    public function forceKeepAppSec(string $traceId): void
+    {
+        $this->ensurePid();
+        if (!isset($this->traces[$traceId])) {
+            return;
+        }
+
+        $this->traces[$traceId]['propagatedTags']['_dd.p.appsec'] = '1';
+        $this->recordLateKeep($traceId, 2, 8);
     }
 
     public function getOrigin(string $traceId): ?string
@@ -266,9 +335,11 @@ final class TraceRegistry
         // Manual keep/drop tags trigger late keep override (matching native manual.keep / manual.drop)
         if (isset($attrs['manual.keep']) && $attrs['manual.keep']) {
             $trace['lateKeepPriority'] = 2; // USER_KEEP
+            $trace['lateKeepMechanism'] = 4; // DD_MECHANISM_MANUAL
             $trace['decision'] = null;
         } elseif (isset($attrs['manual.drop']) && $attrs['manual.drop']) {
             $trace['lateKeepPriority'] = -1; // USER_REJECT
+            $trace['lateKeepMechanism'] = 4; // DD_MECHANISM_MANUAL
             $trace['decision'] = null;
         }
 
@@ -292,6 +363,7 @@ final class TraceRegistry
             'localRootSpanId' => $trace['localRootSpanId'],
             'origin' => $trace['origin'],
             'propagatedTags' => $trace['propagatedTags'],
+            'sideChannelAttributes' => $trace['sideChannelAttributes'],
             'rootService' => $trace['rootService'],
             'rootEnv' => $trace['rootEnv'],
             'rootVersion' => $trace['rootVersion'],
@@ -299,6 +371,7 @@ final class TraceRegistry
             'decision' => $decision,
         ];
         $trace['spans'] = [];
+        $trace['sideChannelAttributes'] = [];
 
         if ($isRoot || $trace['activeCount'] === 0) {
             unset($this->traces[$traceId]);
@@ -324,14 +397,15 @@ final class TraceRegistry
             return $trace['decision'];
         }
 
-        // Manual late-keep/drop always sets mechanism=MANUAL (-4) matching native manual.keep/manual.drop
+        // Manual / AppSec late-keep/drop sets mechanism=MANUAL (-4) or APPSEC (-8)
         if ($trace['lateKeepPriority'] !== null) {
             $prio = $trace['lateKeepPriority'];
+            $mech = $trace['lateKeepMechanism'] ?? 4;
             $decision = [
                 'priority' => $prio,
-                'mechanism' => 4, // DD_MECHANISM_MANUAL
+                'mechanism' => $mech,
                 'sample_rate' => null,
-                'decision_maker' => $prio > 0 ? '-4' : null,
+                'decision_maker' => $prio > 0 ? '-' . $mech : null,
                 'rule_psr' => null,
                 'agent_psr' => null,
                 'limit_psr' => null,
@@ -395,6 +469,7 @@ final class TraceRegistry
      */
     public function drainAll(): array
     {
+        $this->ensurePid();
         $chunks = [];
         foreach (\array_keys($this->traces) as $traceId) {
             if ($this->traces[$traceId]['spans'] !== []) {
@@ -405,6 +480,7 @@ final class TraceRegistry
                     'localRootSpanId' => $t['localRootSpanId'],
                     'origin' => $t['origin'],
                     'propagatedTags' => $t['propagatedTags'],
+                    'sideChannelAttributes' => $t['sideChannelAttributes'],
                     'rootService' => $t['rootService'],
                     'rootEnv' => $t['rootEnv'],
                     'rootVersion' => $t['rootVersion'],
