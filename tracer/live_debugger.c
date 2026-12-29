@@ -376,7 +376,8 @@ static void dd_line_probe_table_dtor(zval *zv) {
 }
 
 static void dd_probe_send_status(dd_probe_def *def) {
-    ddog_send_debugger_diagnostics(DATADOG_G(remote_config_state), &DATADOG_G(sidecar), datadog_sidecar_instance_id, &def->probe, ddtrace_nanoseconds_realtime() / 1000000);
+    datadog_ffi_try("Failed sending live debugger diagnostics",
+        ddog_send_debugger_diagnostics(DATADOG_G(remote_config_state), &DATADOG_G(sidecar), datadog_sidecar_instance_id, &def->probe, ddtrace_nanoseconds_realtime() / 1000000));
 }
 
 static void dd_report_invalid_probe(const ddog_InvalidProbe *probe) {
