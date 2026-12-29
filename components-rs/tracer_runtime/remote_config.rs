@@ -687,40 +687,34 @@ fn remove_config(
     }
 }
 
-/// Returns all loaded remote config entries as a JSON object:
-///   { "config_id": "content_summary", ... }
-/// For live debugger entries the value is the probe ID (or "service_config").
-/// For dynamic config entries the value is "apm_tracing".
+/// Returns all loaded remote config entries as a JSON object, which maps each config id to a
+/// summary of its content. Live debugger entries are summarized as
+/// `{"type": "probe", "id": <probe id>}` and `{"type": "service_config", "id": <config id>}`,
+/// dynamic config entries as `{"type": "apm_tracing"}`.
 /// The returned pointer must be freed with `ddog_remote_config_loaded_configs_free`.
 #[no_mangle]
 pub extern "C" fn ddog_remote_config_get_loaded_configs(
     remote_config: &RemoteConfigState,
 ) -> *mut c_char {
-    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut entries = serde_json::Map::new();
 
     for (config_id, boxed) in &remote_config.live_debugger.active {
         if let Some(debugger) = boxed.0.downcast::<LiveDebuggingData>() {
             let value = match debugger {
-                LiveDebuggingData::Probe(p) => format!(r#"{{"type":"probe","id":"{}"}}"#, p.id),
+                LiveDebuggingData::Probe(p) => serde_json::json!({"type": "probe", "id": p.id}),
                 LiveDebuggingData::ServiceConfiguration(sc) => {
-                    format!(r#"{{"type":"service_config","id":"{}"}}"#, sc.id)
+                    serde_json::json!({"type": "service_config", "id": sc.id})
                 }
             };
-            entries.push((config_id.clone(), value));
+            entries.insert(config_id.clone(), value);
         }
     }
 
     for config_id in remote_config.dynamic_config.active_configs.keys() {
-        entries.push((config_id.clone(), r#"{"type":"apm_tracing"}"#.to_string()));
+        entries.insert(config_id.clone(), serde_json::json!({"type": "apm_tracing"}));
     }
 
-    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-
-    let json_pairs: Vec<String> = entries
-        .into_iter()
-        .map(|(k, v)| format!(r#"{}:{}"#, serde_json::to_string(&k).unwrap_or_default(), v))
-        .collect();
-    let json = format!("{{{}}}", json_pairs.join(","));
+    let json = serde_json::Value::Object(entries).to_string();
 
     std::ffi::CString::new(json).unwrap_or_default().into_raw()
 }
