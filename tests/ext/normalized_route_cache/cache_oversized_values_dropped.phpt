@@ -1,10 +1,10 @@
 --TEST--
 DDTrace\normalized_route_cache silently drops values above the configured maximum; keys of any length round-trip
 --DESCRIPTION--
-shm_generational_cache returns VALUE_TOO_LARGE for inserts above the compile-time
-value maximum. normalized_route_cache_set swallows that (best-effort cache: a
-set never raises), and normalized_route_cache_get returns false (the entry is
-not there). Sibling entries stored around the dropped one are unaffected.
+normalized_route_cache_set drops values above the configured value maximum
+without touching the cache (best-effort cache: a set never raises), and
+normalized_route_cache_get returns false (the entry is not there). Sibling
+entries stored around the dropped one are unaffected.
 
 Keys are hashed to 8 bytes (DDTRACE_NORMALIZED_ROUTE_CACHE_KEY_SIZE) before
 reaching SGC, so a PHP-side key of any length is accepted; what SGC stores
