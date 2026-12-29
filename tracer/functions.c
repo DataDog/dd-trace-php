@@ -1516,6 +1516,42 @@ PHP_FUNCTION(DDTrace_Internal_otel_resource_cache) {
     RETURN_NULL();
 }
 
+PHP_FUNCTION(DDTrace_Internal_register_otel_span_bridge) {
+    zend_fcall_info on_start_fci = empty_fcall_info;
+    zend_fcall_info_cache on_start_fcc = empty_fcall_info_cache;
+    zend_fcall_info on_close_fci = empty_fcall_info;
+    zend_fcall_info_cache on_close_fcc = empty_fcall_info_cache;
+
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "ff", &on_start_fci, &on_start_fcc, &on_close_fci, &on_close_fcc) == FAILURE) {
+        RETURN_THROWS();
+    }
+
+    ddtrace_register_otel_span_bridge(&on_start_fci.function_name, &on_start_fcc, &on_close_fci.function_name, &on_close_fcc);
+}
+
+PHP_FUNCTION(DDTrace_Internal_unregister_otel_span_bridge) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
+    ddtrace_unregister_otel_span_bridge();
+}
+
+PHP_FUNCTION(DDTrace_Internal_sync_span_data_ids) {
+    zend_object *span_obj = NULL;
+    zend_string *trace_id_hex = NULL;
+    zend_string *span_id_hex = NULL;
+    zend_string *parent_id_hex = NULL;
+
+    ZEND_PARSE_PARAMETERS_START(3, 4)
+        Z_PARAM_OBJ_OF_CLASS(span_obj, ddtrace_ce_span_data)
+        Z_PARAM_STR(trace_id_hex)
+        Z_PARAM_STR(span_id_hex)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_STR_OR_NULL(parent_id_hex)
+    ZEND_PARSE_PARAMETERS_END();
+
+    ddtrace_sync_span_data_ids(OBJ_SPANDATA(span_obj), trace_id_hex, span_id_hex, parent_id_hex);
+}
+
 PHP_FUNCTION(DDTrace_Testing_flush_ffe_exposures) {
     ZEND_PARSE_PARAMETERS_NONE();
 

@@ -35,6 +35,7 @@ final class TraceRegistry
      *     lateKeepPriority: ?int,
      *     lateKeepMechanism: ?int,
      *     sideChannelAttributes: array<string, mixed>,
+     *     spanLinks: array<string, list<array<string, mixed>>>,
      *     spans: list<SpanDataInterface>,
      *     spanAttrs: list<array<string, mixed>>,
      * }>
@@ -102,6 +103,7 @@ final class TraceRegistry
                 'lateKeepPriority' => null,
                 'lateKeepMechanism' => null,
                 'sideChannelAttributes' => [],
+                'spanLinks' => [],
                 'spans' => [],
                 'spanAttrs' => [],
             ];
@@ -200,6 +202,88 @@ final class TraceRegistry
         $this->recordLateKeep($traceId, 2, 8);
     }
 
+    /**
+     * Attaches late-added Datadog SpanData links for a specific span ID.
+     *
+     * @param list<array<string, mixed>> $links
+     */
+    public function addSpanLinks(string $traceId, string $spanId, array $links): void
+    {
+        if (!isset($this->traces[$traceId]) || $links === []) {
+            return;
+        }
+        $existing = $this->traces[$traceId]['spanLinks'][$spanId] ?? [];
+        $this->traces[$traceId]['spanLinks'][$spanId] = \array_merge($existing, $links);
+    }
+
+    public function setRootOrigin(string $traceId, string $origin): void
+    {
+        if (!isset($this->traces[$traceId]) || $origin === '') {
+            return;
+        }
+        $this->traces[$traceId]['origin'] = $origin;
+    }
+
+    /**
+     * @param array<string, string> $tags
+     */
+    public function addPropagatedTags(string $traceId, array $tags): void
+    {
+        if (!isset($this->traces[$traceId]) || $tags === []) {
+            return;
+        }
+        foreach ($tags as $k => $v) {
+            if ($k !== '_dd.p.dm' && $k !== '_dd.p.tid') {
+                $this->traces[$traceId]['propagatedTags'][(string) $k] = (string) $v;
+            }
+        }
+    }
+
+    /**
+     * Handles a bridged SpanData span that was dropped before ending.
+     * Decrements activeCount without buffering the dropped span, and returns
+     * any remaining buffered spans as a ready chunk if the trace is now finished.
+     *
+     * @return ?array<string, mixed>
+     */
+    public function onSpanDropped(string $traceId, string $spanId): ?array
+    {
+        if (!isset($this->traces[$traceId])) {
+            return null;
+        }
+
+        $trace = &$this->traces[$traceId];
+        $trace['activeCount'] = \max(0, $trace['activeCount'] - 1);
+        $isRoot = ($trace['localRootSpanId'] === $spanId);
+
+        if (!$isRoot && $trace['activeCount'] > 0) {
+            return null;
+        }
+
+        if ($trace['spans'] === []) {
+            unset($this->traces[$traceId]);
+            return null;
+        }
+
+        $decision = $this->decideSampling($traceId);
+        $chunk = [
+            'traceId' => $traceId,
+            'localRootSpanId' => $trace['localRootSpanId'],
+            'origin' => $trace['origin'],
+            'propagatedTags' => $trace['propagatedTags'],
+            'sideChannelAttributes' => $trace['sideChannelAttributes'],
+            'spanLinks' => $trace['spanLinks'],
+            'rootService' => $trace['rootService'],
+            'rootEnv' => $trace['rootEnv'],
+            'rootVersion' => $trace['rootVersion'],
+            'spans' => $trace['spans'],
+            'spanAttrs' => $trace['spanAttrs'],
+            'decision' => $decision,
+        ];
+        unset($this->traces[$traceId]);
+        return $chunk;
+    }
+
     public function getOrigin(string $traceId): ?string
     {
         return $this->traces[$traceId]['origin'] ?? null;
@@ -275,6 +359,7 @@ final class TraceRegistry
                 'lateKeepPriority' => null,
                 'lateKeepMechanism' => null,
                 'sideChannelAttributes' => [],
+                'spanLinks' => [],
                 'spans' => [],
                 'spanAttrs' => [],
             ];
@@ -350,6 +435,7 @@ final class TraceRegistry
             'origin' => $trace['origin'],
             'propagatedTags' => $trace['propagatedTags'],
             'sideChannelAttributes' => $trace['sideChannelAttributes'],
+            'spanLinks' => $trace['spanLinks'],
             'rootService' => $trace['rootService'],
             'rootEnv' => $trace['rootEnv'],
             'rootVersion' => $trace['rootVersion'],
@@ -360,6 +446,7 @@ final class TraceRegistry
         $trace['spans'] = [];
         $trace['spanAttrs'] = [];
         $trace['sideChannelAttributes'] = [];
+        $trace['spanLinks'] = [];
 
         if ($isRoot || $trace['activeCount'] === 0) {
             unset($this->traces[$traceId]);
@@ -470,6 +557,7 @@ final class TraceRegistry
                     'origin' => $t['origin'],
                     'propagatedTags' => $t['propagatedTags'],
                     'sideChannelAttributes' => $t['sideChannelAttributes'],
+                    'spanLinks' => $t['spanLinks'],
                     'rootService' => $t['rootService'],
                     'rootEnv' => $t['rootEnv'],
                     'rootVersion' => $t['rootVersion'],

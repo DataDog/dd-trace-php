@@ -54,9 +54,11 @@ final class OtelMapping
 
         $opName = $span->getAttribute('operation.name');
         if (\is_scalar($opName) && (string) $opName !== '') {
-            $lowerOp = \strtolower((string) $opName);
-            if ($lowerOp !== $opName) {
-                $span->setAttribute('operation.name', $lowerOp);
+            if ($span->getAttribute('_dd.bridge') !== true) {
+                $lowerOp = \strtolower((string) $opName);
+                if ($lowerOp !== $opName) {
+                    $span->setAttribute('operation.name', $lowerOp);
+                }
             }
         } else {
             $computedOp = self::computeOperationNameFromSpan($span, $spanKind, $spanName);

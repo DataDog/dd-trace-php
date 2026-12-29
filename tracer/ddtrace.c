@@ -259,6 +259,10 @@ void ddtrace_ginit(zend_datadog_globals *ddtrace_globals) {
     ddtrace_globals->ddtrace.otel_resource_cache_key = NULL;
     ddtrace_globals->ddtrace.otel_resource_cache_val = NULL;
     ddtrace_globals->ddtrace.otel_resource_cache_val_len = 0;
+    ZVAL_UNDEF(&ddtrace_globals->ddtrace.otel_span_bridge_start_cb);
+    ZVAL_UNDEF(&ddtrace_globals->ddtrace.otel_span_bridge_close_cb);
+    ddtrace_globals->ddtrace.otel_span_bridge_active = false;
+    ddtrace_globals->ddtrace.in_otel_span_bridge = false;
 }
 
 void ddtrace_gshutdown(zend_datadog_globals *datadog_globals) {
@@ -503,6 +507,10 @@ static void dd_initialize_request(void) {
     DDTRACE_G(distributed_trace_flags) = 0;
     DDTRACE_G(otel_engine_span_id) = 0;
     DDTRACE_G(otel_engine_local_root_span_id) = 0;
+    ZVAL_UNDEF(&DDTRACE_G(otel_span_bridge_start_cb));
+    ZVAL_UNDEF(&DDTRACE_G(otel_span_bridge_close_cb));
+    DDTRACE_G(otel_span_bridge_active) = false;
+    DDTRACE_G(in_otel_span_bridge) = false;
     DDTRACE_G(otel_sampling) = (ddtrace_otel_sampling_state)DDTRACE_OTEL_SAMPLING_STATE_INIT;
     DDTRACE_G(additional_global_tags) = zend_new_array(0);
     DDTRACE_G(default_priority_sampling) = DDTRACE_PRIORITY_SAMPLING_UNKNOWN;
@@ -650,6 +658,7 @@ static void dd_clean_globals(void) {
     ddtrace_dogstatsd_client_rshutdown();
 #endif
 
+    ddtrace_unregister_otel_span_bridge();
     ddtrace_free_span_stacks(false);
 #ifndef _WIN32
     if (!get_global_DD_TRACE_SIDECAR_TRACE_SENDER()) {

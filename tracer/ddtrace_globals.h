@@ -164,6 +164,14 @@ typedef struct {
     char *otel_resource_cache_val;
     size_t otel_resource_cache_val_len;
 
+    /* Stage 4: DDTrace\SpanData -> OTel SDK span lifecycle bridge (DD_TRACE_ENGINE=otel). */
+    zend_fcall_info_cache otel_span_bridge_start_fcc;
+    zend_fcall_info_cache otel_span_bridge_close_fcc;
+    zval otel_span_bridge_start_cb;
+    zval otel_span_bridge_close_cb;
+    bool otel_span_bridge_active;
+    bool in_otel_span_bridge;
+
 } ddtrace_globals;
 
 #define DDTRACE_G(v) (DATADOG_G(ddtrace).v)

@@ -176,6 +176,8 @@ final class Bootstrap
             self::registerGlobalsInitializer();
         }
 
+        SpanDataBridge::enable();
+
         return true;
     }
 
@@ -193,11 +195,17 @@ final class Bootstrap
         $sampler = self::$sampler ??= new DatadogSampler();
         $processor = new DatadogTraceProcessor($exp, $reg);
 
-        return TracerProvider::builder()
+        $tp = TracerProvider::builder()
             ->setSampler($sampler)
             ->addSpanProcessor($processor)
             ->setResource($resource ?? self::buildDefaultResource())
             ->build();
+
+        if (SpanDataBridge::isEnabled()) {
+            SpanDataBridge::setTracerProvider($tp);
+        }
+
+        return $tp;
     }
 
     public static function isActivated(): bool
@@ -230,6 +238,7 @@ final class Bootstrap
      */
     public static function reset(): void
     {
+        SpanDataBridge::reset();
         self::$activated = false;
         self::$fallbackLogged = false;
         self::$initializerRegistered = false;
@@ -255,6 +264,8 @@ final class Bootstrap
         if (\class_exists(ShutdownHandler::class)) {
             ShutdownHandler::register($tracerProvider->shutdown(...));
         }
+
+        SpanDataBridge::setTracerProvider($tracerProvider);
 
         return $configurator
             ->withTracerProvider($tracerProvider)
@@ -301,7 +312,12 @@ final class Bootstrap
             }
         }
 
-        $resource = ResourceInfoFactory::defaultResource();
+        SpanDataBridge::pause();
+        try {
+            $resource = ResourceInfoFactory::defaultResource();
+        } finally {
+            SpanDataBridge::resume();
+        }
         if (!$hasEnvConfig) {
             return $resource;
         }

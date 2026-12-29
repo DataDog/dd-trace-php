@@ -288,6 +288,19 @@ $setups = [
         ]),
         'mode' => 'otel_api',
     ],
+    'D_FACADE' => [
+        'desc' => 'Stage 4 SpanDataBridge (DDTrace API -> OTel SDK)',
+        'load_ddtrace' => true,
+        'env' => array_merge($apmOnlyEnv, [
+            'DD_TRACE_ENGINE' => 'otel',
+            'DD_TRACE_OTEL_ENABLED' => '0',
+            'OTEL_PHP_AUTOLOAD_ENABLED' => 'true',
+            'OTEL_TRACES_EXPORTER' => 'none',
+            'OTEL_METRICS_EXPORTER' => 'none',
+            'OTEL_LOGS_EXPORTER' => 'none',
+        ]),
+        'mode' => 'dd_facade',
+    ],
     'F' => [
         'desc' => 'Stock OTel SDK only (no ddtrace.so)',
         'load_ddtrace' => false,
@@ -533,16 +546,20 @@ try {
         $dVsOtel = pctDiff($summary['D']['cpu_ms'], $refOtel['cpu_ms']);
         $dP99VsNat = pctDiff($summary['D']['wall_p99'], $refNat['wall_p99']);
         $dRssVsNat = pctDiff($summary['D']['rss_mb'], $refNat['rss_mb']);
+        $dfVsNat = pctDiff($summary['D_FACADE']['cpu_ms'], $refNat['cpu_ms']);
+        $dfVsD = pctDiff($summary['D_FACADE']['cpu_ms'], $summary['D']['cpu_ms']);
 
         echo sprintf(
-            "\nSummary [%s]: A/A=%.1f%% | D0 vs B_NATIVE: %+.1f%% | D vs B_NATIVE: CPU %+.1f%%, p99 %+.1f%%, RSS %+.1f%% | D vs B_OTEL: CPU %+.1f%%\n\n",
+            "\nSummary [%s]: A/A=%.1f%% | D0 vs B_NATIVE: %+.1f%% | D vs B_NATIVE: CPU %+.1f%%, p99 %+.1f%%, RSS %+.1f%% | D vs B_OTEL: CPU %+.1f%% | D_FACADE vs D: %+.1f%% (vs B_NATIVE: %+.1f%%)\n\n",
             $wName,
             $aaNoise,
             $d0VsNat,
             $dVsNat,
             $dP99VsNat,
             $dRssVsNat,
-            $dVsOtel
+            $dVsOtel,
+            $dfVsD,
+            $dfVsNat
         );
     }
 } finally {

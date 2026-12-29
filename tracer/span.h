@@ -320,6 +320,10 @@ zend_string *datadog_trace_id_as_hex_string(datadog_trace_id id);
 bool ddtrace_span_alter_root_span_config(zval *old_value, zval *new_value, zend_string *new_str);
 void ddtrace_sidecar_submit_root_span_data(void);
 
+void ddtrace_register_otel_span_bridge(zval *on_start_cb, zend_fcall_info_cache *on_start_fcc, zval *on_close_cb, zend_fcall_info_cache *on_close_fcc);
+void ddtrace_unregister_otel_span_bridge(void);
+void ddtrace_sync_span_data_ids(ddtrace_span_data *span, zend_string *trace_id_hex, zend_string *span_id_hex, zend_string *parent_id_hex);
+
 static inline bool ddtrace_span_is_dropped(ddtrace_span_data *span) {
     return span->duration == DDTRACE_DROPPED_SPAN || span->duration == DDTRACE_SILENTLY_DROPPED_SPAN;
 }

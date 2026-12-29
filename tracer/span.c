@@ -43,6 +43,119 @@ static inline void ddtrace_update_otel_thread_context_span_id(ddtrace_span_data 
 }
 #endif
 
+#define DD_OTEL_SPAN_BRIDGE_READY() \
+    (UNEXPECTED(DDTRACE_G(otel_span_bridge_active) && !DDTRACE_G(in_otel_span_bridge) && get_global_DD_TRACE_ENGINE() == DD_TRACE_ENGINE_OTEL))
+
+void ddtrace_register_otel_span_bridge(
+    zval *on_start_cb,
+    zend_fcall_info_cache *on_start_fcc,
+    zval *on_close_cb,
+    zend_fcall_info_cache *on_close_fcc
+) {
+    ddtrace_unregister_otel_span_bridge();
+    ZVAL_COPY(&DDTRACE_G(otel_span_bridge_start_cb), on_start_cb);
+    DDTRACE_G(otel_span_bridge_start_fcc) = *on_start_fcc;
+    ZVAL_COPY(&DDTRACE_G(otel_span_bridge_close_cb), on_close_cb);
+    DDTRACE_G(otel_span_bridge_close_fcc) = *on_close_fcc;
+    DDTRACE_G(otel_span_bridge_active) = true;
+}
+
+void ddtrace_unregister_otel_span_bridge(void) {
+    DDTRACE_G(otel_span_bridge_active) = false;
+    DDTRACE_G(in_otel_span_bridge) = false;
+    if (Z_TYPE(DDTRACE_G(otel_span_bridge_start_cb)) != IS_UNDEF) {
+        zval_ptr_dtor(&DDTRACE_G(otel_span_bridge_start_cb));
+        ZVAL_UNDEF(&DDTRACE_G(otel_span_bridge_start_cb));
+    }
+    if (Z_TYPE(DDTRACE_G(otel_span_bridge_close_cb)) != IS_UNDEF) {
+        zval_ptr_dtor(&DDTRACE_G(otel_span_bridge_close_cb));
+        ZVAL_UNDEF(&DDTRACE_G(otel_span_bridge_close_cb));
+    }
+    DDTRACE_G(otel_span_bridge_start_fcc) = empty_fcall_info_cache;
+    DDTRACE_G(otel_span_bridge_close_fcc) = empty_fcall_info_cache;
+}
+
+void ddtrace_sync_span_data_ids(
+    ddtrace_span_data *span,
+    zend_string *trace_id_hex,
+    zend_string *span_id_hex,
+    zend_string *parent_id_hex
+) {
+    if (!span) {
+        return;
+    }
+
+    uint64_t sid = ddtrace_parse_hex_span_id_str(ZSTR_VAL(span_id_hex), ZSTR_LEN(span_id_hex));
+    span->span_id = sid;
+    zval_ptr_dtor(&span->property_id);
+    ZVAL_STR(&span->property_id, ddtrace_span_id_as_string(sid));
+
+    if (span->std.ce == ddtrace_ce_root_span_data) {
+        ddtrace_root_span_data *root = ROOTSPANDATA(&span->std);
+        root->trace_id = ddtrace_parse_hex_trace_id(ZSTR_VAL(trace_id_hex), ZSTR_LEN(trace_id_hex));
+        if (parent_id_hex && ZSTR_LEN(parent_id_hex) > 0) {
+            root->parent_id = ddtrace_parse_hex_span_id_str(ZSTR_VAL(parent_id_hex), ZSTR_LEN(parent_id_hex));
+        } else {
+            root->parent_id = 0;
+        }
+        ddtrace_update_root_id_properties(root);
+#ifdef __linux__
+        ddtrace_otel_init_root_span(root);
+        ddtrace_otel_attach_stack(span->stack);
+#endif
+    } else {
+#ifdef __linux__
+        if (span->root) {
+            ddtrace_update_otel_thread_context_span_id(span);
+        }
+#endif
+    }
+}
+
+static void dd_invoke_otel_span_bridge_start(ddtrace_span_data *span, bool is_root) {
+    if (!DD_OTEL_SPAN_BRIDGE_READY() || span->type == DDTRACE_INFERRED_SPAN || span->type == DDTRACE_AUTOROOT_SPAN) {
+        return;
+    }
+
+    DDTRACE_G(in_otel_span_bridge) = true;
+    zval args[2], rv;
+    ZVAL_OBJ(&args[0], &span->std);
+    ZVAL_BOOL(&args[1], is_root);
+    ZVAL_UNDEF(&rv);
+
+    zend_fcall_info_cache fcc = DDTRACE_G(otel_span_bridge_start_fcc);
+    zend_fcall_info fci = dd_fcall_info(2, args, &rv);
+    zai_sandbox sandbox;
+    zai_sandbox_open(&sandbox);
+    zai_sandbox_call(&sandbox, &fci, &fcc);
+    zai_sandbox_close(&sandbox);
+    zval_ptr_dtor(&rv);
+    DDTRACE_G(in_otel_span_bridge) = false;
+}
+
+static bool dd_invoke_otel_span_bridge_close(ddtrace_span_data *span, bool dropped) {
+    if (!DD_OTEL_SPAN_BRIDGE_READY() || span->type == DDTRACE_INFERRED_SPAN) {
+        return false;
+    }
+
+    DDTRACE_G(in_otel_span_bridge) = true;
+    zval args[2], rv;
+    ZVAL_OBJ(&args[0], &span->std);
+    ZVAL_BOOL(&args[1], dropped);
+    ZVAL_UNDEF(&rv);
+
+    zend_fcall_info_cache fcc = DDTRACE_G(otel_span_bridge_close_fcc);
+    zend_fcall_info fci = dd_fcall_info(2, args, &rv);
+    zai_sandbox sandbox;
+    zai_sandbox_open(&sandbox);
+    bool ok = zai_sandbox_call(&sandbox, &fci, &fcc);
+    zai_sandbox_close(&sandbox);
+    bool handled = ok && Z_TYPE(rv) == IS_TRUE;
+    zval_ptr_dtor(&rv);
+    DDTRACE_G(in_otel_span_bridge) = false;
+    return handled;
+}
+
 static void dd_reset_span_counters(void) {
     DDTRACE_G(open_spans_count) = 0;
     DDTRACE_G(dropped_spans_count) = 0;
@@ -119,6 +232,14 @@ void ddtrace_free_span_stacks(bool silent) {
             if (stack->active && SPANDATA(stack->active)->stack == stack) {
                 ddtrace_span_data *active_span = SPANDATA(stack->active);
                 stack->root_span = NULL;
+
+                if (DD_OTEL_SPAN_BRIDGE_READY()) {
+                    ddtrace_span_data *cur = active_span;
+                    while (cur && cur->stack == stack) {
+                        dd_invoke_otel_span_bridge_close(cur, true);
+                        cur = cur->parent ? SPANDATA(cur->parent) : NULL;
+                    }
+                }
 
                 ddtrace_span_data *span = active_span->parent ? SPANDATA(active_span->parent) : NULL;
                 while (span && span->stack == stack) {
@@ -358,6 +479,8 @@ ddtrace_span_data *ddtrace_open_span(enum ddtrace_span_dataype type) {
         ddtrace_inferred_span_data *inferred_span = ddtrace_open_inferred_span(&result, ROOTSPANDATA(&span->std));
         DDTRACE_G(inferred_span_created) = inferred_span != NULL;
     }
+
+    dd_invoke_otel_span_bridge_start(span, root_span);
 
     return span;
 }
@@ -1033,6 +1156,30 @@ void ddtrace_close_top_span_without_stack_swap(ddtrace_span_data *span) {
     ++DDTRACE_G(closed_spans_count);
     --DDTRACE_G(open_spans_count);
 
+    if (dd_invoke_otel_span_bridge_close(span, false)) {
+        if (span->notify_user_req_end) {
+            ddtrace_user_req_notify_finish(span);
+            span->notify_user_req_end = false;
+        }
+        if (!stack->active || SPANDATA(stack->active)->stack != stack) {
+            if (stack->closed_ring) {
+                dd_close_entry_span_of_stack(stack);
+            } else {
+                bool closed_root_stack = !stack->root_span || stack->root_span->stack == stack;
+                if (closed_root_stack) {
+                    if (stack->root_span) {
+                        stack->root_span = NULL;
+                    }
+                    if (stack == stack->root_stack && DDTRACE_G(active_stack) == stack) {
+                        ddtrace_switch_span_stack(stack->parent_stack);
+                    }
+                }
+            }
+        }
+        OBJ_RELEASE(&span->std);
+        return;
+    }
+
     // Move the reference ("top span") to the closed list
     if (stack->closed_ring) {
         span->next = stack->closed_ring->next;
@@ -1164,6 +1311,8 @@ void ddtrace_drop_span(ddtrace_span_data *span) {
         ddtrace_update_otel_thread_context_span_id(SPANDATA(stack->active));
 #endif
     }
+
+    dd_invoke_otel_span_bridge_close(span, true);
 
     dd_drop_span(span, false);
 }

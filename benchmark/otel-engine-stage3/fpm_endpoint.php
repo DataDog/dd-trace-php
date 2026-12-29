@@ -41,7 +41,12 @@ $acc = 0;
 
 if ($mode === 'baseline') {
     $acc = $doAppWork($appWorkIters);
-} elseif ($mode === 'dd_native') {
+} elseif ($mode === 'dd_native' || $mode === 'dd_facade') {
+    if ($mode === 'dd_facade') {
+        require $autoload;
+        // Ensure Globals::tracerProvider() is initialized for the request
+        \OpenTelemetry\API\Globals::tracerProvider();
+    }
     $root = \DDTrace\start_trace_span();
     $root->name = 'http.server.request';
     $root->resource = 'GET /items';

@@ -29,6 +29,10 @@ final class DatadogExporter implements SpanExporterInterface
         'service.name' => true,
         'component' => true,
         'span.kind' => true,
+        '_dd.bridge' => true,
+        '_dd.bridge.span_kind' => true,
+        '_dd.bridge.error' => true,
+        '_dd.bridge.ignore_error' => true,
     ];
 
     private bool $shutdown = false;
@@ -191,6 +195,7 @@ final class DatadogExporter implements SpanExporterInterface
         $origin = $meta['origin'] ?? null;
         $propagatedTags = $meta['propagatedTags'] ?? [];
         $sideChannelAttrs = $meta['sideChannelAttributes'] ?? ($this->registry !== null ? $this->registry->getSideChannelAttributes($traceId) : []);
+        $bridgedSpanLinks = $meta['spanLinks'] ?? [];
         $rootEnv = $meta['rootEnv'] ?? '';
         $rootVersion = $meta['rootVersion'] ?? '';
         $defaultType = \PHP_SAPI === 'cli' ? 'cli' : 'web';
@@ -278,8 +283,11 @@ final class DatadogExporter implements SpanExporterInterface
             $rawAttrs = $attrsById[$spanId];
             $resAttrs = $isLocalRoot ? $rootResAttrs : [];
 
+            $isBridged = ($rawAttrs['_dd.bridge'] ?? false) === true;
+
             $service = self::resolveSpanService($rawAttrs, $resAttrs, $ddServiceConfig, $rootService);
-            $manualServiceOverride = isset($rawAttrs['service.name'])
+            $manualServiceOverride = !$isBridged
+                && isset($rawAttrs['service.name'])
                 && \is_string($rawAttrs['service.name'])
                 && $rawAttrs['service.name'] !== ''
                 && $rawAttrs['service.name'] !== ($isLocalRoot ? $ddServiceConfig : $rootService);
@@ -289,7 +297,9 @@ final class DatadogExporter implements SpanExporterInterface
             // Span kind: attribute override takes precedence (matching Span.php:406-414).
             $ddSpanKind = OtelMapping::DD_SPAN_KIND_MAP[$span->getKind()] ?? 1;
             $nonCanonicalSpanKind = null;
-            if (\array_key_exists('span.kind', $rawAttrs)) {
+            if ($isBridged && isset($rawAttrs['_dd.bridge.span_kind']) && \is_int($rawAttrs['_dd.bridge.span_kind'])) {
+                $ddSpanKind = $rawAttrs['_dd.bridge.span_kind'];
+            } elseif (\array_key_exists('span.kind', $rawAttrs)) {
                 $skVal = $rawAttrs['span.kind'];
                 if (\is_string($skVal) && isset(OtelMapping::DD_SPAN_KIND_BY_NAME[$skVal])) {
                     $ddSpanKind = OtelMapping::DD_SPAN_KIND_BY_NAME[$skVal];
@@ -331,8 +341,9 @@ final class DatadogExporter implements SpanExporterInterface
             // Build clean Datadog attribute map matching native Span.php::_setAttribute()
             $cleanAttrs = [];
 
-            // Resource attributes on local root (span attributes win on collision, matching SpanBuilder/Span)
-            if ($isLocalRoot) {
+            // Resource attributes on local root (span attributes win on collision, matching SpanBuilder/Span).
+            // Bridged DDTrace\SpanData roots do not emit OTel ResourceInfo attributes.
+            if ($isLocalRoot && !$isBridged) {
                 foreach ($resAttrs as $rk => $rv) {
                     if ($rv === null || isset(self::PROPERTY_ATTR_KEYS[$rk])) {
                         continue;
@@ -365,6 +376,9 @@ final class DatadogExporter implements SpanExporterInterface
                     continue;
                 }
                 if (isset(self::PROPERTY_ATTR_KEYS[$k])) {
+                    continue;
+                }
+                if ($isBridged && ($k === 'env' || $k === 'version')) {
                     continue;
                 }
                 if (\is_string($k) && $k !== '' && $k[0] === '_' && \str_starts_with($k, '_dd.p.')) {
@@ -405,8 +419,10 @@ final class DatadogExporter implements SpanExporterInterface
 
             // Status -> error flag + error.message (matching Span.php:543-549)
             $status = $span->getStatus();
-            $isError = false;
-            if ($status->getCode() === StatusCode::STATUS_ERROR) {
+            $isError = ($rawAttrs['_dd.bridge.error'] ?? false) === true;
+            if (($rawAttrs['_dd.bridge.ignore_error'] ?? false) === true) {
+                $isError = false;
+            } elseif ($status->getCode() === StatusCode::STATUS_ERROR) {
                 $isError = true;
                 if (!isset($cleanAttrs['error.message'])) {
                     $desc = $status->getDescription();
@@ -437,6 +453,11 @@ final class DatadogExporter implements SpanExporterInterface
                         $linkEntry['tracestate'] = (string) $ts;
                     }
                     $encodedLinks[] = $linkEntry;
+                }
+            }
+            if (isset($bridgedSpanLinks[$spanId])) {
+                foreach ($bridgedSpanLinks[$spanId] as $extraLink) {
+                    $encodedLinks[] = $extraLink;
                 }
             }
 

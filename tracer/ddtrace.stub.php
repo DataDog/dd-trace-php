@@ -1342,6 +1342,27 @@ namespace DDTrace\Internal {
      */
     function otel_resource_cache(string $key, ?string $value = null): ?string {}
 
+    /**
+     * Registers PHP lifecycle callbacks bridging DDTrace\SpanData to the OTel SDK engine.
+     *
+     * @internal
+     */
+    function register_otel_span_bridge(callable $onStart, callable $onClose): void {}
+
+    /**
+     * Unregisters the DDTrace\SpanData OTel SDK bridge callbacks.
+     *
+     * @internal
+     */
+    function unregister_otel_span_bridge(): void {}
+
+    /**
+     * Synchronizes trace/span/parent IDs from a backing OTel span onto a DDTrace\SpanData instance.
+     *
+     * @internal
+     */
+    function sync_span_data_ids(\DDTrace\SpanData $span, string $traceIdHex, string $spanIdHex, ?string $parentIdHex = null): void {}
+
 }
 
 namespace datadog\appsec\v2 {
