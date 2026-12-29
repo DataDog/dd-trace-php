@@ -4,10 +4,10 @@ use datadog_sidecar::config::{self, AppSecConfig, LogMethod};
 use datadog_sidecar::service::agent_info::AgentInfoReader;
 use datadog_sidecar::service::blocking::{acquire_exception_hash_rate_limiter, SidecarTransport};
 use datadog_sidecar::service::exception_hash_rate_limiter::ExceptionHashRateLimiter;
-use datadog_sidecar::tracer::shm_limiter_path;
+use datadog_sidecar::tracer::{shm_limiter_path, ProbeLimiterData, ProbeLimiterMemory};
 use datadog_sidecar_ffi::AgentRemoteConfigReader;
 use lazy_static::lazy_static;
-use libdd_ipc::rate_limiter::{LocalLimiter, ShmLimiter, ShmLimiterMemory};
+use libdd_ipc::rate_limiter::{LocalLimiter, ShmLimiter};
 use libdd_telemetry_ffi::try_c;
 use libdd_types::Endpoint;
 use libdd_types_ffi::slice::AsBytes;
@@ -303,12 +303,12 @@ pub extern "C" fn datadog_sidecar_clear_reconnect_fn(transport: &mut Box<Sidecar
 }
 
 struct LimiterReaders {
-    probes: ShmLimiterMemory<()>,
+    probes: ProbeLimiterMemory,
     exceptions: ExceptionHashRateLimiter,
 }
 
 static LIMITERS: LimiterReaders = LimiterReaders {
-    probes: ShmLimiterMemory::new_reader_with_path(shm_limiter_path),
+    probes: ProbeLimiterMemory::new_reader_with_path(shm_limiter_path),
     exceptions: ExceptionHashRateLimiter::new_reader(),
 };
 
@@ -402,15 +402,23 @@ pub extern "C" fn ddog_sidecar_watch_process(
 }
 
 const SHM_LIMITER_GRANULARITY: Duration = Duration::from_secs(1);
+/// The window in which a probe sends at most one evaluation-error snapshot.
+const EVALUATION_ERROR_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
+/// The rate limiters of a live debugging config's probe.
+///
+/// They live in the config's slot of the sidecar's shared arena, so that every process limits
+/// the probe together; in process-local limiters when that slot cannot be opened; or nowhere
+/// when the sidecar assigned no slot, which leaves the probe unlimited.
 pub struct MaybeShmLimiter(Option<Limiter>);
 
 enum Limiter {
-    Local(LocalLimiter),
-    Shm(ShmLimiter<()>),
+    Local(LocalLimiter, ProbeLimiterData),
+    Shm(ShmLimiter<ProbeLimiterData>),
 }
 
 impl MaybeShmLimiter {
+    /// Opens the limiters of the slot at `index` of the shared arena; 0 is no slot.
     pub fn open(index: u32) -> Self {
         MaybeShmLimiter(if index == 0 {
             None
@@ -420,15 +428,35 @@ impl MaybeShmLimiter {
                     .probes
                     .get(index)
                     .map(Limiter::Shm)
-                    .unwrap_or_else(|| Limiter::Local(LocalLimiter::default())),
+                    .unwrap_or_else(|| {
+                        Limiter::Local(LocalLimiter::default(), ProbeLimiterData::default())
+                    }),
             )
         })
     }
 
+    /// Admits one of `limit` snapshots of the probe per second.
     pub fn inc(&self, limit: u32) -> bool {
         match &self.0 {
-            Some(Limiter::Local(limiter)) => limiter.inc(limit, SHM_LIMITER_GRANULARITY),
+            Some(Limiter::Local(limiter, _)) => limiter.inc(limit, SHM_LIMITER_GRANULARITY),
             Some(Limiter::Shm(limiter)) => limiter.inc(limit, SHM_LIMITER_GRANULARITY),
+            None => true,
+        }
+    }
+
+    /// Admits at most one evaluation-error snapshot of the probe per
+    /// `EVALUATION_ERROR_SNAPSHOT_INTERVAL`.
+    pub fn inc_evaluation_error(&self) -> bool {
+        match &self.0 {
+            Some(Limiter::Local(_, data)) => data
+                .evaluation_errors
+                .inc(1, EVALUATION_ERROR_SNAPSHOT_INTERVAL),
+            Some(Limiter::Shm(limiter)) => limiter
+                .with_data(|data| {
+                    data.evaluation_errors
+                        .inc(1, EVALUATION_ERROR_SNAPSHOT_INTERVAL)
+                })
+                .unwrap_or(false),
             None => true,
         }
     }
@@ -437,6 +465,13 @@ impl MaybeShmLimiter {
 #[no_mangle]
 pub extern "C" fn ddog_shm_limiter_inc(limiter: &MaybeShmLimiter, limit: u32) -> bool {
     limiter.inc(limit)
+}
+
+/// Admits at most one evaluation-error snapshot of the probe per 5 minutes, across the processes
+/// sharing its slot.
+#[no_mangle]
+pub extern "C" fn ddog_shm_limiter_inc_evaluation_error(limiter: &MaybeShmLimiter) -> bool {
+    limiter.inc_evaluation_error()
 }
 
 #[no_mangle]
@@ -478,7 +513,7 @@ mod tests {
         }
 
         datadog_sidecar::use_thread_sidecar_shm_namespace(Some(std::process::id()));
-        let mut old = ShmLimiterMemory::<()>::create(shm_limiter_path()).unwrap();
+        let mut old = ProbeLimiterMemory::create(shm_limiter_path()).unwrap();
         let old_slot = old.alloc().unwrap();
         let reader = MaybeShmLimiter::open(old_slot.index());
         for _ in 0..10 {
@@ -507,7 +542,7 @@ mod tests {
         let other_master = std::process::id() | (1 << 31);
         datadog_sidecar::use_thread_sidecar_shm_namespace(Some(other_master));
         ddog_sidecar_reconnect_readers(Some(&cache), None, None, None);
-        let mut new = ShmLimiterMemory::<()>::create(shm_limiter_path()).unwrap();
+        let mut new = ProbeLimiterMemory::create(shm_limiter_path()).unwrap();
         let new_slot = new.alloc().unwrap();
         assert_eq!(old_slot.index(), new_slot.index());
         let reader = MaybeShmLimiter::open(new_slot.index());
@@ -530,5 +565,47 @@ mod tests {
         ddog_sidecar_reconnect_readers(Some(&cache), None, None, None);
         assert!(!new.is_retired());
         assert!(new_telemetry.write(&bincode::serialize(&sent).unwrap()));
+    }
+
+    #[test]
+    fn the_evaluation_error_budget_is_shared_per_slot_and_local_when_the_slot_cannot_be_opened() {
+        const CHILD: &str = "DD_TEST_PHP_EVALUATION_ERROR_BUDGET";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "sidecar::tests::the_evaluation_error_budget_is_shared_per_slot_and_local_when_the_slot_cannot_be_opened",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
+
+        datadog_sidecar::use_thread_sidecar_shm_namespace(Some(std::process::id()));
+        let unlimited = MaybeShmLimiter::open(0);
+        assert!(unlimited.inc_evaluation_error());
+        assert!(
+            unlimited.inc_evaluation_error(),
+            "a probe without a slot is not limited"
+        );
+
+        // No arena exists in this namespace yet, so the slot cannot be opened.
+        let local = MaybeShmLimiter::open(1);
+        assert!(local.inc_evaluation_error());
+        assert!(!local.inc_evaluation_error());
+        assert!(local.inc(1), "the snapshot budget is separate");
+
+        let mut arena = ProbeLimiterMemory::create(shm_limiter_path()).unwrap();
+        let slot = arena.alloc_with(ProbeLimiterData::reset).unwrap();
+        let first = MaybeShmLimiter::open(slot.index());
+        let second = MaybeShmLimiter::open(slot.index());
+        assert!(first.inc_evaluation_error());
+        assert!(
+            !second.inc_evaluation_error(),
+            "the readers of a slot share its budget"
+        );
+        assert!(second.inc(1), "the snapshot budget is separate");
     }
 }

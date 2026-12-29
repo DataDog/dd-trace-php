@@ -320,6 +320,8 @@ typedef struct {
     zend_string *scope;
     zend_string *file;
     zend_string *probe_id;
+    /* The probe's rate limiters, shared by the processes connected to the same sidecar. */
+    const ddog_MaybeShmLimiter *limiter;
     /* Line probes only: one line hook per where.lines entry, each holding a reference, plus the one active_live_debugger_line_probes holds. */
     uint32_t refs;
     uint32_t line_hook_count;
@@ -396,9 +398,10 @@ static void dd_probe_resolved(void *data, bool found) {
     dd_probe_send_status(def);
 }
 
-static void dd_probe_def_init(const ddog_Probe *probe, dd_probe_def *def) {
+static void dd_probe_def_init(const ddog_Probe *probe, const ddog_MaybeShmLimiter *limiter, dd_probe_def *def) {
     def->probe = *probe;
     def->probe_id = dd_CharSlice_to_zend_string(probe->id);
+    def->limiter = limiter;
     def->file = NULL;
     def->function = NULL;
     def->scope = NULL;
@@ -408,8 +411,8 @@ static void dd_probe_def_init(const ddog_Probe *probe, dd_probe_def *def) {
     def->line_hook_ids = NULL;
 }
 
-static int64_t dd_init_live_debugger_probe(const ddog_Probe *probe, dd_probe_def *def, zai_hook_begin begin, zai_hook_end end, void (*def_dtor)(void *), size_t dynamic) {
-    dd_probe_def_init(probe, def);
+static int64_t dd_init_live_debugger_probe(const ddog_Probe *probe, const ddog_MaybeShmLimiter *limiter, dd_probe_def *def, zai_hook_begin begin, zai_hook_end end, void (*def_dtor)(void *), size_t dynamic) {
+    dd_probe_def_init(probe, limiter, def);
 
     const ddog_ProbeTarget *target = &probe->target;
     if (target->type_name.len) {
@@ -513,14 +516,18 @@ static void dd_span_probe_end(zend_ulong invocation, zend_execute_data *execute_
     }
 }
 
-static int64_t dd_set_span_probe(const ddog_Probe *probe) {
+static int64_t dd_set_span_probe(const ddog_Probe *probe, const ddog_MaybeShmLimiter *limiter) {
     dd_probe_def *def = emalloc(sizeof(*def));
-    return dd_init_live_debugger_probe(probe, def, dd_span_probe_begin, dd_span_probe_end, dd_probe_dtor, sizeof(dd_span_probe_dynamic));
+    return dd_init_live_debugger_probe(probe, limiter, def, dd_span_probe_begin, dd_span_probe_end, dd_probe_dtor, sizeof(dd_span_probe_dynamic));
 }
 
-static void dd_submit_probe_eval_error_snapshot(const ddog_Probe *probe, ddog_Vec_SnapshotEvaluationError *error) {
+static void dd_submit_probe_eval_error_snapshot(dd_probe_def *def, ddog_Vec_SnapshotEvaluationError *error) {
+    if (!ddog_shm_limiter_inc_evaluation_error(def->limiter)) {
+        ddog_evaluation_error_drop(error);
+        return;
+    }
     zend_string *service_name = ddtrace_active_service_name();
-    ddog_DebuggerPayload *snapshot = ddog_evaluation_error_snapshot(probe,
+    ddog_DebuggerPayload *snapshot = ddog_evaluation_error_snapshot(&def->probe,
                                                                     (ddog_CharSlice){ .ptr = ZSTR_VAL(service_name), .len = ZSTR_LEN(service_name) },
                                                                     DDOG_CHARSLICE_C("php"),
                                                                     error,
@@ -557,7 +564,7 @@ static void dd_span_decoration_apply(dd_probe_def *def, zend_execute_data *execu
         if (spanTag->next_condition) {
             ddog_ConditionEvaluationResult result = dd_eval_condition(*(condition++), execute_data, retval);
             if (result.tag == DDOG_CONDITION_EVALUATION_RESULT_ERROR) {
-                dd_submit_probe_eval_error_snapshot(&def->probe, result.error);
+                dd_submit_probe_eval_error_snapshot(def, result.error);
                 condition_result = false;
             } else {
                 condition_result = result.tag == DDOG_CONDITION_EVALUATION_RESULT_SUCCESS;
@@ -606,7 +613,7 @@ static bool dd_span_decoration_begin(zend_ulong invocation, zend_execute_data *e
     return true;
 }
 
-static int64_t dd_set_span_decoration(const ddog_Probe *probe) {
+static int64_t dd_set_span_decoration(const ddog_Probe *probe, const ddog_MaybeShmLimiter *limiter) {
     dd_probe_def *def = emalloc(sizeof(*def));
 
     zai_hook_begin begin = NULL;
@@ -616,13 +623,8 @@ static int64_t dd_set_span_decoration(const ddog_Probe *probe) {
     } else {
         end = dd_span_decoration_end;
     }
-    return dd_init_live_debugger_probe(probe, def, begin, end, dd_probe_dtor, 0);
+    return dd_init_live_debugger_probe(probe, limiter, def, begin, end, dd_probe_dtor, 0);
 }
-
-typedef struct {
-    dd_probe_def parent;
-    const ddog_MaybeShmLimiter *limiter;
-} dd_log_probe_def;
 
 typedef struct {
     bool rejected;
@@ -631,17 +633,17 @@ typedef struct {
     dd_capture_arena capture_arena;
 } dd_log_probe_dyn;
 
-static bool dd_log_probe_eval_condition(dd_log_probe_def *def, zend_execute_data *execute_data, zval *retval) {
-    if (dd_probe_file_mismatch(&def->parent, execute_data)) {
+static bool dd_log_probe_eval_condition(dd_probe_def *def, zend_execute_data *execute_data, zval *retval) {
+    if (dd_probe_file_mismatch(def, execute_data)) {
         return false;
     }
 
-    ddog_ConditionEvaluationResult condition = dd_eval_condition(def->parent.probe.probe.log.when, execute_data, retval);
+    ddog_ConditionEvaluationResult condition = dd_eval_condition(def->probe.probe.log.when, execute_data, retval);
     switch (condition.tag) {
         case DDOG_CONDITION_EVALUATION_RESULT_SUCCESS:
-            return ddog_shm_limiter_inc(def->limiter, def->parent.probe.probe.log.sampling_snapshots_per_second) && ddog_global_log_probe_limiter_inc(DATADOG_G(remote_config_state));
+            return ddog_shm_limiter_inc(def->limiter, def->probe.probe.log.sampling_snapshots_per_second) && ddog_global_log_probe_limiter_inc(DATADOG_G(remote_config_state));
         case DDOG_CONDITION_EVALUATION_RESULT_ERROR:
-            dd_submit_probe_eval_error_snapshot(&def->parent.probe, condition.error);
+            dd_submit_probe_eval_error_snapshot(def, condition.error);
             break;
         case DDOG_CONDITION_EVALUATION_RESULT_FAILURE:
             break;
@@ -649,13 +651,13 @@ static bool dd_log_probe_eval_condition(dd_log_probe_def *def, zend_execute_data
     return false;
 }
 
-static void dd_log_probe_ensure_payload(dd_log_probe_dyn *dyn, dd_log_probe_def *def, ddog_CharSlice *msg) {
+static void dd_log_probe_ensure_payload(dd_log_probe_dyn *dyn, dd_probe_def *def, ddog_CharSlice *msg) {
     if (dyn->payload) {
         ddog_update_payload_message(dyn->payload, *msg);
     } else {
         dyn->service = ddtrace_active_service_name();
         dyn->payload = ddog_create_log_probe_snapshot(
-            &def->parent.probe,
+            &def->probe,
             msg,
             dd_zend_string_to_CharSlice(dyn->service),
             DDOG_CHARSLICE_C("php"),
@@ -664,11 +666,11 @@ static void dd_log_probe_ensure_payload(dd_log_probe_dyn *dyn, dd_log_probe_def 
     }
 }
 
-static void dd_log_probe_capture_snapshot(ddog_DebuggerCapture *capture, dd_log_probe_def *def, zend_execute_data *execute_data) {
+static void dd_log_probe_capture_snapshot(ddog_DebuggerCapture *capture, dd_probe_def *def, zend_execute_data *execute_data) {
     if (!dd_uhook_frame_is_live(execute_data)) {
         return;
     }
-    const ddog_CaptureConfiguration *capture_config = def->parent.probe.probe.log.capture;
+    const ddog_CaptureConfiguration *capture_config = def->probe.probe.log.capture;
     HashTable *symbol_table = dd_uhook_symbol_table(execute_data);
     if (symbol_table) {
         // File scope shares the global symbol table; leave out $_SERVER and the other superglobals.
@@ -819,15 +821,15 @@ static void dd_probe_capture_stack(ddog_DebuggerPayload *payload, zend_execute_d
     }
 }
 
-static void dd_log_probe_add_capture_fields(ddog_DebuggerCapture *capture, dd_log_probe_def *def, zend_execute_data *execute_data, zval *retval) {
+static void dd_log_probe_add_capture_fields(ddog_DebuggerCapture *capture, dd_probe_def *def, zend_execute_data *execute_data, zval *retval) {
     struct eval_ctx ctx = {
         .frame = execute_data,
         .arena = NULL,
         .retval = retval,
     };
 
-    uintptr_t num = def->parent.probe.probe.log.capture_expressions_num;
-    const ddog_CaptureExpression *exprs = def->parent.probe.probe.log.capture_expressions;
+    uintptr_t num = def->probe.probe.log.capture_expressions_num;
+    const ddog_CaptureExpression *exprs = def->probe.probe.log.capture_expressions;
     for (uintptr_t i = 0; i < num; i++) {
         if (UNEXPECTED(DDTRACE_G(debugger_capture_timed_out))) {
             break;
@@ -892,11 +894,11 @@ static void dd_log_probe_discard(dd_log_probe_dyn *dyn) {
 }
 
 // Evaluates the message template into the payload, creating the payload if needed. The returned message must outlive the send.
-static zend_string *dd_log_probe_message(dd_log_probe_dyn *dyn, dd_log_probe_def *def, zend_execute_data *execute_data, zval *retval) {
+static zend_string *dd_log_probe_message(dd_log_probe_dyn *dyn, dd_probe_def *def, zend_execute_data *execute_data, zval *retval) {
     ddog_Vec_SnapshotEvaluationError *errors;
-    zend_string *result = dd_eval_string(def->parent.probe.probe.log.segments, def->parent.probe.probe.log.capture, execute_data, retval, &errors);
+    zend_string *result = dd_eval_string(def->probe.probe.log.segments, def->probe.probe.log.capture, execute_data, retval, &errors);
     if (errors) {
-        dd_submit_probe_eval_error_snapshot(&def->parent.probe, errors);
+        dd_submit_probe_eval_error_snapshot(def, errors);
     }
     ddog_CharSlice result_msg = dd_zend_string_to_CharSlice(result);
     dd_log_probe_ensure_payload(dyn, def, &result_msg);
@@ -917,29 +919,29 @@ static void dd_log_probe_send(dd_log_probe_dyn *dyn, zend_string *message) {
 
 static void dd_log_probe_end(zend_ulong invocation, zend_execute_data *execute_data, zval *retval, void *auxiliary, void *dynamic) {
     dd_log_probe_dyn *dyn = dynamic;
-    dd_log_probe_def *def = auxiliary;
+    dd_probe_def *def = auxiliary;
     UNUSED(invocation);
 
     if (dyn->rejected) {
         return;
     }
 
-    if (def->parent.removed) {
+    if (def->removed) {
         dd_log_probe_discard(dyn);
         return;
     }
 
     dd_start_debugger_timeout();
 
-    if (def->parent.probe.evaluate_at == DDOG_EVALUATE_AT_EXIT && !dd_log_probe_eval_condition(def, execute_data, retval)) {
+    if (def->probe.evaluate_at == DDOG_EVALUATE_AT_EXIT && !dd_log_probe_eval_condition(def, execute_data, retval)) {
         dd_stop_debugger_timeout();
         return;
     }
 
     zend_string *result = dd_log_probe_message(dyn, def, execute_data, retval);
 
-    bool capture_snapshot = def->parent.probe.probe.log.capture_snapshot;
-    bool capture_fields = def->parent.probe.evaluate_at == DDOG_EVALUATE_AT_EXIT && def->parent.probe.probe.log.capture_expressions_num > 0;
+    bool capture_snapshot = def->probe.probe.log.capture_snapshot;
+    bool capture_fields = def->probe.evaluate_at == DDOG_EVALUATE_AT_EXIT && def->probe.probe.log.capture_expressions_num > 0;
 
     bool already_snapshotted = dyn->capture_arena.arena;
     if (already_snapshotted) {
@@ -955,7 +957,7 @@ static void dd_log_probe_end(zend_ulong invocation, zend_execute_data *execute_d
                 dd_probe_capture_stack(dyn->payload, execute_data);
             }
             dd_log_probe_capture_snapshot(capture, def, execute_data);
-            const ddog_CaptureConfiguration *capture_config = def->parent.probe.probe.log.capture;
+            const ddog_CaptureConfiguration *capture_config = def->probe.probe.log.capture;
             ddog_CaptureValue capture_value = {0};
             ddtrace_create_capture_value(retval, &capture_value, capture_config, capture_config->max_reference_depth);
             ddog_snapshot_add_field(capture, DDOG_FIELD_TYPE_ARG, DDOG_CHARSLICE_C("@return"), capture_value);
@@ -1002,10 +1004,10 @@ static void dd_log_probe_end(zend_ulong invocation, zend_execute_data *execute_d
 
 static bool dd_log_probe_begin(zend_ulong invocation, zend_execute_data *execute_data, void *auxiliary, void *dynamic) {
     dd_log_probe_dyn *dyn = dynamic;
-    dd_log_probe_def *def = auxiliary;
+    dd_probe_def *def = auxiliary;
     UNUSED(invocation);
 
-    dd_probe_mark_active(&def->parent);
+    dd_probe_mark_active(def);
 
     zval retval;
     ZVAL_NULL(&retval);
@@ -1013,13 +1015,13 @@ static bool dd_log_probe_begin(zend_ulong invocation, zend_execute_data *execute
     dd_start_debugger_timeout();
 
     dyn->payload = NULL;
-    dyn->rejected = def->parent.probe.evaluate_at == DDOG_EVALUATE_AT_ENTRY && !dd_log_probe_eval_condition(def, execute_data, &retval);
+    dyn->rejected = def->probe.evaluate_at == DDOG_EVALUATE_AT_ENTRY && !dd_log_probe_eval_condition(def, execute_data, &retval);
     dyn->capture_arena = (dd_capture_arena){0};
 
-    if (!dyn->rejected && def->parent.probe.evaluate_at == DDOG_EVALUATE_AT_ENTRY) {
+    if (!dyn->rejected && def->probe.evaluate_at == DDOG_EVALUATE_AT_ENTRY) {
         dd_log_probe_ensure_payload(dyn, def, NULL);
-        bool capture_snapshot = def->parent.probe.probe.log.capture_snapshot;
-        bool capture_fields = def->parent.probe.probe.log.capture_expressions_num > 0;
+        bool capture_snapshot = def->probe.probe.log.capture_snapshot;
+        bool capture_fields = def->probe.probe.log.capture_expressions_num > 0;
         if (capture_snapshot || capture_fields) {
             DDTRACE_G(debugger_capture_arena) = (dd_capture_arena){.arena = zend_arena_create(65536), .ephemerals = NULL};
             ddog_DebuggerCapture *capture = ddog_snapshot_entry(dyn->payload);
@@ -1040,9 +1042,8 @@ static bool dd_log_probe_begin(zend_ulong invocation, zend_execute_data *execute
 }
 
 static int64_t dd_set_log_probe(const ddog_Probe *probe, const ddog_MaybeShmLimiter *limiter) {
-    dd_log_probe_def *def = emalloc(sizeof(*def));
-    def->limiter = limiter;
-    return dd_init_live_debugger_probe(probe, &def->parent, dd_log_probe_begin, dd_log_probe_end, dd_probe_dtor, sizeof(dd_log_probe_dyn));
+    dd_probe_def *def = emalloc(sizeof(*def));
+    return dd_init_live_debugger_probe(probe, limiter, def, dd_log_probe_begin, dd_log_probe_end, dd_probe_dtor, sizeof(dd_log_probe_dyn));
 }
 
 // retval is NULL at a line, where @return, @duration and @exception do not exist.
@@ -1055,7 +1056,7 @@ static void dd_metric_probe_emit(dd_probe_def *def, zend_execute_data *execute_d
 
     ddog_ValueEvaluationResult result = dd_eval_value(def->probe.probe.metric.value, execute_data, retval);
     if (result.tag == DDOG_VALUE_EVALUATION_RESULT_ERROR) {
-        dd_submit_probe_eval_error_snapshot(&def->probe, result.error);
+        dd_submit_probe_eval_error_snapshot(def, result.error);
         return;
     }
 
@@ -1114,7 +1115,7 @@ static bool dd_metric_probe_begin(zend_ulong invocation, zend_execute_data *exec
     return true;
 }
 
-static int64_t dd_set_metric_probe(const ddog_Probe *probe) {
+static int64_t dd_set_metric_probe(const ddog_Probe *probe, const ddog_MaybeShmLimiter *limiter) {
     dd_probe_def *def = emalloc(sizeof(*def));
 
     zai_hook_begin begin = NULL;
@@ -1124,7 +1125,7 @@ static int64_t dd_set_metric_probe(const ddog_Probe *probe) {
     } else {
         end = dd_metric_probe_end;
     }
-    return dd_init_live_debugger_probe(probe, def, begin, end, dd_probe_dtor, 0);
+    return dd_init_live_debugger_probe(probe, limiter, def, begin, end, dd_probe_dtor, 0);
 }
 
 static void dd_line_probe_resolved(void *data) {
@@ -1136,9 +1137,9 @@ static void dd_line_probe_resolved(void *data) {
     }
 }
 
-static void dd_line_log_capture(dd_log_probe_dyn *dyn, dd_log_probe_def *def, zend_execute_data *execute_data, uint32_t line, bool with_stack) {
-    bool capture_snapshot = def->parent.probe.probe.log.capture_snapshot;
-    bool capture_fields = def->parent.probe.probe.log.capture_expressions_num > 0;
+static void dd_line_log_capture(dd_log_probe_dyn *dyn, dd_probe_def *def, zend_execute_data *execute_data, uint32_t line, bool with_stack) {
+    bool capture_snapshot = def->probe.probe.log.capture_snapshot;
+    bool capture_fields = def->probe.probe.log.capture_expressions_num > 0;
     if (!capture_snapshot && !capture_fields) {
         return;
     }
@@ -1160,14 +1161,14 @@ static void dd_line_log_capture(dd_log_probe_dyn *dyn, dd_log_probe_def *def, ze
 static bool dd_line_log_probe_begin(zai_line_invocation *invocation, zend_execute_data *execute_data, const zend_op *opline, uint32_t line, void *auxiliary, void *dynamic) {
     UNUSED(invocation, opline, line);
     dd_line_probe_entry *entry = auxiliary;
-    dd_log_probe_def *def = (dd_log_probe_def *)entry->def;
+    dd_probe_def *def = entry->def;
     dd_log_probe_dyn *dyn = dynamic;
 
     if (!entry->at_begin) {
         return true; // evaluated after the line
     }
 
-    dd_probe_mark_active(&def->parent);
+    dd_probe_mark_active(def);
     dd_start_debugger_timeout();
 
     if (!dd_log_probe_eval_condition(def, execute_data, NULL)) {
@@ -1195,16 +1196,16 @@ static bool dd_line_log_probe_begin(zai_line_invocation *invocation, zend_execut
 static void dd_line_log_probe_end(zend_execute_data *execute_data, uint32_t line, void *auxiliary, void *dynamic) {
     UNUSED(line);
     dd_line_probe_entry *entry = auxiliary;
-    dd_log_probe_def *def = (dd_log_probe_def *)entry->def;
+    dd_probe_def *def = entry->def;
     dd_log_probe_dyn *dyn = dynamic;
 
-    if (def->parent.removed) {
+    if (def->removed) {
         dd_log_probe_discard(dyn);
         return;
     }
 
     if (!entry->at_begin) {
-        dd_probe_mark_active(&def->parent);
+        dd_probe_mark_active(def);
     }
     dd_start_debugger_timeout();
 
@@ -1336,8 +1337,8 @@ static int64_t dd_line_probe_fail(dd_probe_def *def) {
     return 0;
 }
 
-static int64_t dd_init_line_probe(const ddog_Probe *probe, dd_probe_def *def, const dd_line_probe_callbacks *callbacks) {
-    dd_probe_def_init(probe, def);
+static int64_t dd_init_line_probe(const ddog_Probe *probe, const ddog_MaybeShmLimiter *limiter, dd_probe_def *def, const dd_line_probe_callbacks *callbacks) {
+    dd_probe_def_init(probe, limiter, def);
 
     const ddog_ProbeTarget *target = &probe->target;
     if (target->type_name.len && !ddog_type_can_be_instrumented(DATADOG_G(remote_config_state), target->type_name)) {
@@ -1416,27 +1417,24 @@ static int64_t dd_set_probe(const ddog_Probe probe, const ddog_MaybeShmLimiter *
     if (!probe.target.method_name.len && probe.target.source_file.len && probe.target.lines_count) {
         switch (probe.probe.tag) {
             case DDOG_PROBE_TYPE_METRIC:
-                return dd_init_line_probe(&probe, emalloc(sizeof(dd_probe_def)), &dd_line_metric_callbacks);
-            case DDOG_PROBE_TYPE_LOG: {
-                dd_log_probe_def *def = emalloc(sizeof(*def));
-                def->limiter = limiter;
-                return dd_init_line_probe(&probe, &def->parent, &dd_line_log_callbacks);
-            }
+                return dd_init_line_probe(&probe, limiter, emalloc(sizeof(dd_probe_def)), &dd_line_metric_callbacks);
+            case DDOG_PROBE_TYPE_LOG:
+                return dd_init_line_probe(&probe, limiter, emalloc(sizeof(dd_probe_def)), &dd_line_log_callbacks);
             case DDOG_PROBE_TYPE_SPAN:
-                return dd_init_line_probe(&probe, emalloc(sizeof(dd_probe_def)), &dd_line_span_callbacks);
+                return dd_init_line_probe(&probe, limiter, emalloc(sizeof(dd_probe_def)), &dd_line_span_callbacks);
             case DDOG_PROBE_TYPE_SPAN_DECORATION:
-                return dd_init_line_probe(&probe, emalloc(sizeof(dd_probe_def)), &dd_line_span_decoration_callbacks);
+                return dd_init_line_probe(&probe, limiter, emalloc(sizeof(dd_probe_def)), &dd_line_span_decoration_callbacks);
         }
     } else {
         switch (probe.probe.tag) {
             case DDOG_PROBE_TYPE_METRIC:
-                return dd_set_metric_probe(&probe);
+                return dd_set_metric_probe(&probe, limiter);
             case DDOG_PROBE_TYPE_LOG:
                 return dd_set_log_probe(&probe, limiter);
             case DDOG_PROBE_TYPE_SPAN:
-                return dd_set_span_probe(&probe);
+                return dd_set_span_probe(&probe, limiter);
             case DDOG_PROBE_TYPE_SPAN_DECORATION:
-                return dd_set_span_decoration(&probe);
+                return dd_set_span_decoration(&probe, limiter);
         }
     }
     return 0;
