@@ -50,6 +50,12 @@ fi
 curl_multi_test=ext/curl/tests/curl_basic_017.phpt
 if [[ ${PHP_MAJOR_MINOR} =~ ^7\.[0-3]$ && -f $curl_multi_test ]]; then
   cp "${CI_PROJECT_DIR}/.gitlab/patches/php-7-curl_basic_017_held_write.phpt" ext/curl/tests/curl_basic_017_held_write.phpt
+  # The responder sends that body in two writes, so other handles' data could land
+  # in between. php-src dropped the test instead: https://github.com/php/php-src/commit/959c84b249
+  curl_patch="${CI_PROJECT_DIR}/.gitlab/patches/php-7-curl-responder-single-write.patch"
+  if ! patch -p1 --reverse --force --dry-run --fuzz=0 < "$curl_patch" > /dev/null; then
+    patch -p1 --forward --fuzz=0 < "$curl_patch"
+  fi
 fi
 
 if [[ ${PHP_MAJOR_MINOR} == 8.* ]]; then
