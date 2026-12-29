@@ -786,7 +786,11 @@ typedef struct ddog_LogProbe {
   const struct ddog_ProbeCondition *when;
   const struct ddog_CaptureConfiguration *capture;
   bool capture_snapshot;
-  uint32_t sampling_snapshots_per_second;
+  /**
+   * The probe's snapshot rate limit, in snapshots per second. A fractional rate below 1
+   * allows one snapshot per `1 / rate` seconds.
+   */
+  double sampling_snapshots_per_second;
   const struct ddog_CaptureExpression *capture_expressions;
   uintptr_t capture_expressions_num;
 } ddog_LogProbe;
@@ -1192,7 +1196,10 @@ typedef struct ddog_ServiceConfiguration {
   ddog_CharSlice id;
   struct ddog_FilterList allow;
   struct ddog_FilterList deny;
-  uint32_t sampling_snapshots_per_second;
+  /**
+   * The service's snapshot rate limit, in snapshots per second, which may be fractional.
+   */
+  double sampling_snapshots_per_second;
 } ddog_ServiceConfiguration;
 
 typedef enum ddog_LiveDebuggingData_Tag {

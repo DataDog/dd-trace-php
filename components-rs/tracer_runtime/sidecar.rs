@@ -401,8 +401,6 @@ pub extern "C" fn ddog_sidecar_watch_process(
     MaybeError::None
 }
 
-const SHM_LIMITER_GRANULARITY: Duration = Duration::from_secs(1);
-
 pub struct MaybeShmLimiter(Option<Limiter>);
 
 enum Limiter {
@@ -425,18 +423,23 @@ impl MaybeShmLimiter {
         })
     }
 
-    pub fn inc(&self, limit: u32) -> bool {
+    /// Try to consume one admission at `admissions_per_second`, which may be fractional.
+    pub fn inc(&self, admissions_per_second: f64) -> bool {
         match &self.0 {
-            Some(Limiter::Local(limiter)) => limiter.inc(limit, SHM_LIMITER_GRANULARITY),
-            Some(Limiter::Shm(limiter)) => limiter.inc(limit, SHM_LIMITER_GRANULARITY),
+            Some(Limiter::Local(limiter)) => limiter.inc_at_rate(admissions_per_second),
+            Some(Limiter::Shm(limiter)) => limiter.inc_at_rate(admissions_per_second),
             None => true,
         }
     }
 }
 
+/// Try to consume one admission at `admissions_per_second`, which may be fractional.
 #[no_mangle]
-pub extern "C" fn ddog_shm_limiter_inc(limiter: &MaybeShmLimiter, limit: u32) -> bool {
-    limiter.inc(limit)
+pub extern "C" fn ddog_shm_limiter_inc(
+    limiter: &MaybeShmLimiter,
+    admissions_per_second: f64,
+) -> bool {
+    limiter.inc(admissions_per_second)
 }
 
 #[no_mangle]
@@ -482,9 +485,9 @@ mod tests {
         let old_slot = old.alloc().unwrap();
         let reader = MaybeShmLimiter::open(old_slot.index());
         for _ in 0..10 {
-            assert!(reader.inc(10));
+            assert!(reader.inc(10.0));
         }
-        assert!(!reader.inc(1));
+        assert!(!reader.inc(1.0));
 
         let service = CharSlice::from("thread-promotion");
         let env = CharSlice::from("test");
@@ -511,8 +514,8 @@ mod tests {
         let new_slot = new.alloc().unwrap();
         assert_eq!(old_slot.index(), new_slot.index());
         let reader = MaybeShmLimiter::open(new_slot.index());
-        assert!(reader.inc(1), "the new arena has not been used yet");
-        assert!(new_slot.rate(SHM_LIMITER_GRANULARITY) > 0.);
+        assert!(reader.inc(1.0), "the new arena has not been used yet");
+        assert!(new_slot.rate(Duration::from_secs(1)) > 0.);
         assert!(!old.is_retired());
         // Keep the last acknowledgement until the new sidecar publishes its state.
         assert!(unsafe { ddog_sidecar_telemetry_config_sent(&mut cache, service, env) });
