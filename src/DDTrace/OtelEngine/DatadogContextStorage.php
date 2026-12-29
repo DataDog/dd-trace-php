@@ -160,16 +160,20 @@ final class DatadogContextStorage implements ContextStorageInterface, ExecutionC
             return $this->activeHead;
         }
 
-        $key = Fiber::getCurrent() ?? $this;
-        if (isset($this->heads[$key])) {
-            return $this->heads[$key];
+        $fiber = Fiber::getCurrent();
+        if ($fiber === null) {
+            return $this->mainHead;
+        }
+
+        if (isset($this->heads[$fiber])) {
+            return $this->heads[$fiber];
         }
 
         if (!$create) {
             return $this->mainHead;
         }
 
-        return $this->heads[$key] = self::createHead();
+        return $this->heads[$fiber] = self::createHead();
     }
 
     private function publishActiveContext(object $head): void

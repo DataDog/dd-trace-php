@@ -195,14 +195,25 @@ final class DatadogExporter implements SpanExporterInterface
         $rootVersion = $meta['rootVersion'] ?? '';
         $defaultType = \PHP_SAPI === 'cli' ? 'cli' : 'web';
 
-        // Pass 1: resolve span inheritance map (parent service/type/env/version) and collect _dd.p.* tags.
+        $spanAttrsList = $meta['spanAttrs'] ?? null;
+
+        // Pass 1: index spans + pre-cached attribute arrays and detect whether any span overrides span.type.
         $spanById = [];
-        foreach ($spans as $span) {
-            $spanById[$span->getContext()->getSpanId()] = $span;
+        $attrsById = [];
+        $hasAnySpanType = false;
+        foreach ($spans as $idx => $span) {
+            $sid = $span->getContext()->getSpanId();
+            $spanById[$sid] = $span;
+            $a = ($spanAttrsList !== null && isset($spanAttrsList[$idx]))
+                ? $spanAttrsList[$idx]
+                : $span->getAttributes()->toArray();
+            $attrsById[$sid] = $a;
+            if (!$hasAnySpanType && isset($a['span.type']) && \is_scalar($a['span.type']) && (string) $a['span.type'] !== '') {
+                $hasAnySpanType = true;
+            }
         }
 
         // Resolve local root service/type/env/version first so children inherit consistently.
-        $resolvedService = [];
         $resolvedType = [];
         $ddServiceConfig = \function_exists('dd_trace_env_config') ? \dd_trace_env_config('DD_SERVICE') : '';
         if (!\is_string($ddServiceConfig)) {
@@ -210,10 +221,14 @@ final class DatadogExporter implements SpanExporterInterface
         }
 
         $rootService = $meta['rootService'] ?? '';
+        $rootResAttrs = [];
         if (isset($spanById[$localRootSpanId])) {
             $rootSpan = $spanById[$localRootSpanId];
-            $rootAttrs = $rootSpan->getAttributes()->toArray();
+            $rootAttrs = $attrsById[$localRootSpanId];
             $rootResAttrs = $rootSpan->getResource()->getAttributes()->toArray();
+            if (!$hasAnySpanType && isset($rootResAttrs['span.type']) && \is_scalar($rootResAttrs['span.type']) && (string) $rootResAttrs['span.type'] !== '') {
+                $hasAnySpanType = true;
+            }
             $rootService = self::resolveSpanService($rootAttrs, $rootResAttrs, $ddServiceConfig, '');
             if ($rootEnv === '') {
                 $rootEnv = self::resolveEnvFromAttrs($rootAttrs, $rootResAttrs);
@@ -223,32 +238,33 @@ final class DatadogExporter implements SpanExporterInterface
             }
         }
 
-        // Pre-resolve span.type top-down (spans arrive in completion order, children before parents).
-        $resolveType = static function (string $sid) use (&$resolveType, &$resolvedType, $spanById, $localRootSpanId, $defaultType): string {
-            if (isset($resolvedType[$sid])) {
-                return $resolvedType[$sid];
-            }
-            if (!isset($spanById[$sid])) {
-                return $defaultType;
-            }
-            $sp = $spanById[$sid];
-            $attrs = $sp->getAttributes()->toArray();
-            $res = ($sid === $localRootSpanId) ? $sp->getResource()->getAttributes()->toArray() : [];
-            if (isset($attrs['span.type']) && \is_scalar($attrs['span.type']) && (string) $attrs['span.type'] !== '') {
-                return $resolvedType[$sid] = (string) $attrs['span.type'];
-            }
-            if (isset($res['span.type']) && \is_scalar($res['span.type']) && (string) $res['span.type'] !== '') {
-                return $resolvedType[$sid] = (string) $res['span.type'];
-            }
-            $pCtx = $sp->getParentContext();
-            if ($pCtx->isValid()) {
-                $pid = $pCtx->getSpanId();
-                if ($pid !== $sid && isset($spanById[$pid])) {
-                    return $resolvedType[$sid] = $resolveType($pid);
+        // Only allocate recursive span.type resolution when at least one span/resource sets span.type.
+        $resolveType = null;
+        if ($hasAnySpanType) {
+            $resolveType = static function (string $sid) use (&$resolveType, &$resolvedType, $spanById, $attrsById, $rootResAttrs, $localRootSpanId, $defaultType): string {
+                if (isset($resolvedType[$sid])) {
+                    return $resolvedType[$sid];
                 }
-            }
-            return $resolvedType[$sid] = $defaultType;
-        };
+                if (!isset($spanById[$sid])) {
+                    return $defaultType;
+                }
+                $attrs = $attrsById[$sid];
+                if (isset($attrs['span.type']) && \is_scalar($attrs['span.type']) && (string) $attrs['span.type'] !== '') {
+                    return $resolvedType[$sid] = (string) $attrs['span.type'];
+                }
+                if ($sid === $localRootSpanId && isset($rootResAttrs['span.type']) && \is_scalar($rootResAttrs['span.type']) && (string) $rootResAttrs['span.type'] !== '') {
+                    return $resolvedType[$sid] = (string) $rootResAttrs['span.type'];
+                }
+                $pCtx = $spanById[$sid]->getParentContext();
+                if ($pCtx->isValid()) {
+                    $pid = $pCtx->getSpanId();
+                    if ($pid !== $sid && isset($spanById[$pid])) {
+                        return $resolvedType[$sid] = $resolveType($pid);
+                    }
+                }
+                return $resolvedType[$sid] = $defaultType;
+            };
+        }
 
         $encodedSpans = [];
         foreach ($spans as $span) {
@@ -259,17 +275,16 @@ final class DatadogExporter implements SpanExporterInterface
             $isLocalRoot = ($spanId === $localRootSpanId);
             $isTraceRoot = $isLocalRoot && !$parentCtx->isValid();
 
-            $rawAttrs = $span->getAttributes()->toArray();
-            $resAttrs = $isLocalRoot ? $span->getResource()->getAttributes()->toArray() : [];
+            $rawAttrs = $attrsById[$spanId];
+            $resAttrs = $isLocalRoot ? $rootResAttrs : [];
 
             $service = self::resolveSpanService($rawAttrs, $resAttrs, $ddServiceConfig, $rootService);
-            $resolvedService[$spanId] = $service;
             $manualServiceOverride = isset($rawAttrs['service.name'])
                 && \is_string($rawAttrs['service.name'])
                 && $rawAttrs['service.name'] !== ''
                 && $rawAttrs['service.name'] !== ($isLocalRoot ? $ddServiceConfig : $rootService);
 
-            $spanType = $resolveType($spanId);
+            $spanType = $resolveType !== null ? $resolveType($spanId) : $defaultType;
 
             // Span kind: attribute override takes precedence (matching Span.php:406-414).
             $ddSpanKind = OtelMapping::DD_SPAN_KIND_MAP[$span->getKind()] ?? 1;
@@ -284,25 +299,29 @@ final class DatadogExporter implements SpanExporterInterface
                 }
             }
 
-            // Operation name: operation.name attribute (lowercased) > Convention::defaultOperationName
-            $opName = OtelMapping::operationName(
-                $span->getKind(),
-                $rawAttrs,
-                $span->getName(),
-            );
+            // Operation name: fast-path when onEnding() already populated operation.name
+            if (isset($rawAttrs['operation.name']) && \is_string($rawAttrs['operation.name']) && $rawAttrs['operation.name'] !== '') {
+                $opName = $rawAttrs['operation.name'];
+            } else {
+                $opName = OtelMapping::operationName(
+                    $span->getKind(),
+                    $rawAttrs,
+                    $span->getName(),
+                );
+            }
 
             // Resource: resource.name attribute > OTel span name (matching SpanBuilder.php:256 & Span.php:518)
             $resource = $span->getName();
             if (isset($rawAttrs['resource.name']) && \is_scalar($rawAttrs['resource.name']) && (string) $rawAttrs['resource.name'] !== '') {
                 $resource = (string) $rawAttrs['resource.name'];
-            } elseif (isset($resAttrs['resource.name']) && \is_scalar($resAttrs['resource.name']) && (string) $resAttrs['resource.name'] !== '') {
+            } elseif ($isLocalRoot && isset($resAttrs['resource.name']) && \is_scalar($resAttrs['resource.name']) && (string) $resAttrs['resource.name'] !== '') {
                 $resource = (string) $resAttrs['resource.name'];
             }
 
             $component = null;
             if (isset($rawAttrs['component']) && \is_scalar($rawAttrs['component']) && (string) $rawAttrs['component'] !== '') {
                 $component = (string) $rawAttrs['component'];
-            } elseif (isset($resAttrs['component']) && \is_scalar($resAttrs['component']) && (string) $resAttrs['component'] !== '') {
+            } elseif ($isLocalRoot && isset($resAttrs['component']) && \is_scalar($resAttrs['component']) && (string) $resAttrs['component'] !== '') {
                 $component = (string) $resAttrs['component'];
             }
 
@@ -318,8 +337,8 @@ final class DatadogExporter implements SpanExporterInterface
                     if ($rv === null || isset(self::PROPERTY_ATTR_KEYS[$rk])) {
                         continue;
                     }
-                    if (\str_starts_with((string) $rk, '_dd.p.')) {
-                        $propagatedTags[(string) $rk] = (string) $rv;
+                    if (\is_string($rk) && $rk !== '' && $rk[0] === '_' && \str_starts_with($rk, '_dd.p.')) {
+                        $propagatedTags[$rk] = (string) $rv;
                         continue;
                     }
                     if (!\array_key_exists($rk, $rawAttrs)) {
@@ -348,9 +367,9 @@ final class DatadogExporter implements SpanExporterInterface
                 if (isset(self::PROPERTY_ATTR_KEYS[$k])) {
                     continue;
                 }
-                if (\str_starts_with((string) $k, '_dd.p.')) {
+                if (\is_string($k) && $k !== '' && $k[0] === '_' && \str_starts_with($k, '_dd.p.')) {
                     if ($k !== '_dd.p.dm' && $k !== '_dd.p.tid') {
-                        $propagatedTags[(string) $k] = (string) $v;
+                        $propagatedTags[$k] = (string) $v;
                     }
                     continue;
                 }
@@ -369,16 +388,19 @@ final class DatadogExporter implements SpanExporterInterface
 
             // Events + exception stack propagation (matching Span.php:496-505)
             $encodedEvents = [];
-            foreach ($span->getEvents() as $event) {
-                $evAttrs = $event->getAttributes()->toArray();
-                if ($event->getName() === 'exception' && !isset($cleanAttrs['error.stack']) && isset($evAttrs['exception.stacktrace']) && \is_string($evAttrs['exception.stacktrace'])) {
-                    $cleanAttrs['error.stack'] = $evAttrs['exception.stacktrace'];
+            $events = $span->getEvents();
+            if ($events !== []) {
+                foreach ($events as $event) {
+                    $evAttrs = $event->getAttributes()->toArray();
+                    if ($event->getName() === 'exception' && !isset($cleanAttrs['error.stack']) && isset($evAttrs['exception.stacktrace']) && \is_string($evAttrs['exception.stacktrace'])) {
+                        $cleanAttrs['error.stack'] = $evAttrs['exception.stacktrace'];
+                    }
+                    $encodedEvents[] = [
+                        'name' => $event->getName(),
+                        'time_unix_nano' => $event->getEpochNanos(),
+                        'attributes' => $evAttrs,
+                    ];
                 }
-                $encodedEvents[] = [
-                    'name' => $event->getName(),
-                    'time_unix_nano' => $event->getEpochNanos(),
-                    'attributes' => $evAttrs,
-                ];
             }
 
             // Status -> error flag + error.message (matching Span.php:543-549)
@@ -398,21 +420,24 @@ final class DatadogExporter implements SpanExporterInterface
 
             // Links (matching Span.php:688-702)
             $encodedLinks = [];
-            foreach ($span->getLinks() as $link) {
-                $linkCtx = $link->getSpanContext();
-                if (!$linkCtx->isValid()) {
-                    continue;
+            $links = $span->getLinks();
+            if ($links !== []) {
+                foreach ($links as $link) {
+                    $linkCtx = $link->getSpanContext();
+                    if (!$linkCtx->isValid()) {
+                        continue;
+                    }
+                    $linkEntry = [
+                        'trace_id' => $linkCtx->getTraceId(),
+                        'span_id' => $linkCtx->getSpanId(),
+                        'attributes' => $link->getAttributes()->toArray(),
+                    ];
+                    $ts = $linkCtx->getTraceState();
+                    if ($ts !== null && (string) $ts !== '') {
+                        $linkEntry['tracestate'] = (string) $ts;
+                    }
+                    $encodedLinks[] = $linkEntry;
                 }
-                $linkEntry = [
-                    'trace_id' => $linkCtx->getTraceId(),
-                    'span_id' => $linkCtx->getSpanId(),
-                    'attributes' => $link->getAttributes()->toArray(),
-                ];
-                $ts = $linkCtx->getTraceState();
-                if ($ts !== null && (string) $ts !== '') {
-                    $linkEntry['tracestate'] = (string) $ts;
-                }
-                $encodedLinks[] = $linkEntry;
             }
 
             $startNs = $span->getStartEpochNanos();

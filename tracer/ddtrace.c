@@ -255,6 +255,10 @@ void ddtrace_ginit(zend_datadog_globals *ddtrace_globals) {
     zai_line_hook_ginit();
     ddtrace_routing_cache_ginit(&ddtrace_globals->ddtrace.rcache);
     ddtrace_normalized_route_cache_ginit(&ddtrace_globals->ddtrace.nrcache_participant);
+    ddtrace_globals->ddtrace.otel_resource_cache_pid = 0;
+    ddtrace_globals->ddtrace.otel_resource_cache_key = NULL;
+    ddtrace_globals->ddtrace.otel_resource_cache_val = NULL;
+    ddtrace_globals->ddtrace.otel_resource_cache_val_len = 0;
 }
 
 void ddtrace_gshutdown(zend_datadog_globals *datadog_globals) {
@@ -266,6 +270,16 @@ void ddtrace_gshutdown(zend_datadog_globals *datadog_globals) {
     }
     ddtrace_routing_cache_gshutdown(&datadog_globals->ddtrace.rcache);
     ddtrace_normalized_route_cache_gshutdown(&datadog_globals->ddtrace.nrcache_participant);
+    if (datadog_globals->ddtrace.otel_resource_cache_key) {
+        free(datadog_globals->ddtrace.otel_resource_cache_key);
+        datadog_globals->ddtrace.otel_resource_cache_key = NULL;
+    }
+    if (datadog_globals->ddtrace.otel_resource_cache_val) {
+        free(datadog_globals->ddtrace.otel_resource_cache_val);
+        datadog_globals->ddtrace.otel_resource_cache_val = NULL;
+    }
+    datadog_globals->ddtrace.otel_resource_cache_val_len = 0;
+    datadog_globals->ddtrace.otel_resource_cache_pid = 0;
 }
 
 

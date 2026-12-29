@@ -158,6 +158,12 @@ typedef struct {
         uint64_t payload_limit;
     } ffe_submission_drops;
 
+    /* Per-worker OTel-SDK engine static ResourceInfo JSON cache (invalidated on PID/key change). */
+    pid_t otel_resource_cache_pid;
+    char *otel_resource_cache_key;
+    char *otel_resource_cache_val;
+    size_t otel_resource_cache_val_len;
+
 } ddtrace_globals;
 
 #define DDTRACE_G(v) (DATADOG_G(ddtrace).v)

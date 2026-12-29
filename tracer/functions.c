@@ -1466,6 +1466,56 @@ PHP_FUNCTION(DDTrace_Internal_get_otel_profiling_context) {
     add_assoc_stringl(return_value, "local_root_span_id", buf, (size_t)len);
 }
 
+PHP_FUNCTION(DDTrace_Internal_otel_resource_cache) {
+    zend_string *key = NULL;
+    zend_string *value = NULL;
+
+    ZEND_PARSE_PARAMETERS_START(1, 2)
+        Z_PARAM_STR(key)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_STR_OR_NULL(value)
+    ZEND_PARSE_PARAMETERS_END();
+
+    pid_t pid = getpid();
+
+    if (value != NULL) {
+        if (DDTRACE_G(otel_resource_cache_key)) {
+            free(DDTRACE_G(otel_resource_cache_key));
+            DDTRACE_G(otel_resource_cache_key) = NULL;
+        }
+        if (DDTRACE_G(otel_resource_cache_val)) {
+            free(DDTRACE_G(otel_resource_cache_val));
+            DDTRACE_G(otel_resource_cache_val) = NULL;
+        }
+        DDTRACE_G(otel_resource_cache_val_len) = 0;
+
+        char *kcopy = malloc(ZSTR_LEN(key) + 1);
+        char *vcopy = malloc(ZSTR_LEN(value) + 1);
+        if (kcopy && vcopy) {
+            memcpy(kcopy, ZSTR_VAL(key), ZSTR_LEN(key) + 1);
+            memcpy(vcopy, ZSTR_VAL(value), ZSTR_LEN(value) + 1);
+            DDTRACE_G(otel_resource_cache_pid) = pid;
+            DDTRACE_G(otel_resource_cache_key) = kcopy;
+            DDTRACE_G(otel_resource_cache_val) = vcopy;
+            DDTRACE_G(otel_resource_cache_val_len) = ZSTR_LEN(value);
+        } else {
+            free(kcopy);
+            free(vcopy);
+        }
+        RETURN_STR_COPY(value);
+    }
+
+    if (DDTRACE_G(otel_resource_cache_pid) == pid
+        && DDTRACE_G(otel_resource_cache_key) != NULL
+        && DDTRACE_G(otel_resource_cache_val) != NULL
+        && strlen(DDTRACE_G(otel_resource_cache_key)) == ZSTR_LEN(key)
+        && memcmp(DDTRACE_G(otel_resource_cache_key), ZSTR_VAL(key), ZSTR_LEN(key)) == 0) {
+        RETURN_STRINGL(DDTRACE_G(otel_resource_cache_val), DDTRACE_G(otel_resource_cache_val_len));
+    }
+
+    RETURN_NULL();
+}
+
 PHP_FUNCTION(DDTrace_Testing_flush_ffe_exposures) {
     ZEND_PARSE_PARAMETERS_NONE();
 

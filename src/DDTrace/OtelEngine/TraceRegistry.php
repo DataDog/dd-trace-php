@@ -36,7 +36,7 @@ final class TraceRegistry
      *     lateKeepMechanism: ?int,
      *     sideChannelAttributes: array<string, mixed>,
      *     spans: list<SpanDataInterface>,
-     *     samplingSpans: list<array<string, mixed>>,
+     *     spanAttrs: list<array<string, mixed>>,
      * }>
      */
     private array $traces = [];
@@ -81,9 +81,8 @@ final class TraceRegistry
         ?string $otelRv = null,
         ?string $otelTh = null,
     ): void {
-        $this->ensurePid();
-
         if (!isset($this->traces[$traceId])) {
+            $this->ensurePid();
             $this->traces[$traceId] = [
                 'localRootSpanId' => $spanId,
                 'activeCount' => 1,
@@ -104,7 +103,7 @@ final class TraceRegistry
                 'lateKeepMechanism' => null,
                 'sideChannelAttributes' => [],
                 'spans' => [],
-                'samplingSpans' => [],
+                'spanAttrs' => [],
             ];
             return;
         }
@@ -256,6 +255,7 @@ final class TraceRegistry
         $spanId = $context->getSpanId();
 
         if (!isset($this->traces[$traceId])) {
+            $this->ensurePid();
             $this->traces[$traceId] = [
                 'localRootSpanId' => $spanId,
                 'activeCount' => 0,
@@ -273,27 +273,28 @@ final class TraceRegistry
                 'decision' => null,
                 'limiterState' => null,
                 'lateKeepPriority' => null,
+                'lateKeepMechanism' => null,
+                'sideChannelAttributes' => [],
                 'spans' => [],
-                'samplingSpans' => [],
+                'spanAttrs' => [],
             ];
         } else {
             $this->traces[$traceId]['activeCount'] = \max(0, $this->traces[$traceId]['activeCount'] - 1);
         }
 
         $trace = &$this->traces[$traceId];
-        $trace['spans'][] = $spanData;
-
         $attrs = $spanData->getAttributes()->toArray();
-        $resAttrs = $spanData->getResource()->getAttributes()->toArray();
+        $trace['spans'][] = $spanData;
+        $trace['spanAttrs'][] = $attrs;
+
         $isRoot = ($trace['localRootSpanId'] === $spanId);
-
-        $service = isset($attrs['service.name']) && \is_string($attrs['service.name']) && $attrs['service.name'] !== ''
-            ? $attrs['service.name']
-            : ($isRoot && isset($resAttrs['service.name']) && \is_string($resAttrs['service.name']) && $resAttrs['service.name'] !== ''
-                ? $resAttrs['service.name']
-                : $trace['rootService']);
-
         if ($isRoot) {
+            $resAttrs = $spanData->getResource()->getAttributes()->toArray();
+            $service = isset($attrs['service.name']) && \is_string($attrs['service.name']) && $attrs['service.name'] !== ''
+                ? $attrs['service.name']
+                : (isset($resAttrs['service.name']) && \is_string($resAttrs['service.name']) && $resAttrs['service.name'] !== ''
+                    ? $resAttrs['service.name']
+                    : $trace['rootService']);
             $trace['rootService'] = $service;
             foreach (['deployment.environment.name', 'deployment.environment', 'env'] as $ek) {
                 if (isset($attrs[$ek]) && \is_string($attrs[$ek]) && $attrs[$ek] !== '') {
@@ -318,19 +319,10 @@ final class TraceRegistry
         }
 
         foreach ($attrs as $k => $v) {
-            if (\str_starts_with((string) $k, '_dd.p.') && $k !== '_dd.p.dm' && $k !== '_dd.p.tid' && \is_scalar($v)) {
-                $trace['propagatedTags'][(string) $k] = (string) $v;
+            if (\is_string($k) && $k !== '' && $k[0] === '_' && \str_starts_with($k, '_dd.p.') && $k !== '_dd.p.dm' && $k !== '_dd.p.tid' && \is_scalar($v)) {
+                $trace['propagatedTags'][$k] = (string) $v;
             }
         }
-
-        // Format matches ddtrace_sample_trace_from_php() in tracer/priority_sampling/priority_sampling.c
-        $samplingSpan = [
-            'service' => $service,
-            'name' => OtelMapping::operationName($spanData->getKind(), $attrs, $spanData->getName()),
-            'resource' => OtelMapping::resourceName($spanData->getKind(), $attrs, $spanData->getName()),
-            'tags' => $attrs,
-            'is_root' => $isRoot,
-        ];
 
         // Manual keep/drop tags trigger late keep override (matching native manual.keep / manual.drop)
         if (isset($attrs['manual.keep']) && $attrs['manual.keep']) {
@@ -341,12 +333,6 @@ final class TraceRegistry
             $trace['lateKeepPriority'] = -1; // USER_REJECT
             $trace['lateKeepMechanism'] = 4; // DD_MECHANISM_MANUAL
             $trace['decision'] = null;
-        }
-
-        if ($isRoot) {
-            \array_unshift($trace['samplingSpans'], $samplingSpan);
-        } else {
-            $trace['samplingSpans'][] = $samplingSpan;
         }
 
         $shouldFlush = $isRoot
@@ -368,9 +354,11 @@ final class TraceRegistry
             'rootEnv' => $trace['rootEnv'],
             'rootVersion' => $trace['rootVersion'],
             'spans' => $trace['spans'],
+            'spanAttrs' => $trace['spanAttrs'],
             'decision' => $decision,
         ];
         $trace['spans'] = [];
+        $trace['spanAttrs'] = [];
         $trace['sideChannelAttributes'] = [];
 
         if ($isRoot || $trace['activeCount'] === 0) {
@@ -419,9 +407,10 @@ final class TraceRegistry
         }
 
         $propagated = $trace['propagatedPriority'];
+        $samplingSpans = self::buildSamplingSpans($trace);
         $decision = self::invokeNativeSampler(
             $traceId,
-            $trace['samplingSpans'],
+            $samplingSpans,
             $trace['hasParent'],
             $propagated,
             $trace['rootService'],
@@ -485,6 +474,7 @@ final class TraceRegistry
                     'rootEnv' => $t['rootEnv'],
                     'rootVersion' => $t['rootVersion'],
                     'spans' => $t['spans'],
+                    'spanAttrs' => $t['spanAttrs'],
                     'decision' => $decision,
                 ];
             }
@@ -501,6 +491,60 @@ final class TraceRegistry
     public function reset(): void
     {
         $this->traces = [];
+    }
+
+    /**
+     * Lazily builds the sampling spans array only when decideSampling() runs.
+     * When DD_TRACE_SAMPLING_RULES is empty (the common case), only the local
+     * root span is needed, avoiding O(N) per-span array construction.
+     *
+     * @param array<string, mixed> $trace
+     * @return list<array<string, mixed>>
+     */
+    private static function buildSamplingSpans(array $trace): array
+    {
+        $spans = $trace['spans'];
+        if ($spans === []) {
+            return [];
+        }
+
+        $rules = \function_exists('dd_trace_env_config') ? \dd_trace_env_config('DD_TRACE_SAMPLING_RULES') : null;
+        $hasRules = \is_string($rules) && $rules !== '' && $rules !== '[]';
+
+        $localRootId = $trace['localRootSpanId'];
+        $rootService = $trace['rootService'];
+        $spanAttrs = $trace['spanAttrs'];
+        $samplingSpans = [];
+
+        foreach ($spans as $idx => $spanData) {
+            $isRoot = ($spanData->getContext()->getSpanId() === $localRootId);
+            if (!$hasRules && !$isRoot) {
+                continue;
+            }
+            $attrs = $spanAttrs[$idx] ?? $spanData->getAttributes()->toArray();
+            $service = isset($attrs['service.name']) && \is_string($attrs['service.name']) && $attrs['service.name'] !== ''
+                ? $attrs['service.name']
+                : $rootService;
+            $opName = isset($attrs['operation.name']) && \is_string($attrs['operation.name']) && $attrs['operation.name'] !== ''
+                ? $attrs['operation.name']
+                : OtelMapping::operationName($spanData->getKind(), $attrs, $spanData->getName());
+            $entry = [
+                'service' => $service,
+                'name' => $opName,
+                'resource' => isset($attrs['resource.name']) && \is_scalar($attrs['resource.name']) && (string) $attrs['resource.name'] !== ''
+                    ? (string) $attrs['resource.name']
+                    : $spanData->getName(),
+                'tags' => $attrs,
+                'is_root' => $isRoot,
+            ];
+            if ($isRoot) {
+                \array_unshift($samplingSpans, $entry);
+            } else {
+                $samplingSpans[] = $entry;
+            }
+        }
+
+        return $samplingSpans;
     }
 
     /**

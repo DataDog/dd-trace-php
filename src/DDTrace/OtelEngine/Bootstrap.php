@@ -263,42 +263,68 @@ final class Bootstrap
 
     private static function buildDefaultResource(): ResourceInfo
     {
+        $hasEnvConfig = \function_exists('dd_trace_env_config');
+        $hasResourceCache = \function_exists('DDTrace\\Internal\\otel_resource_cache');
+
+        $reportHostname = $hasEnvConfig && (bool) \dd_trace_env_config('DD_TRACE_REPORT_HOSTNAME');
+        $ddHostname = $reportHostname ? \dd_trace_env_config('DD_HOSTNAME') : '';
+        $ddService = $hasEnvConfig ? \dd_trace_env_config('DD_SERVICE') : '';
+        $ddEnv = $hasEnvConfig ? \dd_trace_env_config('DD_ENV') : '';
+        $ddVersion = $hasEnvConfig ? \dd_trace_env_config('DD_VERSION') : '';
+        $ddTags = $hasEnvConfig ? \dd_trace_env_config('DD_TAGS') : null;
+
+        $cacheKey = null;
+        if ($hasResourceCache) {
+            $otelDetectors = (string) ($_SERVER['OTEL_PHP_DETECTORS'] ?? \getenv('OTEL_PHP_DETECTORS') ?: '');
+            $otelResAttrs = (string) ($_SERVER['OTEL_RESOURCE_ATTRIBUTES'] ?? \getenv('OTEL_RESOURCE_ATTRIBUTES') ?: '');
+            $otelSvcName = (string) ($_SERVER['OTEL_SERVICE_NAME'] ?? \getenv('OTEL_SERVICE_NAME') ?: '');
+            $tagsKey = \is_array($ddTags) && $ddTags !== [] ? \json_encode($ddTags) : '';
+            $cacheKey = ($reportHostname ? '1' : '0')
+                . '|' . (\is_string($ddHostname) ? $ddHostname : '')
+                . '|' . (\is_string($ddService) ? $ddService : '')
+                . '|' . (\is_string($ddEnv) ? $ddEnv : '')
+                . '|' . (\is_string($ddVersion) ? $ddVersion : '')
+                . '|' . $tagsKey
+                . '|' . $otelDetectors
+                . '|' . $otelResAttrs
+                . '|' . $otelSvcName;
+
+            $cached = \DDTrace\Internal\otel_resource_cache($cacheKey);
+            if ($cached !== null) {
+                $decoded = \json_decode($cached, true);
+                if (\is_array($decoded) && isset($decoded['a']) && \is_array($decoded['a'])) {
+                    return ResourceInfo::create(
+                        Attributes::create($decoded['a']),
+                        \is_string($decoded['s'] ?? null) ? $decoded['s'] : null,
+                    );
+                }
+            }
+        }
+
         $resource = ResourceInfoFactory::defaultResource();
-        if (!\function_exists('dd_trace_env_config')) {
+        if (!$hasEnvConfig) {
             return $resource;
         }
 
         // Mirror src/DDTrace/OpenTelemetry/Detectors/Host.php: strip auto-detected
         // host.name unless DD_TRACE_REPORT_HOSTNAME is enabled.
-        $reportHostname = (bool) \dd_trace_env_config('DD_TRACE_REPORT_HOSTNAME');
-        $baseAttrs = [];
-        foreach ($resource->getAttributes() as $k => $v) {
-            if (!$reportHostname && $k === 'host.name') {
-                continue;
-            }
-            $baseAttrs[$k] = $v;
-        }
-        if ($reportHostname) {
-            $ddHostname = \dd_trace_env_config('DD_HOSTNAME');
-            if (\is_string($ddHostname) && $ddHostname !== '') {
-                $baseAttrs['host.name'] = $ddHostname;
-            }
+        $baseAttrs = $resource->getAttributes()->toArray();
+        if (!$reportHostname) {
+            unset($baseAttrs['host.name']);
+        } elseif (\is_string($ddHostname) && $ddHostname !== '') {
+            $baseAttrs['host.name'] = $ddHostname;
         }
 
         // Mirror src/DDTrace/OpenTelemetry/Detectors/{Service,Environment}.php
-        $ddService = \dd_trace_env_config('DD_SERVICE');
         if (\is_string($ddService) && $ddService !== '') {
             $baseAttrs['service.name'] = $ddService;
         }
-        $ddEnv = \dd_trace_env_config('DD_ENV');
         if (\is_string($ddEnv) && $ddEnv !== '') {
             $baseAttrs['deployment.environment.name'] = $ddEnv;
         }
-        $ddVersion = \dd_trace_env_config('DD_VERSION');
         if (\is_string($ddVersion) && $ddVersion !== '') {
             $baseAttrs['service.version'] = $ddVersion;
         }
-        $ddTags = \dd_trace_env_config('DD_TAGS');
         if (\is_array($ddTags)) {
             foreach ($ddTags as $tk => $tv) {
                 if (\is_string($tk) && $tk !== '') {
@@ -307,7 +333,15 @@ final class Bootstrap
             }
         }
 
-        return ResourceInfo::create(Attributes::create($baseAttrs), $resource->getSchemaUrl());
+        $schemaUrl = $resource->getSchemaUrl();
+        if ($cacheKey !== null) {
+            $encoded = \json_encode(['a' => $baseAttrs, 's' => $schemaUrl]);
+            if (\is_string($encoded)) {
+                \DDTrace\Internal\otel_resource_cache($cacheKey, $encoded);
+            }
+        }
+
+        return ResourceInfo::create(Attributes::create($baseAttrs), $schemaUrl);
     }
 
     private static function registerGlobalsInitializer(): void

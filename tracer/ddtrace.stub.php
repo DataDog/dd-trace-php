@@ -1335,6 +1335,13 @@ namespace DDTrace\Internal {
      */
     function get_otel_profiling_context(): array {}
 
+    /**
+     * Per-worker fork-safe cache for serialized OTel ResourceInfo attributes.
+     *
+     * @internal
+     */
+    function otel_resource_cache(string $key, ?string $value = null): ?string {}
+
 }
 
 namespace datadog\appsec\v2 {

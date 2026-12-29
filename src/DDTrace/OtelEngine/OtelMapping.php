@@ -80,64 +80,81 @@ final class OtelMapping
 
     private static function computeOperationNameFromSpan(ReadWriteSpanInterface $span, string $spanKind, string $fallbackSpanName): string
     {
-        if ($span->getAttribute('http.request.method') !== null) {
-            if ($spanKind === 'server') {
-                return 'http.server.request';
+        if ($spanKind === 'client') {
+            $dbSystem = $span->getAttribute('db.system');
+            if (\is_string($dbSystem)) {
+                return \strtolower($dbSystem) . '.query';
             }
-            if ($spanKind === 'client') {
+            if ($span->getAttribute('http.request.method') !== null) {
                 return 'http.client.request';
             }
-        }
-
-        $dbSystem = $span->getAttribute('db.system');
-        if (\is_string($dbSystem) && $spanKind === 'client') {
-            return \strtolower($dbSystem) . '.query';
-        }
-
-        $msgSystem = $span->getAttribute('messaging.system');
-        if (\is_string($msgSystem)) {
-            $msgOp = $span->getAttribute('messaging.operation');
-            if (\is_string($msgOp) && ($spanKind === 'consumer' || $spanKind === 'producer' || $spanKind === 'server' || $spanKind === 'client')) {
-                return \strtolower($msgSystem) . '.' . \strtolower($msgOp);
+            $msgSystem = $span->getAttribute('messaging.system');
+            if (\is_string($msgSystem)) {
+                $msgOp = $span->getAttribute('messaging.operation');
+                if (\is_string($msgOp)) {
+                    return \strtolower($msgSystem) . '.' . \strtolower($msgOp);
+                }
             }
-        }
-
-        $rpcSystem = $span->getAttribute('rpc.system');
-        if (\is_string($rpcSystem)) {
-            if ($rpcSystem === 'aws-api' && $spanKind === 'client') {
-                $rpcService = $span->getAttribute('rpc.service');
-                return \is_string($rpcService) ? 'aws.' . \strtolower($rpcService) . '.request' : 'aws.client.request';
-            }
-            if ($spanKind === 'client') {
+            $rpcSystem = $span->getAttribute('rpc.system');
+            if (\is_string($rpcSystem)) {
+                if ($rpcSystem === 'aws-api') {
+                    $rpcService = $span->getAttribute('rpc.service');
+                    return \is_string($rpcService) ? 'aws.' . \strtolower($rpcService) . '.request' : 'aws.client.request';
+                }
                 return \strtolower($rpcSystem) . '.client.request';
             }
-            if ($spanKind === 'server') {
+            $faasProvider = $span->getAttribute('faas.invoked_provider');
+            if (\is_string($faasProvider)) {
+                $faasName = $span->getAttribute('faas.invoked_name');
+                if (\is_string($faasName)) {
+                    return \strtolower($faasProvider) . '.' . \strtolower($faasName) . '.invoke';
+                }
+            }
+            if ($span->getAttribute('graphql.operation.type') !== null) {
+                return 'graphql.server.request';
+            }
+            $netProto = $span->getAttribute('network.protocol.name');
+            return \is_string($netProto) ? \strtolower($netProto) . '.client.request' : 'client.request';
+        }
+
+        if ($spanKind === 'server') {
+            if ($span->getAttribute('http.request.method') !== null) {
+                return 'http.server.request';
+            }
+            $msgSystem = $span->getAttribute('messaging.system');
+            if (\is_string($msgSystem)) {
+                $msgOp = $span->getAttribute('messaging.operation');
+                if (\is_string($msgOp)) {
+                    return \strtolower($msgSystem) . '.' . \strtolower($msgOp);
+                }
+            }
+            $rpcSystem = $span->getAttribute('rpc.system');
+            if (\is_string($rpcSystem)) {
                 return \strtolower($rpcSystem) . '.server.request';
             }
+            $faasTrigger = $span->getAttribute('faas.trigger');
+            if (\is_string($faasTrigger)) {
+                return \strtolower($faasTrigger) . '.invoke';
+            }
+            if ($span->getAttribute('graphql.operation.type') !== null) {
+                return 'graphql.server.request';
+            }
+            $netProto = $span->getAttribute('network.protocol.name');
+            return \is_string($netProto) ? \strtolower($netProto) . '.server.request' : 'server.request';
         }
 
-        $faasTrigger = $span->getAttribute('faas.trigger');
-        if (\is_string($faasTrigger) && $spanKind === 'server') {
-            return \strtolower($faasTrigger) . '.invoke';
-        }
-
-        $faasProvider = $span->getAttribute('faas.invoked_provider');
-        if (\is_string($faasProvider) && $spanKind === 'client') {
-            $faasName = $span->getAttribute('faas.invoked_name');
-            if (\is_string($faasName)) {
-                return \strtolower($faasProvider) . '.' . \strtolower($faasName) . '.invoke';
+        if ($spanKind === 'consumer' || $spanKind === 'producer') {
+            $msgSystem = $span->getAttribute('messaging.system');
+            if (\is_string($msgSystem)) {
+                $msgOp = $span->getAttribute('messaging.operation');
+                if (\is_string($msgOp)) {
+                    return \strtolower($msgSystem) . '.' . \strtolower($msgOp);
+                }
             }
         }
 
         if ($span->getAttribute('graphql.operation.type') !== null) {
             return 'graphql.server.request';
-        }
-
-        if ($spanKind === 'server' || $spanKind === 'client') {
-            $netProto = $span->getAttribute('network.protocol.name');
-            return \is_string($netProto)
-                ? \strtolower($netProto) . '.' . $spanKind . '.request'
-                : $spanKind . '.request';
         }
 
         return $spanKind !== '' ? $spanKind : $fallbackSpanName;
