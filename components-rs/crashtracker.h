@@ -991,6 +991,50 @@ bool ddog_crasht_is_runtime_callback_registered(void);
  */
 const char *ddog_crasht_get_registered_callback_type(void);
 
+/**
+ * Registers a callback that tells crashtracker, for each crash signal, what to do with it.
+ * It replaces any previous callback.
+ *
+ * The "previous handler" is the signal handler that was installed before crashtracker (for
+ * example the runtime's own `SIGSEGV` handler); crashtracker normally chains to it after the
+ * crash report. The callback returns:
+ * - `REPORT_CRASH`: not recoverable. Normal crash flow: crash report, then chain to the
+ *   previous handler.
+ * - `SKIP_AND_CHAIN`: the previous handler recovers. No crash report, chain to the previous
+ *   handler. Example: CRuby, whose `SIGSEGV` handler turns a stack overflow into a
+ *   `SystemStackError`.
+ * - `HANDLED_RETURN_IMMEDIATELY`: the callback itself recovered, for example by rewriting
+ *   `ucontext`. No crash report, no chaining: the signal handler returns at once and execution
+ *   resumes with the fixed context. Example: V8's `TryHandleWebAssemblyTrapPosix`.
+ *
+ * A skipped signal leaves crashtracker armed for a later crash.
+ *
+ * # Returns
+ * - `CallbackResult::Ok` if registration succeeds
+ * - `CallbackResult::Error` if `callback` is null
+ *
+ * # Safety
+ * The callback must be async-signal-safe, and its code must stay valid while it is
+ * registered.
+ */
+enum ddog_crasht_CallbackResult ddog_crasht_register_signal_filter_callback(enum ddog_crasht_SignalFilterAction (*callback)(int32_t signum,
+                                                                                                                            void *sig_info,
+                                                                                                                            void *ucontext));
+
+/**
+ * Clears the signal filter callback.
+ *
+ * # Safety
+ * A signal handler running on another thread may still call the previous callback, so its
+ * code must stay valid.
+ */
+enum ddog_crasht_CallbackResult ddog_crasht_clear_signal_filter_callback(void);
+
+/**
+ * Returns true if a signal filter callback is registered.
+ */
+bool ddog_crasht_is_signal_filter_callback_registered(void);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

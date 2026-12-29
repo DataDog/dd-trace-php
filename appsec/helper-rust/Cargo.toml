@@ -26,7 +26,7 @@ crossbeam-epoch = "0.9"  # Epoch-based memory reclamation
 libddwaf = { path = "../third_party/libddwaf-rust/crates/libddwaf" }
 libddwaf-sys = { path = "../third_party/libddwaf-rust/crates/libddwaf-sys", default-features = false, features = ["ring"] }
 datadog-sidecar = { path = "../../libdatadog/datadog-sidecar", default-features = false, features = ["tracing"] }
-libdd-common = { path = "../../libdatadog/libdd-common" }
+libdd-types = { path = "../../libdatadog/libdd-types" }
 libdd-ipc = { path = "../../libdatadog/libdd-ipc" }
 libdd-process-utils = { path = "../../libdatadog/libdd-process-utils" }
 libdd-remote-config = { path = "../../libdatadog/libdd-remote-config" }

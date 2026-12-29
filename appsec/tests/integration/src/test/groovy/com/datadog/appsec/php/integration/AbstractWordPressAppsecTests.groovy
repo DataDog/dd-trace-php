@@ -39,7 +39,7 @@ abstract class AbstractWordPressAppsecTests {
      */
     protected static MySQLContainer newMysqlContainer(Network network, String mysqlVersion, String databaseName) {
         new MySQLContainer(
-                DockerImageName.parse("${System.getProperty('DOCKER_MIRROR') ?: 'docker.io'}/library/mysql:${mysqlVersion}")
+                DockerImageName.parse("${System.getProperty('DOCKER_LIBRARY_MIRROR') ?: 'docker.io/library'}/mysql:${mysqlVersion}")
                         .asCompatibleSubstituteFor('mysql'))
                 .withDatabaseName(databaseName)
                 .withUsername('test')

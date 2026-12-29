@@ -54,7 +54,7 @@ class LlmEventsTests {
                 @Override
                 void configure() {
                     super.configure()
-                    org.testcontainers.Testcontainers.exposeHostPorts(mockOpenAIServer.port)
+                    exposeHostPorts(mockOpenAIServer.port)
                     withEnv('OPENAI_BASE_URL', "http://host.testcontainers.internal:${mockOpenAIServer.port}/v1")
                 }
             }    

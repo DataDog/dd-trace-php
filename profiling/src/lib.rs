@@ -32,7 +32,7 @@ mod vec_ext;
 use crate::profiling::config::SystemSettings;
 use crate::profiling::zend::datadog_sapi_globals_request_info;
 use bindings::{
-    self as zend, ddog_php_prof_php_version, ddog_php_prof_php_version_id, ZendExtension,
+    self as zend, ddog_php_prof_php_version, ddog_php_prof_php_version_id, ZaiStr, ZendExtension,
     ZendResult,
 };
 use clocks::*;
@@ -635,53 +635,59 @@ pub extern "C" fn ddog_php_prof_rinit(_type: c_int, _module_number: c_int) -> Ze
                 version: config::version(),
             };
 
-            let git_commit_sha = config::git_commit_sha();
-            let git_repository_url = config::git_repository_url().map(|value| {
-                // Remove potential credentials, customers are encouraged to not send those anyway.
-                if let Some(at_pos) = value.find('@') {
-                    if let Some(proto_pos) = value.find("://") {
-                        format!("{}{}", &value[..(proto_pos + 3)], &value[(at_pos + 1)..])
+            if system_settings.as_ref().profiling_enabled {
+                let git_commit_sha = config::git_commit_sha();
+                let git_repository_url = config::git_repository_url().map(|value| {
+                    // Remove potential credentials, customers are encouraged to not send those anyway.
+                    if let Some(at_pos) = value.find('@') {
+                        if let Some(proto_pos) = value.find("://") {
+                            format!("{}{}", &value[..(proto_pos + 3)], &value[(at_pos + 1)..])
+                        } else {
+                            value[(at_pos + 1)..].to_owned()
+                        }
                     } else {
-                        value[(at_pos + 1)..].to_owned()
+                        value
                     }
-                } else {
-                    value
+                });
+                let mut git = [("", ""); 2];
+                let mut git_len = 0;
+                if let Some(value) = git_commit_sha.as_deref() {
+                    git[git_len] = ("git.commit.sha", value);
+                    git_len += 1;
                 }
-            });
-            let mut git = [("", ""); 2];
-            let mut git_len = 0;
-            if let Some(value) = git_commit_sha.as_deref() {
-                git[git_len] = ("git.commit.sha", value);
-                git_len += 1;
-            }
-            if let Some(value) = git_repository_url.as_deref() {
-                git[git_len] = ("git.repository_url", value);
-                git_len += 1;
-            }
-            locals.git_tags = (git_len != 0)
-                .then(|| ProfileTagSegment::try_from_kv_slice(&git[..git_len]).map(Arc::new))
-                .transpose()?;
-
-            locals.unified_service_tags = Arc::new(UnifiedServiceTagSegment::try_new(
-                locals.identity.service.as_deref().unwrap_or_default(),
-                locals.identity.env.as_deref().unwrap_or_default(),
-                locals.identity.version.as_deref().unwrap_or_default(),
-            )?);
-
-            let mut custom = ProfileTagSegment::default();
-            if let Some(tags) = config::tags() {
-                if let Some(error) = custom.try_push_kv_tags(&tags)? {
-                    // DD_TAGS can change on each request, so this warns on every
-                    // request. Maybe we should cache the error string and only
-                    // emit warnings for new ones?
-                    warn!("{error}");
+                if let Some(value) = git_repository_url.as_deref() {
+                    git[git_len] = ("git.repository_url", value);
+                    git_len += 1;
                 }
+                locals.git_tags = (git_len != 0)
+                    .then(|| ProfileTagSegment::try_from_kv_slice(&git[..git_len]).map(Arc::new))
+                    .transpose()?;
+
+                locals.unified_service_tags = Arc::new(UnifiedServiceTagSegment::try_new(
+                    locals.identity.service.as_deref().unwrap_or_default(),
+                    locals.identity.env.as_deref().unwrap_or_default(),
+                    locals.identity.version.as_deref().unwrap_or_default(),
+                )?);
+
+                let mut custom = ProfileTagSegment::default();
+                if let Some(tags) = config::tags() {
+                    if let Some(error) = custom.try_push_kv_tags(&tags)? {
+                        // DD_TAGS can change on each request, so this warns on every
+                        // request. Maybe we should cache the error string and only
+                        // emit warnings for new ones?
+                        warn!("{error}");
+                    }
+                }
+                locals.custom_tags = (custom.len() != 0).then(|| Arc::new(custom));
+                locals.profiling_experimental_heap_live_enabled = system_settings
+                    .as_ref()
+                    .profiling_experimental_heap_live_enabled
+                    && config::profiling_experimental_heap_live_enabled_current();
+            } else {
+                locals.git_tags = None;
+                locals.custom_tags = None;
+                locals.profiling_experimental_heap_live_enabled = false;
             }
-            locals.custom_tags = (custom.len() != 0).then(|| Arc::new(custom));
-            locals.profiling_experimental_heap_live_enabled = system_settings
-                .as_ref()
-                .profiling_experimental_heap_live_enabled
-                && config::profiling_experimental_heap_live_enabled_current();
         }
         locals.system_settings = system_settings;
         Ok::<(), profile_tags::ProfileTagError>(())
@@ -721,36 +727,37 @@ pub extern "C" fn ddog_php_prof_rinit(_type: c_int, _module_number: c_int) -> Ze
     // enforces mutual exclusion.
     let system_settings = unsafe { system_settings.as_ref() };
 
+    if !system_settings.profiling_enabled {
+        return ZendResult::Success;
+    }
+
     // SAFETY: the once control is not mutable during request.
     let once = unsafe { &*ptr::addr_of!(RINIT_ONCE) };
     once.call_once(|| {
-        if system_settings.profiling_enabled {
-            // SAFETY: sapi_module is initialized by rinit and shouldn't be
-            // modified at this point (safe to read values).
-            let sapi_module = unsafe { &*ptr::addr_of!(zend::sapi_module) };
-            if sapi_module.pretty_name.is_null() {
-                // SAFETY: I'm willing to bet the module name is less than `isize::MAX`.
-                let name = unsafe { CStr::from_ptr(sapi_module.name) }.to_string_lossy();
-                warn!("The SAPI module {name}'s pretty name was not set!")
+        // SAFETY: sapi_module is initialized by rinit and shouldn't be
+        // modified at this point (safe to read values).
+        let sapi_module = unsafe { &*ptr::addr_of!(zend::sapi_module) };
+        if sapi_module.pretty_name.is_null() {
+            // SAFETY: I'm willing to bet the module name is less than `isize::MAX`.
+            let name = unsafe { CStr::from_ptr(sapi_module.name) }.to_string_lossy();
+            warn!("The SAPI module {name}'s pretty name was not set!")
+        } else {
+            // SAFETY: I'm willing to bet the module pretty name is less than `isize::MAX`.
+            let pretty_name = unsafe { CStr::from_ptr(sapi_module.pretty_name) }.to_string_lossy();
+            if *SAPI != Sapi::Unknown {
+                debug!("Recognized SAPI: {pretty_name}.");
             } else {
-                // SAFETY: I'm willing to bet the module pretty name is less than `isize::MAX`.
-                let pretty_name =
-                    unsafe { CStr::from_ptr(sapi_module.pretty_name) }.to_string_lossy();
-                if *SAPI != Sapi::Unknown {
-                    debug!("Recognized SAPI: {pretty_name}.");
-                } else {
-                    warn!("Unrecognized SAPI: {pretty_name}.");
-                }
+                warn!("Unrecognized SAPI: {pretty_name}.");
             }
-            if let Err(err) = cpu_time::ThreadTime::try_now() {
-                if system_settings.profiling_experimental_cpu_time_enabled {
-                    warn!("CPU Time collection was enabled but collection failed: {err}");
-                } else {
-                    debug!("CPU Time collection was not enabled and isn't available: {err}");
-                }
-            } else if system_settings.profiling_experimental_cpu_time_enabled {
-                info!("CPU Time profiling enabled.");
+        }
+        if let Err(err) = cpu_time::ThreadTime::try_now() {
+            if system_settings.profiling_experimental_cpu_time_enabled {
+                warn!("CPU Time collection was enabled but collection failed: {err}");
+            } else {
+                debug!("CPU Time collection was not enabled and isn't available: {err}");
             }
+        } else if system_settings.profiling_experimental_cpu_time_enabled {
+            info!("CPU Time profiling enabled.");
         }
 
         exception::exception_profiling_first_rinit();
@@ -789,30 +796,28 @@ pub extern "C" fn ddog_php_prof_rinit(_type: c_int, _module_number: c_int) -> Ze
         libdd_process_utils::threading::get_current_thread_id()
     });
 
-    if system_settings.profiling_enabled {
-        // Not logging, rinit could be quite spammy.
-        _ = request_locals.try_with_borrow(|locals| {
-            let cpu_time_enabled = system_settings.profiling_experimental_cpu_time_enabled;
-            let wall_time_enabled = system_settings.profiling_wall_time_enabled;
-            CLOCKS.with_borrow_mut(|clocks| clocks.initialize(cpu_time_enabled));
+    // Not logging, rinit could be quite spammy.
+    _ = request_locals.try_with_borrow(|locals| {
+        let cpu_time_enabled = system_settings.profiling_experimental_cpu_time_enabled;
+        let wall_time_enabled = system_settings.profiling_wall_time_enabled;
+        CLOCKS.with_borrow_mut(|clocks| clocks.initialize(cpu_time_enabled));
 
-            // Only add interrupt if cpu- or wall-time is enabled.
-            if !(cpu_time_enabled | wall_time_enabled) {
-                return;
-            }
+        // Only add interrupt if cpu- or wall-time is enabled.
+        if !(cpu_time_enabled | wall_time_enabled) {
+            return;
+        }
 
-            if let Some(profiler) = Profiler::get() {
-                // SAFETY: PHP module globals are initialized for this request thread.
-                let globals = unsafe { module_globals::get_profiler_globals() };
-                let interrupt = VmInterrupt {
-                    // SAFETY: `globals` is valid until this thread's GSHUTDOWN.
-                    interrupt_count_ptr: unsafe { ptr::addr_of!((*globals).interrupt_count) },
-                    engine_ptr: locals.vm_interrupt_addr,
-                };
-                profiler.add_interrupt(interrupt);
-            }
-        });
-    }
+        if let Some(profiler) = Profiler::get() {
+            // SAFETY: PHP module globals are initialized for this request thread.
+            let globals = unsafe { module_globals::get_profiler_globals() };
+            let interrupt = VmInterrupt {
+                // SAFETY: `globals` is valid until this thread's GSHUTDOWN.
+                interrupt_count_ptr: unsafe { ptr::addr_of!((*globals).interrupt_count) },
+                engine_ptr: locals.vm_interrupt_addr,
+            };
+            profiler.add_interrupt(interrupt);
+        }
+    });
 
     allocation::rinit();
 
@@ -1181,50 +1186,50 @@ pub extern "C" fn ddog_php_prof_zend_shutdown(extension: *mut ZendExtension) {
     unsafe { config::shutdown() };
 }
 
-#[no_mangle]
-pub extern "C" fn ddog_php_prof_is_enabled() -> bool {
-    // SAFETY: the combined lifecycle calls this after profiler RINIT and before
-    // profiler RSHUTDOWN tears down request configuration.
-    unsafe { config::profiling_enabled() }
-}
-
 /// Notifies the profiler a trace has finished so it can update information
 /// for Endpoint Profiling.
-fn notify_trace_finished(local_root_span_id: u64, span_type: Cow<str>, resource: Cow<str>) {
-    // SAFETY: The tracer reports completed traces on the PHP thread before globals teardown.
-    let request_locals = unsafe { RequestLocals::from_module_globals() };
-    let result = request_locals.try_with_borrow(|locals| {
-        let system_settings = locals.system_settings();
-        if system_settings.profiling_enabled
-            && system_settings.profiling_endpoint_collection_enabled
-        {
-            // Only gather Endpoint Profiling data for web spans, partly for PII reasons.
-            if span_type != "web" {
-                debug!(
-                    "Local root span id {local_root_span_id} ended but did not have a span type of 'web' (actual: '{span_type}'), so Endpoint Profiling data will not be sent."
+///
+/// The tracer calls this for every finished entrypoint root span, also when
+/// profiling is disabled (the default), so real work is deferred until after
+/// the endpoint collection and "web" checks.
+fn notify_trace_finished(local_root_span_id: u64, span_type: ZaiStr, resource: ZaiStr) {
+    // SAFETY: the system settings are process-wide. They are replaced only in
+    // MINIT (before any request threads exist), inside the first RINIT's
+    // `Once` (which every request passes before it can finish a trace), and
+    // at shutdown and in a forked child, when no requests are running.
+    let system_settings = unsafe { SystemSettings::get().as_ref() };
+    if !system_settings.profiling_endpoint_collection_enabled {
+        return;
+    }
+
+    // Only gather Endpoint Profiling data for web spans, partly for PII reasons.
+    if span_type.as_bytes() != b"web" {
+        debug!(
+            "Local root span id {local_root_span_id} ended but did not have a span type of 'web' (actual: '{}'), so Endpoint Profiling data will not be sent.",
+            span_type.to_string_lossy()
+        );
+        return;
+    }
+
+    if let Some(profiler) = Profiler::get() {
+        let resource = match resource.try_to_owned_string_lossy() {
+            Ok(resource) => resource,
+            Err(err) => {
+                warn!(
+                    "Failed to allocate at least {} bytes for the endpoint profiling resource of span id {local_root_span_id}, so it will not be sent: {err}.",
+                    resource.as_bytes().len()
                 );
                 return;
             }
-
-            if let Some(profiler) = Profiler::get() {
-                let message = LocalRootSpanResourceMessage {
-                    local_root_span_id,
-                    resource: resource.into_owned(),
-                };
-                if let Err(err) = profiler.send_local_root_span_resource(message) {
-                    warn!("Failed to enqueue endpoint profiling information: {err}.");
-                } else {
-                    trace!(
-                        "Enqueued endpoint profiling information for span id: {local_root_span_id}."
-                    );
-                }
-            }
+        };
+        let message = LocalRootSpanResourceMessage {
+            local_root_span_id,
+            resource,
+        };
+        if let Err(err) = profiler.send_local_root_span_resource(message) {
+            warn!("Failed to enqueue endpoint profiling information: {err}.");
+        } else {
+            trace!("Enqueued endpoint profiling information for span id: {local_root_span_id}.");
         }
-    });
-
-    if let Err(err) = result {
-        debug!(
-            "tracer failed to notify profiler about a finished trace because the request locals could not be borrowed: {err}"
-        );
     }
 }

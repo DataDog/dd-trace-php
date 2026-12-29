@@ -1,20 +1,19 @@
 use crate::profiling::bindings::{
-    zai_str_from_zstr, zend_execute_data, zend_function, zend_op, zend_op_array,
+    zai_str_from_zstr, zend_execute_data, zend_op, zend_op_array, ZendFunction,
 };
 use crate::profiling::profiler::Backtrace;
 use crate::profiling::vec_ext::VecExt;
 use std::borrow::Cow;
 
 #[cfg(php_frameless)]
-use crate::profiling::bindings::zend_flf_functions;
-
-#[cfg(php_frameless)]
 use crate::profiling::bindings::{
-    ZEND_FRAMELESS_ICALL_0, ZEND_FRAMELESS_ICALL_1, ZEND_FRAMELESS_ICALL_2, ZEND_FRAMELESS_ICALL_3,
+    zend_flf_functions, zend_function, ZEND_FRAMELESS_ICALL_0, ZEND_FRAMELESS_ICALL_1,
+    ZEND_FRAMELESS_ICALL_2, ZEND_FRAMELESS_ICALL_3,
 };
 
 const COW_PHP_OPEN_TAG: Cow<str> = Cow::Borrowed("<?php");
 const COW_TRUNCATED: Cow<str> = Cow::Borrowed("[truncated]");
+const MAX_STACK_DEPTH: usize = 512;
 
 /// The profiler is not meant to handle such large strings. If a file or
 /// function name exceeds this size, it will be represented by a short string,
@@ -55,7 +54,7 @@ pub enum CollectStackSampleError {
 /// Namespaces are part of the class_name or function_name respectively.
 /// Closures and anonymous classes get reformatted by the backend (or maybe
 /// frontend, either way it's not our concern, at least not right now).
-pub fn extract_function_name(func: &zend_function) -> Option<Cow<'static, str>> {
+pub fn extract_function_name(func: ZendFunction<'_>) -> Option<Cow<'static, str>> {
     let method_name: &[u8] = func.name().unwrap_or(b"");
 
     /* The top of the stack seems to reasonably often not have a function, but
@@ -119,14 +118,12 @@ pub fn extract_function_name(func: &zend_function) -> Option<Cow<'static, str>> 
 /// on dangling pointers that have been observed when dereferencing
 /// `execute_data.opline` under some conditions.
 #[inline]
-fn safely_get_opline(execute_data: &zend_execute_data) -> Option<&zend_op> {
-    let func = unsafe { execute_data.func.as_ref()? };
-    let op_array = func.op_array()?;
-    if opline_in_bounds(op_array, execute_data.opline) {
+fn safely_get_opline(op_array: &zend_op_array, opline: *const zend_op) -> Option<&zend_op> {
+    if opline_in_bounds(op_array, opline) {
         // SAFETY: we did our best we could to validate that this pointer is
         // non-NULL and not dangling and actually pointing to the right kind of
         // data. Otherwise, this is the crash site you are looking for.
-        unsafe { Some(&*execute_data.opline) }
+        unsafe { Some(&*opline) }
     } else {
         None
     }
@@ -146,27 +143,43 @@ fn opline_in_bounds(op_array: &zend_op_array, opline: *const zend_op) -> bool {
     (begin..end).contains(&(opline as usize))
 }
 
-unsafe fn extract_file_and_line(
-    execute_data: &zend_execute_data,
-) -> (Option<Cow<'static, str>>, u32) {
-    // This should be Some, just being cautious.
-    match execute_data.func.as_ref() {
-        Some(func) if !func.is_internal() => {
-            // Safety: zai_str_from_zstr will return a valid ZaiStr.
-            let bytes = zai_str_from_zstr(func.op_array.filename.as_mut()).as_bytes();
-            let file = if bytes.len() <= MAX_STR_LEN {
-                Cow::Owned(String::from_utf8_lossy(bytes).into_owned())
-            } else {
-                COW_LARGE_STRING
-            };
-            let lineno = match safely_get_opline(execute_data) {
-                Some(opline) => opline.lineno,
-                None => 0,
-            };
-            (Some(file), lineno)
-        }
-        _ => (None, 0),
+unsafe fn extract_file(op_array: &zend_op_array) -> Cow<'static, str> {
+    // SAFETY: zai_str_from_zstr will return a valid ZaiStr.
+    let bytes = zai_str_from_zstr(op_array.filename.as_mut()).as_bytes();
+    if bytes.len() <= MAX_STR_LEN {
+        Cow::Owned(String::from_utf8_lossy(bytes).into_owned())
+    } else {
+        COW_LARGE_STRING
     }
+}
+
+/// Pushes `frame` onto `samples` while capping the total length at `max_depth`.
+///
+/// Returns `Ok(true)` if the frame was pushed and walking may continue. If
+/// `samples` is already at `max_depth`, replaces the last frame with
+/// `[truncated]` and returns `Ok(false)` so the total length never exceeds
+/// `max_depth`.
+#[inline]
+fn try_push_frame(
+    samples: &mut Vec<ZendFrame>,
+    max_depth: usize,
+    frame: ZendFrame,
+) -> Result<bool, CollectStackSampleError> {
+    if samples.len() == max_depth {
+        // Replace the last kept frame with [truncated] so the total frame
+        // count stays at max_depth. If a downstream consumer has the same
+        // limit, [truncated] itself won't be cut off.
+        if let Some(last) = samples.last_mut() {
+            *last = ZendFrame {
+                function: COW_TRUNCATED,
+                file: None,
+                line: 0,
+            };
+        }
+        return Ok(false);
+    }
+    samples.try_push(frame)?;
+    Ok(true)
 }
 
 #[cfg(php_run_time_cache)]
@@ -178,13 +191,14 @@ mod detail {
     use crate::profiling::RefCellExt;
     use libdd_profiling::profiles::collections::ThinStr;
     use log::{debug, trace};
+    use std::cell::Cell;
     #[cfg(feature = "debug_stats")]
     use std::cell::RefCell;
     use std::ffi::c_void;
 
     struct StringCache<'a> {
         /// Refers to a function's run time cache reserved by this extension.
-        cache_slots: &'a mut [usize; 2],
+        cache_slots: &'a [Cell<usize>; 2],
 
         /// Borrows the strings referenced by PHP's runtime cache slots.
         string_set: &'a mut StringSet,
@@ -200,9 +214,9 @@ mod detail {
             F: FnOnce() -> Option<String>,
         {
             debug_assert!(slot < self.cache_slots.len());
-            let cached = unsafe { self.cache_slots.get_unchecked_mut(slot) };
+            let cached = unsafe { self.cache_slots.get_unchecked(slot) };
 
-            let ptr = *cached as *mut c_void;
+            let ptr = cached.get() as *mut c_void;
             match std::ptr::NonNull::new(ptr) {
                 Some(non_null) => {
                     // SAFETY: the raw pointer was produced by ThinStr::into_raw
@@ -216,7 +230,7 @@ mod detail {
                     let string = f()?;
                     let thin_str = self.string_set.insert(&string);
                     let raw = thin_str.into_raw();
-                    *cached = raw.as_ptr() as usize;
+                    cached.set(raw.as_ptr() as usize);
                     Some(string)
                 }
             }
@@ -317,11 +331,12 @@ mod detail {
     ) -> Result<Backtrace, CollectStackSampleError> {
         use crate::profiling::bindings::zend_generator_check_placeholder_frame;
 
-        let max_depth = 512;
         let mut samples = Vec::new();
         let mut execute_data_ptr = top_execute_data;
+        #[cfg(php_frameless)]
+        let mut last_func: *mut zend_function = core::ptr::null_mut();
 
-        samples.try_reserve(max_depth >> 3)?;
+        samples.try_reserve(MAX_STACK_DEPTH >> 3)?;
 
         while let Some(execute_data) = unsafe { execute_data_ptr.as_ref() } {
             // Nested generators leave a placeholder frame (func == NULL,
@@ -335,54 +350,67 @@ mod detail {
             let Some(execute_data) = (unsafe { execute_data_ptr.as_ref() }) else {
                 break;
             };
-            // allowed because it's only used on the frameless path
-            #[allow(unused_variables)]
-            if let Some(func) = unsafe { execute_data.func.as_ref() } {
+            if let Some(func) = unsafe { execute_data.func() } {
                 // It's possible that this is a fake frame put there by the
                 // engine, see accel_preload on PHP 8.4 and the local variable
                 // `fake_execute_data`. The frame is zeroed in this case, so
                 // we can check for null.
+                let opline = func
+                    .op_array()
+                    .and_then(|op_array| safely_get_opline(op_array, execute_data.opline));
+
                 #[cfg(php_frameless)]
-                if !func.is_internal() {
-                    if let Some(opline) = safely_get_opline(execute_data) {
-                        match opline.opcode as u32 {
-                            ZEND_FRAMELESS_ICALL_0
-                            | ZEND_FRAMELESS_ICALL_1
-                            | ZEND_FRAMELESS_ICALL_2
-                            | ZEND_FRAMELESS_ICALL_3 => {
-                                let func = unsafe {
-                                    &**zend_flf_functions.offset(opline.extended_value as isize)
+                if let Some(opline) = opline {
+                    match opline.opcode as u32 {
+                        ZEND_FRAMELESS_ICALL_0
+                        | ZEND_FRAMELESS_ICALL_1
+                        | ZEND_FRAMELESS_ICALL_2
+                        | ZEND_FRAMELESS_ICALL_3 => {
+                            // SAFETY: This cannot crash here, because it would have crashed in
+                            // `trampoline::install()` already. Every entry in `zend_flf_functions`
+                            // is an internal function.
+                            let flf_ptr = unsafe {
+                                *zend_flf_functions.offset(opline.extended_value as isize)
+                            };
+                            // When a Zend observer (e.g. ddtrace) is registered, PHP pushes a
+                            // real execute_data frame for the frameless call while caller->opline
+                            // still points to ZEND_FRAMELESS_ICALL_*. Skip the synthetic frame if
+                            // the callee already emitted it.
+                            if last_func != flf_ptr {
+                                let function = unsafe {
+                                    extract_function_name(ZendFunction::Internal(
+                                        &(*flf_ptr).internal_function,
+                                    ))
+                                    .unwrap_unchecked()
                                 };
-                                samples.try_push(ZendFrame {
-                                    function: extract_function_name(func).unwrap(),
+                                let frame = ZendFrame {
+                                    function,
                                     file: None,
                                     line: 0,
-                                })?;
+                                };
+                                if !try_push_frame(&mut samples, MAX_STACK_DEPTH, frame)? {
+                                    break;
+                                }
                             }
-                            _ => {}
                         }
+                        _ => {}
                     }
                 }
 
-                let maybe_frame = unsafe { collect_call_frame(execute_data, string_set) };
-                if let Some(frame) = maybe_frame {
-                    samples.try_push(frame)?;
+                let lineno = opline.map_or(0, |opline| opline.lineno);
 
-                    // -1 to reserve room for the [truncated] message. In case
-                    // the backend and/or frontend have the same limit, without
-                    // subtracting one, then the [truncated] message itself
-                    // would be truncated!
-                    if samples.len() == max_depth - 1 {
-                        samples.try_push(ZendFrame {
-                            function: COW_TRUNCATED,
-                            file: None,
-                            line: 0,
-                        })?;
+                let maybe_frame = unsafe { collect_call_frame(func, lineno, string_set) };
+                if let Some(frame) = maybe_frame {
+                    if !try_push_frame(&mut samples, MAX_STACK_DEPTH, frame)? {
                         break;
                     }
                 }
             }
 
+            #[cfg(php_frameless)]
+            {
+                last_func = execute_data.func;
+            }
             execute_data_ptr = execute_data.prev_execute_data;
         }
         Ok(Backtrace::new(samples))
@@ -405,20 +433,20 @@ mod detail {
     }
 
     unsafe fn collect_call_frame(
-        execute_data: &zend_execute_data,
+        func: ZendFunction<'_>,
+        lineno: u32,
         string_set: &mut StringSet,
     ) -> Option<ZendFrame> {
-        use crate::profiling::bindings::ddog_php_prof_function_run_time_cache;
-
-        let func = execute_data.func.as_ref()?;
-        let (function, file, line) = match ddog_php_prof_function_run_time_cache(func) {
+        let (function, file) = match func.run_time_cache() {
             Some(slots) => {
                 let mut string_cache = StringCache {
                     cache_slots: slots,
                     string_set,
                 };
                 let function = handle_function_cache_slot(func, &mut string_cache);
-                let (file, line) = handle_file_cache_slot(execute_data, &mut string_cache);
+                let file = func
+                    .op_array()
+                    .and_then(|op_array| handle_file_cache_slot(op_array, &mut string_cache));
 
                 #[cfg(feature = "debug_stats")]
                 {
@@ -426,7 +454,7 @@ mod detail {
                     // If we cannot borrow the stats, then something has gone
                     // wrong, but it's not that important.
                     _ = FUNCTION_CACHE_STATS.try_with_borrow_mut(|stats| {
-                        if cache_slots[0] == 0 {
+                        if cache_slots[0].get() == 0 {
                             stats.missed += 1;
                         } else {
                             stats.hit += 1;
@@ -434,7 +462,7 @@ mod detail {
                     });
                 }
 
-                (function, file.map(Cow::Owned), line)
+                (function, file.map(Cow::Owned))
             }
 
             None => {
@@ -445,8 +473,8 @@ mod detail {
                     _ = FUNCTION_CACHE_STATS.try_with_borrow_mut(|stats| stats.not_applicable += 1);
                 }
                 let function = extract_function_name(func);
-                let (file, line) = extract_file_and_line(execute_data);
-                (function, file, line)
+                let file = func.op_array().map(|op_array| extract_file(op_array));
+                (function, file)
             }
         };
 
@@ -454,7 +482,7 @@ mod detail {
             Some(ZendFrame {
                 function: function.unwrap_or(COW_PHP_OPEN_TAG),
                 file,
-                line,
+                line: lineno,
             })
         } else {
             None
@@ -462,7 +490,7 @@ mod detail {
     }
 
     fn handle_function_cache_slot(
-        func: &zend_function,
+        func: ZendFunction<'_>,
         string_cache: &mut StringCache,
     ) -> Option<Cow<'static, str>> {
         let fname =
@@ -471,32 +499,13 @@ mod detail {
     }
 
     unsafe fn handle_file_cache_slot(
-        execute_data: &zend_execute_data,
+        op_array: &zend_op_array,
         string_cache: &mut StringCache,
-    ) -> (Option<String>, u32) {
-        let option = string_cache.get_or_insert(1, || -> Option<String> {
-            unsafe {
-                // Safety: if we have cache slots, we definitely have a func.
-                let func = &*execute_data.func;
-                if func.is_internal() {
-                    return None;
-                };
-
-                // SAFETY: calling C function with correct args.
-                let file = zai_str_from_zstr(func.op_array.filename.as_mut()).into_string();
-                Some(file)
-            }
-        });
-        match option {
-            Some(filename) => {
-                let lineno = match safely_get_opline(execute_data) {
-                    Some(opline) => opline.lineno,
-                    None => 0,
-                };
-                (Some(filename), lineno)
-            }
-            None => (None, 0),
-        }
+    ) -> Option<String> {
+        string_cache.get_or_insert(1, || {
+            // SAFETY: calling C function with correct args.
+            Some(zai_str_from_zstr(op_array.filename.as_mut()).into_string())
+        })
     }
 }
 
@@ -522,8 +531,7 @@ mod detail {
         #[cfg(feature = "tracing")]
         let _span = tracing::trace_span!("collect_stack_sample").entered();
 
-        let max_depth = 512;
-        let mut samples = Vec::with_capacity(max_depth >> 3);
+        let mut samples = Vec::with_capacity(MAX_STACK_DEPTH >> 3);
         let mut execute_data_ptr = top_execute_data;
 
         while let Some(execute_data) = unsafe { execute_data_ptr.as_ref() } {
@@ -536,18 +544,7 @@ mod detail {
             };
             let maybe_frame = unsafe { collect_call_frame(execute_data) };
             if let Some(frame) = maybe_frame {
-                samples.try_push(frame)?;
-
-                /* -1 to reserve room for the [truncated] message. In case the
-                 * backend and/or frontend have the same limit, without the -1
-                 * then ironically the [truncated] message would be truncated.
-                 */
-                if samples.len() == max_depth - 1 {
-                    samples.try_push(ZendFrame {
-                        function: COW_TRUNCATED,
-                        file: None,
-                        line: 0,
-                    })?;
+                if !try_push_frame(&mut samples, MAX_STACK_DEPTH, frame)? {
                     break;
                 }
             }
@@ -558,9 +555,13 @@ mod detail {
     }
 
     unsafe fn collect_call_frame(execute_data: &zend_execute_data) -> Option<ZendFrame> {
-        if let Some(func) = execute_data.func.as_ref() {
+        if let Some(func) = execute_data.func() {
             let function = extract_function_name(func);
-            let (file, line) = extract_file_and_line(execute_data);
+            let op_array = func.op_array();
+            let file = op_array.map(|op_array| extract_file(op_array));
+            let line = op_array
+                .and_then(|op_array| safely_get_opline(op_array, execute_data.opline))
+                .map_or(0, |opline| opline.lineno);
 
             // Only create a new frame if there's file or function info.
             if file.is_some() || function.is_some() {
@@ -578,3 +579,82 @@ mod detail {
 }
 
 pub use detail::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(name: &'static str) -> ZendFrame {
+        ZendFrame {
+            function: Cow::Borrowed(name),
+            file: None,
+            line: 0,
+        }
+    }
+
+    #[test]
+    fn try_push_frame_keeps_exact_max_depth_without_truncation() {
+        let mut samples = Vec::new();
+        for _ in 0..MAX_STACK_DEPTH {
+            assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("f")).unwrap());
+        }
+        assert_eq!(samples.len(), MAX_STACK_DEPTH);
+        assert!(samples.iter().all(|f| f.function != COW_TRUNCATED));
+    }
+
+    #[test]
+    fn try_push_frame_truncates_on_overflow_without_exceeding_max_depth() {
+        let mut samples = Vec::new();
+        samples.try_reserve(MAX_STACK_DEPTH >> 3).unwrap();
+        for _ in 0..MAX_STACK_DEPTH {
+            assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("f")).unwrap());
+        }
+        assert!(!try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("overflow")).unwrap());
+        assert_eq!(samples.len(), MAX_STACK_DEPTH);
+        assert_eq!(samples.capacity(), MAX_STACK_DEPTH);
+        assert_eq!(samples.last().unwrap().function, COW_TRUNCATED);
+        assert!(samples[..MAX_STACK_DEPTH - 1]
+            .iter()
+            .all(|f| f.function == "f"));
+    }
+
+    #[test]
+    fn try_push_frame_two_pushes_at_boundary_keep_512_and_truncate_on_513() {
+        let mut samples = Vec::new();
+        samples.try_reserve(MAX_STACK_DEPTH >> 3).unwrap();
+        for _ in 0..MAX_STACK_DEPTH - 2 {
+            assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("f")).unwrap());
+        }
+
+        // Single iteration emitting a frameless frame + its caller hits 512 exactly.
+        assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("frameless")).unwrap());
+        assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("caller")).unwrap());
+        assert_eq!(samples.len(), MAX_STACK_DEPTH);
+        assert_eq!(samples[MAX_STACK_DEPTH - 2].function, "frameless");
+        assert_eq!(samples[MAX_STACK_DEPTH - 1].function, "caller");
+
+        // A 513th frame replaces `caller` with [truncated] without reallocating.
+        assert!(!try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("root")).unwrap());
+        assert_eq!(samples.len(), MAX_STACK_DEPTH);
+        assert_eq!(samples.capacity(), MAX_STACK_DEPTH);
+        assert_eq!(samples[MAX_STACK_DEPTH - 2].function, "frameless");
+        assert_eq!(samples[MAX_STACK_DEPTH - 1].function, COW_TRUNCATED);
+    }
+
+    #[test]
+    fn try_push_frame_two_pushes_starting_at_max_depth_minus_one() {
+        let mut samples = Vec::new();
+        samples.try_reserve(MAX_STACK_DEPTH >> 3).unwrap();
+        for _ in 0..MAX_STACK_DEPTH - 1 {
+            assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("f")).unwrap());
+        }
+
+        // Frameless frame takes slot 511; caller in the same iteration overflows.
+        assert!(try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("frameless")).unwrap());
+        assert!(!try_push_frame(&mut samples, MAX_STACK_DEPTH, frame("caller")).unwrap());
+        assert_eq!(samples.len(), MAX_STACK_DEPTH);
+        assert_eq!(samples.capacity(), MAX_STACK_DEPTH);
+        assert_eq!(samples[MAX_STACK_DEPTH - 2].function, "f");
+        assert_eq!(samples[MAX_STACK_DEPTH - 1].function, COW_TRUNCATED);
+    }
+}

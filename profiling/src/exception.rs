@@ -39,7 +39,7 @@ pub struct ExceptionProfilingStats {
 
 impl ExceptionProfilingStats {
     fn new() -> ExceptionProfilingStats {
-        // Safety: this will only error if lambda <= 0
+        // SAFETY: this will only error if lambda <= 0
         let poisson =
             Poisson::new(EXCEPTION_PROFILING_INTERVAL.load(Ordering::Relaxed) as f64).unwrap();
         let mut stats = ExceptionProfilingStats {
@@ -90,7 +90,7 @@ fn collect_exception(
     };
 
     if let Some(profiler) = Profiler::get() {
-        // Safety: execute_data was provided by the engine, and the profiler doesn't mutate it.
+        // SAFETY: execute_data was provided by the engine, and the profiler doesn't mutate it.
         unsafe {
             profiler.collect_exception(
                 zend::ddog_php_prof_get_current_execute_data(),

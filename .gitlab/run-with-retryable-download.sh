@@ -18,13 +18,23 @@ fi
 # GitLab retries exit 75. Restrict this to errors that indicate a transient
 # download failure; missing releases and build errors should retain the
 # original status and fail immediately.
-github_server_error='Failed to download archive from https://github\.com/'
+github_server_error='Failed to download archive from https://(github\.com|depot-read-api-github-releases\.us1\.ddbuild\.io)/'
 github_server_error+='.*: 5[0-9]{2} '
 transport_error='Failed to (download archive|write archive entry contents'
 transport_error+=' to file):.*reqwest::Error.*'
-transport_error+='(ConnectionReset|ConnectionAborted|TimedOut|IncompleteMessage|UnexpectedEof|Temporary failure in name resolution)'
+transport_error+='(ConnectionReset|ConnectionAborted|TimedOut|IncompleteMessage|UnexpectedEof|Temporary failure in name resolution|failed to lookup address information: Try again)'
 if grep -Eq "$github_server_error|$transport_error" "$build_log"; then
     echo "Transient GitHub download failure; exiting 75 for GitLab retry." >&2
+    exit 75
+fi
+
+# Composer reports an HTTP error it gave up on as
+# 'The "URL" file could not be downloaded (HTTP/2 504 )'.
+# Symfony can split a word across lines, so remove console whitespace before matching.
+if [[ " $* " == *composer* ]] &&
+    tr -d '[:space:]' < "$build_log" |
+        grep -E 'filecouldnotbedownloaded\(HTTP/(1\.[01]|2(\.0)?|3(\.0)?)(429|5[0-9]{2})([^0-9]|$)' >/dev/null; then
+    echo "Transient composer download failure (HTTP 429/5xx); exiting 75 for GitLab retry." >&2
     exit 75
 fi
 
@@ -70,6 +80,25 @@ fi
 if grep -Fq 'Mirror sync in progress?' "$build_log"; then
     echo "APT reports a possible mirror sync issue; exiting 75 for GitLab retry." >&2
     echo "If retries fail, refresh APT lists, check any caching proxy, or investigate/switch the mirror." >&2
+    exit 75
+fi
+
+# Depot keeps what a timed-out APT call already fetched, so a job retry can finish.
+if [ "$build_status" -eq 124 ] && [ "${1:-}" = timeout ] && [ "${3:-}" = apt-get ]; then
+    echo "Ubuntu APT command timed out; exiting 75 for GitLab retry." >&2
+    exit 75
+fi
+
+# Transient Depot HTTP 5xx / transport errors during APT fetches (e.g. first-miss S3
+# cache fill) exit 75 for GitLab retry; 404s from immutable snapshots keep their exit code.
+if grep -Eq '(Err:[0-9]+|E: Failed to fetch) https?://depot-read-api-bzl\.us1\.ddbuild\.io/.*(50[0234]|Could not connect|Connection timed out|Connection reset|Could not resolve|Temporary failure resolving)' "$build_log" ||
+    awk '
+        /Err:[0-9]+ https?:\/\/depot-read-api-bzl\.us1\.ddbuild\.io\// { depot_apt = 1; next }
+        depot_apt && /^[[:space:]]*(50[0234]([[:space:]]|$)|Could not connect|Connection timed out|Connection reset|Could not resolve|Temporary failure resolving)/ { retry = 1 }
+        depot_apt { depot_apt = 0 }
+        END { exit !retry }
+    ' "$build_log"; then
+    echo "Transient Depot APT error; exiting 75 for GitLab retry." >&2
     exit 75
 fi
 

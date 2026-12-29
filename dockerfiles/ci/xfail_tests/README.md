@@ -180,15 +180,15 @@ Test does http request to shut down server.
 
 Distributed tracing headers are injected
 
-## `ext/curl/tests/curl_getinfo_CURLINFO_HEADER_OUT.phpt`, `ext/standard/tests/http/ghsa-fpwc-w8rq-cr92-002.phpt`
+## `ext/curl/tests/curl_getinfo_CURLINFO_HEADER_OUT.phpt`, `ext/standard/tests/http/ghsa-fpwc-w8rq-cr92.phpt`, `ext/standard/tests/http/ghsa-fpwc-w8rq-cr92-002.phpt`
 
-Disabled on versions: `8.6`.
+Disabled on versions: `8.2`–`8.6` (`ghsa-fpwc-w8rq-cr92.phpt`), `8.5`–`8.6` (`ghsa-fpwc-w8rq-cr92-002.phpt`), `8.6` (`curl_getinfo_CURLINFO_HEADER_OUT.phpt`).
 
 The dumped request headers include the injected `x-datadog-*`/`traceparent`/`tracestate` headers.
 
 ## `ext/soap/tests/gh23686/*.phpt` (the 28 listed in `8.6.list`), `sapi/cli/tests/gh16137_duplicate_headers.phpt`
 
-Disabled on versions: `8.6` (new in 8.6.0RC4/RC5, not yet in the 8.4/8.5 releases used in CI).
+Disabled on versions: `8.6` (`ext/soap/tests/gh23686`), `8.4`–`8.6` (`gh16137_duplicate_headers.phpt`).
 
 The dumped request headers include the injected `x-datadog-*`/`traceparent`/`tracestate` headers.
 

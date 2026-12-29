@@ -19,7 +19,7 @@ services:
         - ../../:/app
 
   7.0-alpine:
-    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-7.0
+    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-7.0${ALPINE_NEXT_SUFFIX}
     build:
       context: .
       x-bake: *bake
@@ -32,7 +32,7 @@ services:
         - ../../:/app
 
   7.1-alpine:
-    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-7.1
+    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-7.1${ALPINE_NEXT_SUFFIX}
     build:
       context: .
       x-bake: *bake
@@ -45,7 +45,7 @@ services:
         - ../../:/app
 
   7.2-alpine:
-    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-7.2
+    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-7.2${ALPINE_NEXT_SUFFIX}
     build:
       context: .
       x-bake: *bake
@@ -58,7 +58,7 @@ services:
         - ../../:/app
 
   7.3-alpine:
-    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-7.3
+    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-7.3${ALPINE_NEXT_SUFFIX}
     build:
       context: .
       x-bake: *bake
@@ -71,7 +71,7 @@ services:
         - ../../:/app
 
   7.4-alpine:
-    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-7.4
+    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-7.4${ALPINE_NEXT_SUFFIX}
     build:
       context: .
       x-bake: *bake
@@ -84,7 +84,7 @@ services:
         - ../../:/app
 
   8.0-alpine:
-    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.0
+    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.0${ALPINE_NEXT_SUFFIX}
     build:
       context: .
       x-bake: *bake
@@ -97,80 +97,80 @@ services:
       - ../../:/app
 
   8.1-alpine:
-    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.1
+    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.1${ALPINE_NEXT_SUFFIX}
     build:
       context: .
       x-bake: *bake
       args:
         <<: *build-base
-        phpVersion: 8.1.31
-        phpSha256Hash: 618923b407c4575bfee085f00c4aaa16a5cc86d4b1eb893c0f352d61541bbfb1
+        phpVersion: 8.1.34
+        phpSha256Hash: 3c5b060ec8e0d5dd1d8237823f3161cc8bc5342aab3c46893eba9857759c4bfa
         phpApi: 20210902
     volumes:
       - ../../:/app
 
   8.2-alpine:
-    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.2
+    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.2${ALPINE_NEXT_SUFFIX}
     build:
       context: .
       x-bake: *bake
       args:
         <<: *build-base
-        phpVersion: 8.2.33
-        phpSha256Hash: 9a525d4db1237ede408e454b46f5a93b9e45d83d71753592e3f921903d917e07
+        phpVersion: 8.2.37
+        phpSha256Hash: 39f30a037ac1370d4bc4a656d40f73c4997b83bcabebb458c4f64a23e97f2ee1
         phpApi: 20220829
     volumes:
       - ../../:/app
 
   8.3-alpine:
-    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.3
+    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.3${ALPINE_NEXT_SUFFIX}
     build:
       context: .
       x-bake: *bake
       args:
         <<: *build-base
-        phpVersion: 8.3.33
-        phpSha256Hash: f43566da482abeb1614a512dabeda74967847ce8e176a977390d7a115e7812fd
+        phpVersion: 8.3.38
+        phpSha256Hash: ca6f298ed88d636d0e5ae32e48d4676f9046ef1d1b7acdea8384a92a1e789c2e
         phpApi: 20230831
     volumes:
       - ../../:/app
 
   8.4-alpine:
-    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.4
+    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.4${ALPINE_NEXT_SUFFIX}
     build:
       context: .
       x-bake: *bake
       args:
         <<: *build-base
-        phpVersion: 8.4.25
-        phpSha256Hash: 5cde1da976b728fa09e6b549a4c8afcd0c180337028dacf34f73b11be50253db
+        phpVersion: 8.4.29
+        phpSha256Hash: af98d3953944696a41a2264fbea8551170ebbcc933527dc846d93ff17849097a
         phpApi: 20240924
     volumes:
       - ../../:/app
 
   8.5-alpine:
-    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.5
+    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.5${ALPINE_NEXT_SUFFIX}
     build:
       context: .
       x-bake: *bake
       args:
         <<: *build-base
-        phpVersion: 8.5.10
-        phpSha256Hash: "f5c0ac99b85b3d677de475c2e4f509f9b4f54663f3ee5a84d6d9481a521d4100"
+        phpVersion: 8.5.14
+        phpSha256Hash: "d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1"
         phpApi: 20250925
     volumes:
       - ../../:/app
 
   8.6-alpine:
-    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.6
+    image: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-compile-extension-alpine-8.6${ALPINE_NEXT_SUFFIX}
     build:
       context: .
       x-bake: *bake
       args:
         <<: *build-base
-        phpVersion: 8.6.0RC7
-        phpTarGzUrl: https://downloads.php.net/~svpernova09/php-8.6.0RC7.tar.gz
-        phpSha256Hash: "68b753e1d45e1417c6874008500de66102963cf0791e8c541211e9386318722e"
+        phpVersion: 8.6.1
+        phpTarGzUrl: https://www.php.net/distributions/php-8.6.1.tar.gz
+        phpSha256Hash: "32684d9c10e9a412d7eec42697010f08eeef7fa225f28fef20fda95740c24018"
         phpApi: 20261112
     volumes:
       - ../../:/app

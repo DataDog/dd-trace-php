@@ -5,6 +5,30 @@ set -euo pipefail
 export SCENARIO=$BP_SCENARIO
 unset CI DD_TRACE_ASSUME_COMPILED
 
+# Both revisions share VERSION, hence the sidecar socket: stop the previous revision's sidecar,
+# whose IPC protocol may differ, so that this revision's processes start their own.
+sidecar_pids() {
+  local stat pid comm state rest
+  for stat in /proc/[0-9]*/stat; do
+    read -r pid comm state rest 2>/dev/null <"$stat" || continue
+    # A zombie has already released the socket.
+    if [ "$comm" = "(dd-ipc-helper)" ] && [ "$state" != Z ]; then echo "$pid"; fi
+  done
+}
+pids=$(sidecar_pids)
+if [ -n "$pids" ]; then
+  kill $pids 2>/dev/null || :
+  # The sidecar forces its own exit 10.1 s after SIGTERM (SHUTDOWN_DEADLINE in libdatadog's datadog-sidecar/src/entry.rs).
+  for _ in $(seq 200); do
+    [ -z "$(sidecar_pids)" ] && break
+    sleep 0.1
+  done
+  if [ -n "$(sidecar_pids)" ]; then
+    echo "The previous revision's sidecar did not exit on SIGTERM" >&2
+    exit 1
+  fi
+fi
+
 if [ "$BOLT_MODE" != off ]; then
   EXTENSION_DIR=$(php -n -r 'echo ini_get("extension_dir");')
   # A previous worker may still map the installed library; replace it atomically.

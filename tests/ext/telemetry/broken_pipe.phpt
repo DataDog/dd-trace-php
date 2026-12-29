@@ -70,7 +70,7 @@ if ($i == 300) {
 ?>
 --EXPECTF--
 [ddtrace] [info] [%d] Flushing v1 trace of size 1 to send-queue for %sbroken_pipe-telemetry.out%A
-[ddtrace] [datadog_sidecar::service::blocking] [%d] The sidecar transport is closed. Reconnecting... This generally indicates a problem with the sidecar, most likely a crash. Check the logs / core dump locations and possibly report a bug.
+[ddtrace] [datadog_sidecar::service::blocking] [%d] The sidecar transport is closed. Reconnecting... The sidecar crashed, or handed its clients over to a fresh one as it ran out of descriptors: check its logs, and the core dump locations for a crash.
 string(11) "app-started"
 string(25) "broken_pipe-telemetry-app"
 string(8) "test-env"

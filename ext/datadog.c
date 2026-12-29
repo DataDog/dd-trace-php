@@ -941,9 +941,6 @@ static PHP_RINIT_FUNCTION(datadog) {
         if (ddog_php_prof_rinit(type, module_number) != SUCCESS) {
             return FAILURE;
         }
-#ifdef TRACER
-        ddtrace_set_profiling_notify_enabled(ddog_php_prof_is_enabled());
-#endif
     }
 #endif
 #ifdef APPSEC
@@ -1006,12 +1003,6 @@ static int datadog_rshutdown_products(int type, int module_number) {
 
 #ifdef TRACER
     ddtrace_rshutdown(fast_shutdown);
-#ifdef PROFILING
-    // Keep Endpoint Profiling notification available while tracer RSHUTDOWN
-    // closes the request's automatic root span. Profiler request locals remain
-    // valid until post-deactivate.
-    ddtrace_set_profiling_notify_enabled(false);
-#endif
 #endif
 
     if (!datadog_disable) {

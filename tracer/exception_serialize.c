@@ -237,7 +237,7 @@ void ddtrace_create_capture_value(zval *zv, struct ddog_CaptureValue *value, con
                             #else
                             zend_get_properties_for(zv, ZEND_PROP_PURPOSE_DEBUG)
                             #endif
-                                                            : Z_OBJPROP_P(zv);
+                                                            : ddtrace_get_properties_no_lazy_init(zv);
 
             if (!ht) {
                 break;

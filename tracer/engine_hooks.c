@@ -67,18 +67,13 @@ void dd_search_for_profiling_symbols(void *arg) {
 void ddtrace_fetch_profiling_symbols(void) {
 #ifdef PROFILING
     profiling_interrupt_function = ddog_php_prof_interrupt_function;
-    // Notification follows the profiler's request-level enabled state.
-    profiling_notify_trace_finished = NULL;
+    // Set once at startup and never changed, so it is safe to read from any
+    // thread under ZTS. The profiler checks its own settings on each call.
+    profiling_notify_trace_finished = datadog_profiling_notify_trace_finished;
 #else
     zend_llist_apply(&zend_extensions, dd_search_for_profiling_symbols);
 #endif
 }
-
-#ifdef PROFILING
-void ddtrace_set_profiling_notify_enabled(bool enabled) {
-    profiling_notify_trace_finished = enabled ? datadog_profiling_notify_trace_finished : NULL;
-}
-#endif
 
 void ddtrace_engine_hooks_minit(void) {
     _compile_minit();

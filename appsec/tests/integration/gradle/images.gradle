@@ -5,11 +5,24 @@ final String pushRepo = project.findProperty('pushRepo') ?: repo
 
 apply from: "$rootDir/gradle/tag_mappings.gradle"
 
-if (System.getenv('GITLAB_CI') == 'true') {
+// Registry path standing in for docker.io. DOCKER_MIRROR (or the dockerMirror
+// property) overrides it where neither Docker Hub nor CI's ECR pull-through
+// cache should be used.
+def dockerMirrorOverride = System.getenv('DOCKER_MIRROR') ?: project.findProperty('dockerMirror')
+if (dockerMirrorOverride) {
+    ext.dockerMirror = dockerMirrorOverride
+} else if (System.getenv('GITLAB_CI') == 'true') {
     ext.dockerMirror = '669783387624.dkr.ecr.us-east-1.amazonaws.com/dockerhub'
 } else {
     ext.dockerMirror = 'docker.io'
 }
+// Where tests pull Docker Hub's official images (library/...) and the test
+// images from, by default under dockerMirror as on Docker Hub. Mirrors such as
+// registry.ddbuild.io/images/mirror drop library/, and the published test
+// images' Docker Hub indexes are also in pushRepo, as <tag>-dockerhub (see
+// .gitlab/copy-appsec-dockerhub-indexes.sh).
+ext.dockerLibraryMirror = project.findProperty('dockerLibraryMirror') ?: "${ext.dockerMirror}/library"
+ext.appsecImageMirror = project.findProperty('appsecImageMirror') ?: "${ext.dockerMirror}/${repo}"
 final List<String> dockerMirrorArgs = [
         '--build-arg', "DOCKER_REGISTRY=${ext.dockerMirror}",
 ]

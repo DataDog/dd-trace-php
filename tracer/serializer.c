@@ -1400,7 +1400,6 @@ ddog_SpanBytes *ddtrace_serialize_span_to_rust_span(ddtrace_span_data *span, ddt
             type = (zai_str) ZAI_STR_FROM_ZSTR(pre.type);
         }
         zai_str resource = (zai_str)ZAI_STR_FROM_ZSTR(pre.resource);
-        LOG(DEBUG, "Notifying profiler of finished local root span.");
         profiling_notify_trace_finished(span->span_id, type, resource);
     }
 

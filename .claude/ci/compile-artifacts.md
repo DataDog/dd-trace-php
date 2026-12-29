@@ -15,7 +15,7 @@ If you need to run this step outside a build script and your host lacks `binutil
 
 ```bash
 .claude/ci/dockerh --cache tracer-8.3-debug \
-    datadog/dd-trace-ci:php-8.3_bookworm-11 -- \
+    datadog/dd-trace-ci:php-8.3_bookworm-17 -- \
     objcopy --compress-debug-sections /project/dd-trace-php/tmp/build_extension/modules/ddtrace.so
 ```
 
@@ -45,8 +45,8 @@ If you need to run this step outside a build script and your host lacks `binutil
 
 | CI Job | Image | What it does |
 |--------|-------|--------------|
-| `compile extension: debug` | `dd-trace-ci:php-{ver}_bookworm-11` | Runs `append-build-id.sh` to stamp VERSION; compiles Rust (`compile_rust.sh`, debug profile) and C (`make -j static`) in parallel; `make static` also builds `php_sidecar_mockgen` (a secondary Rust tool that weakens PHP symbol references, not a C-stub generator); links `ddtrace.a` + `libdatadog_php.a` → `ddtrace.so` with the generated target export list and `-soname ddtrace.so`. Sets `SHARED=1` (adds `--cfg php_shared_build` to `RUSTFLAGS`). |
-| `compile extension: debug-zts-asan` | `dd-trace-ci:php-{ver}_bookworm-11` | Same as `compile extension: debug` (inherits `SHARED=1` via `extends:`) but with `WITH_ASAN=1` (sets `ASAN=1`+`COMPILE_ASAN=1`) and `SWITCH_PHP_VERSION=debug-zts-asan`; produces `ddtrace.so` instrumented with AddressSanitizer for ASAN test jobs |
+| `compile extension: debug` | `dd-trace-ci:php-{ver}_bookworm-17` | Runs `append-build-id.sh` to stamp VERSION; compiles Rust (`compile_rust.sh`, debug profile) and C (`make -j static`) in parallel; `make static` also builds `php_sidecar_mockgen` (a secondary Rust tool that weakens PHP symbol references, not a C-stub generator); links `ddtrace.a` + `libdatadog_php.a` → `ddtrace.so` with the generated target export list and `-soname ddtrace.so`. Sets `SHARED=1` (adds `--cfg php_shared_build` to `RUSTFLAGS`). |
+| `compile extension: debug-zts-asan` | `dd-trace-ci:php-{ver}_bookworm-17` | Same as `compile extension: debug` (inherits `SHARED=1` via `extends:`) but with `WITH_ASAN=1` (sets `ASAN=1`+`COMPILE_ASAN=1`) and `SWITCH_PHP_VERSION=debug-zts-asan`; produces `ddtrace.so` instrumented with AddressSanitizer for ASAN test jobs |
 | `Prepare code` | `composer:2.10.3` | Runs `composer update` + `make generate` to produce `src/bridge/_generated_*.php` |
 
 Runner: `arch:{amd64,arm64}`
@@ -76,14 +76,14 @@ stage. `make generate` produces three files via `classpreloader`:
 | `compile tracing extension SSI: [7.0, {arch}, {triplet}]` | `dd-trace-ci:php-7.0_{platform}` | `make build-ssi-ddtrace` for NTS then ZTS; rebuilds common without a PHP-ABI archive and checks it against the sidecar job’s canonical DSO. Outputs `standalone_{arch}/`. |
 | `compile tracing sidecar: [{arch}, {triplet}]` | `dd-trace-ci:php-8.1_{platform}` | `build-sidecar.sh` uses `build-xlang-lto ssi-common` to build `libdatadog_php_{arch}[-alpine].so` (common runtime plus embedded AppSec helper), once per platform. Also retains a Rust archive solely for the legacy debug link; it is not shipped. |
 | `link tracing extension: [{arch}, {triplet}]` | `dd-trace-ci:php-8.1_{platform}` | Fans in PHP 7.0 and PHP 7.1+ combined artifacts. Skips already-built `.so` files, links the remaining legacy debug archive with matched LLD, and deletes intermediate `.a` files from `extensions_*`. |
-| `aggregate tracing extension: [{arch}]` | `dd-trace-ci:php-7.4_bookworm-11` | No-op `ls` that collects the completed link-job artifacts for ordinary extension packaging. |
-| `compile tracing extension asan: [{ver}, {arch}, {triplet}]` | `dd-trace-ci:php-{ver}_bookworm-11` | Switches to `debug-zts-asan` PHP; builds `ddtrace.so` directly with `RUST_DEBUG_BUILD=1` (Rust debug profile, no `.a` intermediate); copies to `extensions_$(uname -m)/ddtrace-${ABI_NO}-debug-zts.so`; post-processes with `objcopy --compress-debug-sections` |
+| `aggregate tracing extension: [{arch}]` | `dd-trace-ci:php-7.4_bookworm-17` | No-op `ls` that collects the completed link-job artifacts for ordinary extension packaging. |
+| `compile tracing extension asan: [{ver}, {arch}, {triplet}]` | `dd-trace-ci:php-{ver}_bookworm-17` | Switches to `debug-zts-asan` PHP; builds `ddtrace.so` directly with `RUST_DEBUG_BUILD=1` (Rust debug profile, no `.a` intermediate); copies to `extensions_$(uname -m)/ddtrace-${ABI_NO}-debug-zts.so`; post-processes with `objcopy --compress-debug-sections` |
 | `compile combined extension: [{ver}, {arch}, {triplet}]` | `dd-trace-ci:php-{ver}_{platform}` | PHP 7.1+ self-contained `ddtrace.so` with profiling and AppSec: `make xlang-lto` for NTS/ZTS on GNU and musl; `build-profiler.sh` for the non-LTO debug ABI on GNU. Copies results into `extensions_{arch}/ddtrace-{API}[-alpine][-debug\|-zts].so`. |
 | `compile SSI combined extension: [{ver}, {arch}, {triplet}]` | same | PHP 7.1+ NTS/ZTS via `build-xlang-lto ssi-combined` (GNU) or `build-ssi-combined-alpine.sh` (musl). Each invocation co-builds common and the PHP-ABI archive, then requires complete common DSO identity with the sidecar job’s canonical copy. Outputs `ssi_{arch}/ddtrace-{API}[-alpine][-zts].so`; does not republish common per PHP ABI. |
-| `aggregate SSI combined extension: [{arch}]` | `dd-trace-ci:php-7.4_bookworm-11` | Collects `ssi_*` from the SSI compile jobs for `package loader`. |
+| `aggregate SSI combined extension: [{arch}]` | `dd-trace-ci:php-7.4_bookworm-17` | Collects `ssi_*` from the SSI compile jobs for `package loader`. |
 | `compile loader: [{host_os}, {arch}]` | `dd-trace-ci:php-8.3_{platform}` (alpine: `php-compile-extension-alpine-8.3`) | Builds `dd_library_loader-$(uname -m)-${HOST_OS}.so` (SSI loader) via `phpize`+`configure`+`make` in `loader/`; on musl installs build deps via `apk add`; embeds `PHP_DD_LIBRARY_LOADER_VERSION` from `VERSION` file in CFLAGS |
 | `compile extension windows: [{ver}]` | `dd-trace-ci:php-{ver}_windows` | Runs a long-lived container via `docker run -d` + `docker exec`; builds NTS then ZTS via `phpize.bat` + `configure.bat --enable-debug-pack` + `nmake`; reuses NTS Rust `target/` for ZTS by moving it; outputs `extensions_x86_64/php_ddtrace-${ABI_NO}[-zts].dll` and `.pdb` debug symbols |
-| `pecl build` | `dd-trace-ci:php-7.4_bookworm-11` | Runs `tooling/bin/pecl-build` via `make build_pecl_package`; regenerates PHP bridge files via `composer -dtooling/generation`; mutates `package.xml` (version, date, file list) and `Cargo.toml` (strips profiling workspace member) in-place; produces `datadog_trace-*.tgz` via `pear package`; requires a clean tree to re-run |
+| `pecl build` | `dd-trace-ci:php-7.4_bookworm-17` | Runs `tooling/bin/pecl-build` via `make build_pecl_package`; regenerates PHP bridge files via `composer -dtooling/generation`; mutates `package.xml` (version, date, file list) and `Cargo.toml` (strips profiling workspace member) in-place; produces `datadog_trace-*.tgz` via `pear package`; requires a clean tree to re-run |
 
 Runner: `arch:{amd64,arm64}` (Linux jobs) or `windows-v2:2019` (Windows)
 Matrix (legacy tracing): PHP 7.0 x 4 build platforms (x86_64-alpine-linux-musl, aarch64-alpine-linux-musl, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu)
@@ -313,7 +313,7 @@ build dependencies.
 ```bash
 # compile extension: debug (tracer pipeline, PHP 8.3)
 .claude/ci/dockerh --cache tracer-8.3-debug --overlayfs --root \
-    datadog/dd-trace-ci:php-8.3_bookworm-11 \
+    datadog/dd-trace-ci:php-8.3_bookworm-17 \
     -e CI_COMMIT_SHA=$(git rev-parse HEAD) \
     -e CI_COMMIT_BRANCH=$(git rev-parse --abbrev-ref HEAD) \
     -e SHARED=1 \
@@ -321,7 +321,7 @@ build dependencies.
 
 # compile extension: debug-zts-asan (tracer pipeline, PHP 8.3)
 .claude/ci/dockerh --cache tracer-8.3-debug-zts-asan --overlayfs --root \
-    datadog/dd-trace-ci:php-8.3_bookworm-11 \
+    datadog/dd-trace-ci:php-8.3_bookworm-17 \
     -e CI_COMMIT_SHA=$(git rev-parse HEAD) \
     -e CI_COMMIT_BRANCH=$(git rev-parse --abbrev-ref HEAD) \
     -e WITH_ASAN=1 \
@@ -361,7 +361,7 @@ build dependencies.
 
 # pecl build
 .claude/ci/dockerh --cache compile-pecl --overlayfs \
-    datadog/dd-trace-ci:php-7.4_bookworm-11 \
+    datadog/dd-trace-ci:php-7.4_bookworm-17 \
     -e CI_COMMIT_SHA=$(git rev-parse HEAD) \
     -e CI_COMMIT_BRANCH=$(git rev-parse --abbrev-ref HEAD) \
     -- make build_pecl_package
