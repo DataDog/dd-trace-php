@@ -45,6 +45,13 @@ if [[ ${PHP_MAJOR_MINOR} =~ ^7\.[0-3]$ && -f $proc_open_test ]]; then
   cp "${CI_PROJECT_DIR}/.gitlab/patches/php-7-proc_open_bug60120.phpt" "$proc_open_test"
 fi
 
+# curl_basic_017 expects each multi handle's body to reach the output whole.
+# Hold one body's second write behind the others to check it deterministically.
+curl_multi_test=ext/curl/tests/curl_basic_017.phpt
+if [[ ${PHP_MAJOR_MINOR} =~ ^7\.[0-3]$ && -f $curl_multi_test ]]; then
+  cp "${CI_PROJECT_DIR}/.gitlab/patches/php-7-curl_basic_017_held_write.phpt" ext/curl/tests/curl_basic_017_held_write.phpt
+fi
+
 if [[ ${PHP_MAJOR_MINOR} == 8.* ]]; then
   curl_patch="${CI_PROJECT_DIR}/.gitlab/patches/php-8-curl-server-startup.patch"
   if ! patch -p1 --reverse --force --dry-run --fuzz=0 < "$curl_patch" > /dev/null; then
