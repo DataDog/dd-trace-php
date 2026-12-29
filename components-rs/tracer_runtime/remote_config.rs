@@ -711,7 +711,10 @@ pub extern "C" fn ddog_remote_config_get_loaded_configs(
     }
 
     for config_id in remote_config.dynamic_config.active_configs.keys() {
-        entries.insert(config_id.clone(), serde_json::json!({"type": "apm_tracing"}));
+        entries.insert(
+            config_id.clone(),
+            serde_json::json!({"type": "apm_tracing"}),
+        );
     }
 
     let json = serde_json::Value::Object(entries).to_string();
