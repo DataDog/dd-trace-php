@@ -49,10 +49,39 @@ final class DatadogTraceProcessor implements ExtendedSpanProcessorInterface
         $isLocalRoot = !$parentSpanContext->isValid() || $hasRemoteParent;
 
         $propagatedPriority = null;
+        $origin = null;
+        $propagatedTags = [];
+        $propagatedDm = null;
+        $tracestate = null;
+        $otelRv = null;
+        $otelTh = null;
+
         if ($hasRemoteParent) {
             $prio = $parentContext->get(DatadogPropagator::propagatedPriorityKey());
             if (\is_int($prio)) {
                 $propagatedPriority = $prio;
+            }
+            $meta = $parentContext->get(DatadogPropagator::propagatedMetaKey());
+            if (\is_array($meta)) {
+                $origin = isset($meta['origin']) && \is_string($meta['origin']) ? $meta['origin'] : null;
+                $propagatedTags = isset($meta['tags']) && \is_array($meta['tags']) ? $meta['tags'] : [];
+                $propagatedDm = isset($meta['dm']) && \is_string($meta['dm']) ? $meta['dm'] : null;
+                $tracestate = isset($meta['tracestate']) && \is_string($meta['tracestate']) ? $meta['tracestate'] : null;
+                $otelRv = isset($meta['otel_rv']) && \is_string($meta['otel_rv']) ? $meta['otel_rv'] : null;
+                $otelTh = isset($meta['otel_th']) && \is_string($meta['otel_th']) ? $meta['otel_th'] : null;
+
+                // Apply extracted non-_dd.p.* diagnostic tags (e.g. _dd.parent_id, _dd.propagation_error) to local root span
+                if (isset($meta['span_attrs']) && \is_array($meta['span_attrs'])) {
+                    foreach ($meta['span_attrs'] as $ak => $av) {
+                        $span->setAttribute((string) $ak, $av);
+                    }
+                }
+            }
+        } else {
+            // Standalone x-datadog-origin without valid trace id (matching distributed_tracing_headers.c:568)
+            $meta = $parentContext->get(DatadogPropagator::propagatedMetaKey());
+            if (\is_array($meta) && isset($meta['origin']) && \is_string($meta['origin'])) {
+                $origin = $meta['origin'];
             }
         }
 
@@ -62,6 +91,12 @@ final class DatadogTraceProcessor implements ExtendedSpanProcessorInterface
             $isLocalRoot,
             $hasRemoteParent,
             $propagatedPriority,
+            $origin,
+            $propagatedTags,
+            $propagatedDm,
+            $tracestate,
+            $otelRv,
+            $otelTh,
         );
     }
 
@@ -86,7 +121,7 @@ final class DatadogTraceProcessor implements ExtendedSpanProcessorInterface
         $readyChunk = $this->registry->onSpanEnd($spanData, $this->spansLimit);
 
         if ($readyChunk !== null && $readyChunk['spans'] !== []) {
-            $this->exporter->export($readyChunk['spans']);
+            $this->exportChunk($readyChunk);
         }
     }
 
@@ -94,7 +129,7 @@ final class DatadogTraceProcessor implements ExtendedSpanProcessorInterface
     {
         foreach ($this->registry->drainAll() as $chunk) {
             if ($chunk['spans'] !== []) {
-                $this->exporter->export($chunk['spans'], $cancellation);
+                $this->exportChunk($chunk, $cancellation);
             }
         }
 
@@ -112,6 +147,17 @@ final class DatadogTraceProcessor implements ExtendedSpanProcessorInterface
         return $this->exporter->shutdown($cancellation);
     }
 
+    /**
+     * @param array<string, mixed> $chunk
+     */
+    private function exportChunk(array $chunk, ?CancellationInterface $cancellation = null): void
+    {
+        if ($this->exporter instanceof DatadogExporter) {
+            $this->exporter->attachChunkMetadata($chunk['traceId'], $chunk);
+        }
+        $this->exporter->export($chunk['spans'], $cancellation);
+    }
+
     private static function resolveDefaultService(): string
     {
         if (\function_exists('dd_trace_env_config')) {
@@ -120,7 +166,7 @@ final class DatadogTraceProcessor implements ExtendedSpanProcessorInterface
                 return $svc;
             }
         }
-        return 'unnamed-php-service';
+        return '';
     }
 
     private static function resolveSpansLimit(): int

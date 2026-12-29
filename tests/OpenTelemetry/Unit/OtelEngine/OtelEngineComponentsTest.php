@@ -6,6 +6,7 @@ namespace DDTrace\Tests\OpenTelemetry\Unit\OtelEngine;
 
 use DDTrace\OtelEngine\Bootstrap;
 use DDTrace\OtelEngine\DatadogContextStorage;
+use DDTrace\OtelEngine\DatadogExporter;
 use DDTrace\OtelEngine\DatadogPropagator;
 use DDTrace\OtelEngine\DatadogSampler;
 use DDTrace\OtelEngine\DatadogTraceProcessor;
@@ -224,20 +225,74 @@ final class OtelEngineComponentsTest extends TestCase
 
         $childAttrs = $spansByName['SELECT orders']->getAttributes()->toArray();
         $this->assertSame('mysql.query', $childAttrs['operation.name']);
-        $this->assertSame('sql', $childAttrs['span.type']);
-        $this->assertSame('SELECT * FROM orders WHERE id = ?', $childAttrs['resource.name']);
-        $this->assertSame(1, $childAttrs['_dd.measured']);
+        $this->assertSame('SELECT orders', $spansByName['SELECT orders']->getName());
 
         $rootAttrs = $spansByName['GET /orders']->getAttributes()->toArray();
         $this->assertSame('http.server.request', $rootAttrs['operation.name']);
-        $this->assertSame('web', $rootAttrs['span.type']);
-        $this->assertSame('GET /orders/{id}', $rootAttrs['resource.name']);
-        $this->assertSame(1, $rootAttrs['_dd.top_level']);
         $this->assertSame('otel', $rootAttrs['_dd.engine']);
-        $this->assertSame('checkout-svc', $rootAttrs['service.name']);
 
         // Registry cleaned up after root end
         $this->assertSame(0, $registry->activeTraceCount());
+    }
+
+    public function test_datadog_exporter_invokes_single_native_call_per_chunk_and_captures_v1_view(): void
+    {
+        if (!function_exists('DDTrace\\Internal\\export_otel_chunk')) {
+            $this->markTestSkipped('Requires ddtrace extension with export_otel_chunk');
+        }
+
+        $registry = new TraceRegistry('checkout-svc', 'prod');
+        $exporter = new DatadogExporter($registry, send: false, captureViews: true);
+        $provider = Bootstrap::createTracerProvider($exporter, ResourceInfoFactory::emptyResource(), $registry);
+
+        $tracer = $provider->getTracer('test');
+        $root = $tracer->spanBuilder('GET /orders')
+            ->setSpanKind(SpanKind::KIND_SERVER)
+            ->setAttribute('http.request.method', 'GET')
+            ->setAttribute('http.response.status_code', 201)
+            ->setAttribute('component', 'slim')
+            ->startSpan();
+        $scope = $root->activate();
+
+        $child = $tracer->spanBuilder('SELECT orders')
+            ->setSpanKind(SpanKind::KIND_CLIENT)
+            ->setAttribute('db.system', 'mysql')
+            ->setAttribute('service.name', 'orders-db')
+            ->startSpan();
+        $child->recordException(new \RuntimeException('db timeout'));
+        $child->setStatus(\OpenTelemetry\API\Trace\StatusCode::STATUS_ERROR, 'db timeout');
+        $child->end();
+
+        $scope->detach();
+        $root->end();
+
+        // Protocol invariant: <= 1 native export call per chunk
+        $this->assertSame(1, $exporter->getExportedChunks());
+        $this->assertSame(2, $exporter->getExportedSpans());
+        $this->assertSame(1, $exporter->getNativeExportCalls());
+
+        $chunks = $exporter->drainCapturedChunks();
+        $this->assertCount(1, $chunks);
+        $this->assertCount(2, $chunks[0]['spans']);
+
+        $byRes = [];
+        foreach ($chunks[0]['spans'] as $sp) {
+            $byRes[$sp['resource']] = $sp;
+        }
+
+        $this->assertSame('http.server.request', $byRes['GET /orders']['name']);
+        $this->assertSame('201', $byRes['GET /orders']['attributes']['http.status_code']);
+        $this->assertArrayNotHasKey('http.response.status_code', $byRes['GET /orders']['attributes']);
+        $this->assertSame('slim', $byRes['GET /orders']['component']);
+        $this->assertSame(2, $byRes['GET /orders']['span_kind']); // DDTRACE_SPAN_KIND_SERVER
+
+        $this->assertSame('mysql.query', $byRes['SELECT orders']['name']);
+        $this->assertSame('orders-db', $byRes['SELECT orders']['service']);
+        $this->assertSame(3, $byRes['SELECT orders']['span_kind']); // DDTRACE_SPAN_KIND_CLIENT
+        $this->assertTrue($byRes['SELECT orders']['error']);
+        $this->assertSame('db timeout', $byRes['SELECT orders']['attributes']['error.message']);
+        $this->assertArrayHasKey('error.stack', $byRes['SELECT orders']['attributes']);
+        $this->assertSame('exception', $byRes['SELECT orders']['span_events'][0]['name']);
     }
 
     public function test_noop_exporter_counts_chunks_and_spans(): void

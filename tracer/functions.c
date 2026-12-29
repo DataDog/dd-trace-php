@@ -1421,6 +1421,21 @@ PHP_FUNCTION(DDTrace_Internal_sample_trace) {
     );
 }
 
+PHP_FUNCTION(DDTrace_Internal_export_otel_chunk) {
+    zend_array *chunk = NULL;
+    zend_bool send = 1;
+    zend_bool return_view = 0;
+
+    ZEND_PARSE_PARAMETERS_START(1, 3)
+        Z_PARAM_ARRAY_HT(chunk)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_BOOL(send)
+        Z_PARAM_BOOL(return_view)
+    ZEND_PARSE_PARAMETERS_END();
+
+    ddtrace_export_otel_chunk(return_value, chunk, send != 0, return_view != 0);
+}
+
 PHP_FUNCTION(DDTrace_Testing_flush_ffe_exposures) {
     ZEND_PARSE_PARAMETERS_NONE();
 

@@ -1301,6 +1301,24 @@ namespace DDTrace\Internal {
         ?int $limiterState = null
     ): array {}
 
+    /**
+     * Encode an OTel-SDK engine trace chunk directly into the native V1 builder,
+     * feed the client-side stats concentrator, and optionally send to the sidecar/agent
+     * and/or return the V1 introspection view.
+     *
+     * @internal
+     *
+     * @param array<string, mixed> $chunk
+     * @param bool $send Whether to hand the built V1 payload to the native sender
+     * @param bool $returnView Whether to return the V1 introspection array instead of a bool
+     * @return array<string, mixed>|bool
+     */
+    function export_otel_chunk(
+        array $chunk,
+        bool $send = true,
+        bool $returnView = false
+    ): array|bool {}
+
 }
 
 namespace datadog\appsec\v2 {

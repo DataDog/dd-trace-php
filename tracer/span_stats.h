@@ -70,4 +70,21 @@ bool ddtrace_alter_stats_additional_tags(zval *old_value, zval *new_value, zend_
  */
 void ddtrace_feed_span_to_concentrator(ddtrace_span_data *span, const ddtrace_span_precomputed *pre);
 
+/**
+ * Input descriptor for feeding an OTel-SDK engine span (no native ddtrace_span_data object)
+ * into the same per-(env,version) client-side stats concentrator.
+ */
+typedef struct {
+    const ddtrace_span_precomputed *pre;
+    uint64_t start;
+    uint64_t duration;
+    bool is_error;
+    bool is_trace_root;
+    zend_string *origin;       /* borrowed, NULL if none */
+    zend_string *root_version; /* borrowed, NULL if none */
+    zend_string *component;    /* borrowed, NULL if none */
+} ddtrace_otel_stats_input;
+
+void ddtrace_feed_otel_span_to_concentrator(const ddtrace_otel_stats_input *input);
+
 #endif  // DD_SPAN_STATS_H

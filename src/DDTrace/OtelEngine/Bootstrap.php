@@ -10,6 +10,7 @@ use OpenTelemetry\Context\Context;
 use OpenTelemetry\Context\ContextStorageInterface;
 use OpenTelemetry\Context\ExecutionContextAwareInterface;
 use OpenTelemetry\Context\Propagation\TextMapPropagatorInterface;
+use OpenTelemetry\SDK\Common\Attribute\Attributes;
 use OpenTelemetry\SDK\Common\Util\ShutdownHandler;
 use OpenTelemetry\SDK\Resource\ResourceInfo;
 use OpenTelemetry\SDK\Resource\ResourceInfoFactory;
@@ -167,7 +168,7 @@ final class Bootstrap
 
         self::$registry = new TraceRegistry();
         self::$sampler = new DatadogSampler();
-        self::$exporter = $exporter ?? new NoopSpanExporter();
+        self::$exporter = $exporter ?? new DatadogExporter(self::$registry);
         self::$processor = new DatadogTraceProcessor(self::$exporter, self::$registry);
         self::$propagator = new DatadogPropagator(self::$registry);
 
@@ -180,7 +181,7 @@ final class Bootstrap
 
     /**
      * Builds a stock OpenTelemetry\SDK\Trace\TracerProvider wired with Datadog's
-     * Sampler, ExtendedSpanProcessor, and Exporter (NoopSpanExporter by default in Stage 1 / D0).
+     * Sampler, ExtendedSpanProcessor, and Exporter (DatadogExporter by default).
      */
     public static function createTracerProvider(
         ?SpanExporterInterface $exporter = null,
@@ -188,14 +189,14 @@ final class Bootstrap
         ?TraceRegistry $registry = null,
     ): TracerProviderInterface {
         $reg = $registry ?? (self::$registry ??= new TraceRegistry());
-        $exp = $exporter ?? (self::$exporter ??= new NoopSpanExporter());
+        $exp = $exporter ?? (self::$exporter ??= new DatadogExporter($reg));
         $sampler = self::$sampler ??= new DatadogSampler();
         $processor = new DatadogTraceProcessor($exp, $reg);
 
         return TracerProvider::builder()
             ->setSampler($sampler)
             ->addSpanProcessor($processor)
-            ->setResource($resource ?? ResourceInfoFactory::defaultResource())
+            ->setResource($resource ?? self::buildDefaultResource())
             ->build();
     }
 
@@ -243,13 +244,12 @@ final class Bootstrap
 
     private static function configureGlobals(Configurator $configurator): Configurator
     {
+        $registry = self::$registry ??= new TraceRegistry();
+        $exporter = self::$exporter ??= new DatadogExporter($registry);
         $tracerProvider = TracerProvider::builder()
             ->setSampler(self::$sampler ?? new DatadogSampler())
-            ->addSpanProcessor(self::$processor ?? new DatadogTraceProcessor(
-                self::$exporter ?? new NoopSpanExporter(),
-                self::$registry ?? new TraceRegistry(),
-            ))
-            ->setResource(ResourceInfoFactory::defaultResource())
+            ->addSpanProcessor(self::$processor ?? new DatadogTraceProcessor($exporter, $registry))
+            ->setResource(self::buildDefaultResource())
             ->build();
 
         if (\class_exists(ShutdownHandler::class)) {
@@ -258,7 +258,56 @@ final class Bootstrap
 
         return $configurator
             ->withTracerProvider($tracerProvider)
-            ->withPropagator(self::$propagator ?? new DatadogPropagator(self::$registry ?? new TraceRegistry()));
+            ->withPropagator(self::$propagator ?? new DatadogPropagator($registry));
+    }
+
+    private static function buildDefaultResource(): ResourceInfo
+    {
+        $resource = ResourceInfoFactory::defaultResource();
+        if (!\function_exists('dd_trace_env_config')) {
+            return $resource;
+        }
+
+        // Mirror src/DDTrace/OpenTelemetry/Detectors/Host.php: strip auto-detected
+        // host.name unless DD_TRACE_REPORT_HOSTNAME is enabled.
+        $reportHostname = (bool) \dd_trace_env_config('DD_TRACE_REPORT_HOSTNAME');
+        $baseAttrs = [];
+        foreach ($resource->getAttributes() as $k => $v) {
+            if (!$reportHostname && $k === 'host.name') {
+                continue;
+            }
+            $baseAttrs[$k] = $v;
+        }
+        if ($reportHostname) {
+            $ddHostname = \dd_trace_env_config('DD_HOSTNAME');
+            if (\is_string($ddHostname) && $ddHostname !== '') {
+                $baseAttrs['host.name'] = $ddHostname;
+            }
+        }
+
+        // Mirror src/DDTrace/OpenTelemetry/Detectors/{Service,Environment}.php
+        $ddService = \dd_trace_env_config('DD_SERVICE');
+        if (\is_string($ddService) && $ddService !== '') {
+            $baseAttrs['service.name'] = $ddService;
+        }
+        $ddEnv = \dd_trace_env_config('DD_ENV');
+        if (\is_string($ddEnv) && $ddEnv !== '') {
+            $baseAttrs['deployment.environment.name'] = $ddEnv;
+        }
+        $ddVersion = \dd_trace_env_config('DD_VERSION');
+        if (\is_string($ddVersion) && $ddVersion !== '') {
+            $baseAttrs['service.version'] = $ddVersion;
+        }
+        $ddTags = \dd_trace_env_config('DD_TAGS');
+        if (\is_array($ddTags)) {
+            foreach ($ddTags as $tk => $tv) {
+                if (\is_string($tk) && $tk !== '') {
+                    $baseAttrs[$tk] = $tv;
+                }
+            }
+        }
+
+        return ResourceInfo::create(Attributes::create($baseAttrs), $resource->getSchemaUrl());
     }
 
     private static function registerGlobalsInitializer(): void

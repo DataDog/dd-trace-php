@@ -9,8 +9,8 @@ use OpenTelemetry\SDK\Trace\ReadWriteSpanInterface;
 
 /**
  * Pure-PHP OTel-to-Datadog semantic convention mapping shared by the OTel-SDK
- * engine processor (onEnding) so both engines produce identical operation names,
- * span types, and span kind names.
+ * engine processor (onEnding) and DatadogExporter so both engines produce
+ * identical operation names, resource names, span types, and span kind names.
  */
 final class OtelMapping
 {
@@ -22,56 +22,60 @@ final class OtelMapping
         SpanKind::KIND_CONSUMER => 'consumer',
     ];
 
+    /** Maps OTel SpanKind::KIND_* to native DDTRACE_SPAN_KIND_* (tracer/span.h). */
+    public const DD_SPAN_KIND_MAP = [
+        SpanKind::KIND_INTERNAL => 1,
+        SpanKind::KIND_SERVER => 2,
+        SpanKind::KIND_CLIENT => 3,
+        SpanKind::KIND_PRODUCER => 4,
+        SpanKind::KIND_CONSUMER => 5,
+    ];
+
+    /** Maps canonical span.kind string values to native DDTRACE_SPAN_KIND_*. */
+    public const DD_SPAN_KIND_BY_NAME = [
+        'internal' => 1,
+        'server' => 2,
+        'client' => 3,
+        'producer' => 4,
+        'consumer' => 5,
+    ];
+
     /**
-     * Applies Datadog finishing metadata (operation name, resource, span type,
-     * service, top-level/measured markers) directly on a recording span inside
+     * Applies Datadog finishing metadata directly on a recording span inside
      * ExtendedSpanProcessorInterface::onEnding(), avoiding ImmutableSpan allocation.
+     *
+     * Matches native DDTrace\OpenTelemetry\Span + Convention::defaultOperationName().
      */
     public static function finishSpan(ReadWriteSpanInterface $span, bool $isLocalRoot, string $defaultService): void
     {
         $kind = $span->getKind();
-        $spanKind = self::SPAN_KIND_NAMES[$kind] ?? 'internal';
+        $spanKind = self::resolveSpanKindString($kind, $span->getAttribute('span.kind'));
         $spanName = $span->getName();
 
         $opName = $span->getAttribute('operation.name');
-        if (!\is_string($opName) || $opName === '') {
-            $opName = self::computeOperationNameFromSpan($span, $spanKind, $spanName);
-            if ($opName !== '') {
-                $span->setAttribute('operation.name', $opName);
+        if (\is_scalar($opName) && (string) $opName !== '') {
+            $lowerOp = \strtolower((string) $opName);
+            if ($lowerOp !== $opName) {
+                $span->setAttribute('operation.name', $lowerOp);
             }
-        }
-
-        $resource = $span->getAttribute('resource.name');
-        if (!\is_string($resource) || $resource === '') {
-            $resource = self::computeResourceNameFromSpan($span, $kind, $spanName);
-            $span->setAttribute('resource.name', $resource);
-        }
-
-        $spanType = $span->getAttribute('span.type');
-        if (!\is_string($spanType) || $spanType === '') {
-            $span->setAttribute('span.type', self::computeSpanTypeFromSpan($span, $kind));
-        }
-
-        $service = $span->getAttribute('service.name');
-        if (!\is_string($service) || $service === '') {
-            $ddService = $span->getAttribute('dd.service');
-            if (!\is_string($ddService) || $ddService === '') {
-                $span->setAttribute('service.name', $defaultService);
+        } else {
+            $computedOp = self::computeOperationNameFromSpan($span, $spanKind, $spanName);
+            if ($computedOp !== '') {
+                $span->setAttribute('operation.name', $computedOp);
             }
-        }
-
-        if ($span->getAttribute('span.kind') === null) {
-            $span->setAttribute('span.kind', $spanKind);
         }
 
         if ($isLocalRoot) {
-            $span->setAttribute('_dd.top_level', 1);
             $span->setAttribute('_dd.engine', 'otel');
-        } elseif ($kind === SpanKind::KIND_CLIENT || $kind === SpanKind::KIND_PRODUCER || $kind === SpanKind::KIND_CONSUMER) {
-            if ($span->getAttribute('_dd.measured') === null) {
-                $span->setAttribute('_dd.measured', 1);
-            }
         }
+    }
+
+    private static function resolveSpanKindString(int $kind, mixed $attrSpanKind): string
+    {
+        if (\is_string($attrSpanKind) && $attrSpanKind !== '') {
+            return $attrSpanKind;
+        }
+        return self::SPAN_KIND_NAMES[$kind] ?? 'internal';
     }
 
     private static function computeOperationNameFromSpan(ReadWriteSpanInterface $span, string $spanKind, string $fallbackSpanName): string
@@ -139,67 +143,24 @@ final class OtelMapping
         return $spanKind !== '' ? $spanKind : $fallbackSpanName;
     }
 
-    private static function computeSpanTypeFromSpan(ReadWriteSpanInterface $span, int $kind): string
-    {
-        if ($kind === SpanKind::KIND_SERVER) {
-            return 'web';
-        }
-
-        if ($span->getAttribute('http.request.method') !== null || $span->getAttribute('http.method') !== null) {
-            return $kind === SpanKind::KIND_CLIENT ? 'http' : 'web';
-        }
-
-        $dbSystem = $span->getAttribute('db.system');
-        if (\is_string($dbSystem)) {
-            $sys = \strtolower($dbSystem);
-            if ($sys === 'redis' || $sys === 'memcached') {
-                return 'cache';
-            }
-            if (\in_array($sys, ['mysql', 'postgresql', 'postgres', 'sqlite', 'mssql', 'oracle', 'mariadb'], true)) {
-                return 'sql';
-            }
-            return 'db';
-        }
-
-        return 'custom';
-    }
-
-    private static function computeResourceNameFromSpan(ReadWriteSpanInterface $span, int $kind, string $spanName): string
-    {
-        $httpMethod = $span->getAttribute('http.request.method') ?? $span->getAttribute('http.method');
-        if (\is_string($httpMethod) && $httpMethod !== '') {
-            if ($kind === SpanKind::KIND_SERVER) {
-                $route = $span->getAttribute('http.route');
-                return \is_string($route) && $route !== '' ? $httpMethod . ' ' . $route : $httpMethod;
-            }
-            return $httpMethod;
-        }
-
-        $dbStatement = $span->getAttribute('db.statement') ?? $span->getAttribute('db.query.text');
-        if (\is_string($dbStatement) && $dbStatement !== '') {
-            return $dbStatement;
-        }
-
-        return $spanName;
-    }
-
     public static function spanKindName(int $kind): string
     {
         return self::SPAN_KIND_NAMES[$kind] ?? 'internal';
     }
 
     /**
-     * Computes the Datadog operation name from OTel span kind and attributes.
+     * Computes the Datadog operation name from OTel span kind and attributes,
+     * matching DDTrace\OpenTelemetry\Convention::defaultOperationName().
      *
      * @param array<string, mixed> $attributes
      */
     public static function operationName(int $kind, array $attributes, string $fallbackSpanName): string
     {
-        if (isset($attributes['operation.name']) && \is_string($attributes['operation.name']) && $attributes['operation.name'] !== '') {
-            return $attributes['operation.name'];
+        if (isset($attributes['operation.name']) && \is_scalar($attributes['operation.name']) && (string) $attributes['operation.name'] !== '') {
+            return \strtolower((string) $attributes['operation.name']);
         }
 
-        $spanKind = self::spanKindName($kind);
+        $spanKind = self::resolveSpanKindString($kind, $attributes['span.kind'] ?? null);
 
         if (isset($attributes['http.request.method'])) {
             if ($spanKind === 'server') {
@@ -255,72 +216,38 @@ final class OtelMapping
         }
 
         if ($spanKind === 'server' || $spanKind === 'client') {
-            return isset($attributes['network.protocol.name']) && \is_string($attributes['network.protocol.name'])
-                ? \strtolower($attributes['network.protocol.name']) . '.' . $spanKind . '.request'
-                : $spanKind . '.request';
+            if (isset($attributes['network.protocol.name']) && \is_string($attributes['network.protocol.name'])) {
+                return \strtolower($attributes['network.protocol.name']) . '.' . $spanKind . '.request';
+            }
+            return $spanKind . '.request';
         }
 
         return $spanKind !== '' ? $spanKind : $fallbackSpanName;
     }
 
     /**
-     * Computes the Datadog span type (web, http, sql, cache, db, custom).
+     * Computes Datadog span type (explicit span.type attribute, else CLI/web default matching native).
      *
      * @param array<string, mixed> $attributes
      */
     public static function spanType(int $kind, array $attributes): string
     {
-        if (isset($attributes['span.type']) && \is_string($attributes['span.type']) && $attributes['span.type'] !== '') {
-            return $attributes['span.type'];
+        if (isset($attributes['span.type']) && \is_scalar($attributes['span.type']) && (string) $attributes['span.type'] !== '') {
+            return (string) $attributes['span.type'];
         }
 
-        if ($kind === SpanKind::KIND_SERVER) {
-            return 'web';
-        }
-
-        if (isset($attributes['http.request.method']) || isset($attributes['http.method'])) {
-            return $kind === SpanKind::KIND_CLIENT ? 'http' : 'web';
-        }
-
-        if (isset($attributes['db.system']) && \is_string($attributes['db.system'])) {
-            $sys = \strtolower($attributes['db.system']);
-            if ($sys === 'redis' || $sys === 'memcached') {
-                return 'cache';
-            }
-            if (\in_array($sys, ['mysql', 'postgresql', 'postgres', 'sqlite', 'mssql', 'oracle', 'mariadb'], true)) {
-                return 'sql';
-            }
-            return 'db';
-        }
-
-        return 'custom';
+        return \PHP_SAPI === 'cli' ? 'cli' : 'web';
     }
 
     /**
-     * Computes the Datadog resource name from OTel semantic conventions.
+     * Computes Datadog resource name (explicit resource.name attribute, else OTel span name).
      *
      * @param array<string, mixed> $attributes
      */
     public static function resourceName(int $kind, array $attributes, string $spanName): string
     {
-        if (isset($attributes['resource.name']) && \is_string($attributes['resource.name']) && $attributes['resource.name'] !== '') {
-            return $attributes['resource.name'];
-        }
-
-        $httpMethod = $attributes['http.request.method'] ?? $attributes['http.method'] ?? null;
-        if (\is_string($httpMethod) && $httpMethod !== '') {
-            if ($kind === SpanKind::KIND_SERVER) {
-                $route = $attributes['http.route'] ?? null;
-                return \is_string($route) && $route !== '' ? $httpMethod . ' ' . $route : $httpMethod;
-            }
-            return $httpMethod;
-        }
-
-        if (isset($attributes['db.statement']) && \is_string($attributes['db.statement']) && $attributes['db.statement'] !== '') {
-            return $attributes['db.statement'];
-        }
-        if (isset($attributes['db.query.text']) && \is_string($attributes['db.query.text']) && $attributes['db.query.text'] !== '') {
-            return $attributes['db.query.text'];
+        if (isset($attributes['resource.name']) && \is_scalar($attributes['resource.name']) && (string) $attributes['resource.name'] !== '') {
+            return (string) $attributes['resource.name'];
         }
 
         return $spanName;

@@ -10,7 +10,8 @@ use OpenTelemetry\SDK\Trace\SpanDataInterface;
  * Per-request trace state registry for the OTel-SDK engine mode.
  *
  * Holds active span counts, buffered finished spans awaiting local-root completion,
- * and lazy sampling decisions evaluated at most once per trace via the shared C sampler.
+ * propagated trace metadata (origin, _dd.p.* tags, tracestate), and lazy sampling
+ * decisions evaluated at most once per trace via the shared C sampler.
  */
 final class TraceRegistry
 {
@@ -20,8 +21,15 @@ final class TraceRegistry
      *     activeCount: int,
      *     hasParent: bool,
      *     propagatedPriority: ?int,
+     *     propagatedDecisionMaker: ?string,
+     *     origin: ?string,
+     *     propagatedTags: array<string, string>,
+     *     tracestate: ?string,
+     *     otelRv: ?string,
+     *     otelTh: ?string,
      *     rootService: string,
      *     rootEnv: string,
+     *     rootVersion: string,
      *     decision: ?array<string, mixed>,
      *     limiterState: ?int,
      *     lateKeepPriority: ?int,
@@ -40,12 +48,21 @@ final class TraceRegistry
         $this->defaultEnv = $defaultEnv ?? self::resolveDefaultEnv();
     }
 
+    /**
+     * @param array<string, string> $propagatedTags
+     */
     public function onSpanStart(
         string $traceId,
         string $spanId,
         bool $isLocalRoot,
         bool $hasRemoteParent,
         ?int $propagatedPriority = null,
+        ?string $origin = null,
+        array $propagatedTags = [],
+        ?string $propagatedDecisionMaker = null,
+        ?string $tracestate = null,
+        ?string $otelRv = null,
+        ?string $otelTh = null,
     ): void {
         if (!isset($this->traces[$traceId])) {
             $this->traces[$traceId] = [
@@ -53,8 +70,15 @@ final class TraceRegistry
                 'activeCount' => 1,
                 'hasParent' => $hasRemoteParent,
                 'propagatedPriority' => $propagatedPriority,
+                'propagatedDecisionMaker' => $propagatedDecisionMaker,
+                'origin' => $origin,
+                'propagatedTags' => $propagatedTags,
+                'tracestate' => $tracestate,
+                'otelRv' => $otelRv,
+                'otelTh' => $otelTh,
                 'rootService' => $this->defaultService,
                 'rootEnv' => $this->defaultEnv,
+                'rootVersion' => '',
                 'decision' => null,
                 'limiterState' => null,
                 'lateKeepPriority' => null,
@@ -70,6 +94,24 @@ final class TraceRegistry
             $this->traces[$traceId]['hasParent'] = $hasRemoteParent;
             if ($propagatedPriority !== null) {
                 $this->traces[$traceId]['propagatedPriority'] = $propagatedPriority;
+            }
+            if ($origin !== null) {
+                $this->traces[$traceId]['origin'] = $origin;
+            }
+            if ($propagatedTags !== []) {
+                $this->traces[$traceId]['propagatedTags'] = \array_merge($this->traces[$traceId]['propagatedTags'], $propagatedTags);
+            }
+            if ($propagatedDecisionMaker !== null) {
+                $this->traces[$traceId]['propagatedDecisionMaker'] = $propagatedDecisionMaker;
+            }
+            if ($tracestate !== null) {
+                $this->traces[$traceId]['tracestate'] = $tracestate;
+            }
+            if ($otelRv !== null) {
+                $this->traces[$traceId]['otelRv'] = $otelRv;
+            }
+            if ($otelTh !== null) {
+                $this->traces[$traceId]['otelTh'] = $otelTh;
             }
         }
     }
@@ -90,12 +132,51 @@ final class TraceRegistry
         $this->traces[$traceId]['decision'] = null;
     }
 
+    public function getOrigin(string $traceId): ?string
+    {
+        return $this->traces[$traceId]['origin'] ?? null;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function getPropagatedTags(string $traceId): array
+    {
+        return $this->traces[$traceId]['propagatedTags'] ?? [];
+    }
+
+    public function getTraceState(string $traceId): ?string
+    {
+        return $this->traces[$traceId]['tracestate'] ?? null;
+    }
+
+    /**
+     * @return array{rv: ?string, th: ?string}
+     */
+    public function getOtelSamplingState(string $traceId): array
+    {
+        return [
+            'rv' => $this->traces[$traceId]['otelRv'] ?? null,
+            'th' => $this->traces[$traceId]['otelTh'] ?? null,
+        ];
+    }
+
     /**
      * Records a finished span and returns the chunk to export when ready
      * (either the local root ended, active spans dropped to zero, or the
      * chunk buffer reached $spansLimit).
      *
-     * @return ?array{spans: list<SpanDataInterface>, decision: array<string, mixed>}
+     * @return ?array{
+     *     traceId: string,
+     *     localRootSpanId: string,
+     *     origin: ?string,
+     *     propagatedTags: array<string, string>,
+     *     rootService: string,
+     *     rootEnv: string,
+     *     rootVersion: string,
+     *     spans: list<SpanDataInterface>,
+     *     decision: array<string, mixed>,
+     * }
      */
     public function onSpanEnd(
         SpanDataInterface $spanData,
@@ -111,8 +192,15 @@ final class TraceRegistry
                 'activeCount' => 0,
                 'hasParent' => $spanData->getParentContext()->isRemote(),
                 'propagatedPriority' => null,
+                'propagatedDecisionMaker' => null,
+                'origin' => null,
+                'propagatedTags' => [],
+                'tracestate' => null,
+                'otelRv' => null,
+                'otelTh' => null,
                 'rootService' => $this->defaultService,
                 'rootEnv' => $this->defaultEnv,
+                'rootVersion' => '',
                 'decision' => null,
                 'limiterState' => null,
                 'lateKeepPriority' => null,
@@ -120,42 +208,62 @@ final class TraceRegistry
                 'samplingSpans' => [],
             ];
         } else {
-            $this->traces[$traceId]['activeCount'] = max(0, $this->traces[$traceId]['activeCount'] - 1);
+            $this->traces[$traceId]['activeCount'] = \max(0, $this->traces[$traceId]['activeCount'] - 1);
         }
 
         $trace = &$this->traces[$traceId];
         $trace['spans'][] = $spanData;
 
         $attrs = $spanData->getAttributes()->toArray();
-        $service = isset($attrs['service.name']) && is_string($attrs['service.name']) && $attrs['service.name'] !== ''
+        $resAttrs = $spanData->getResource()->getAttributes()->toArray();
+        $isRoot = ($trace['localRootSpanId'] === $spanId);
+
+        $service = isset($attrs['service.name']) && \is_string($attrs['service.name']) && $attrs['service.name'] !== ''
             ? $attrs['service.name']
-            : (isset($attrs['dd.service']) && is_string($attrs['dd.service']) && $attrs['dd.service'] !== ''
-                ? $attrs['dd.service']
+            : ($isRoot && isset($resAttrs['service.name']) && \is_string($resAttrs['service.name']) && $resAttrs['service.name'] !== ''
+                ? $resAttrs['service.name']
                 : $trace['rootService']);
 
-        $isRoot = ($trace['localRootSpanId'] === $spanId);
         if ($isRoot) {
             $trace['rootService'] = $service;
-            if (isset($attrs['deployment.environment.name']) && is_string($attrs['deployment.environment.name'])) {
-                $trace['rootEnv'] = $attrs['deployment.environment.name'];
-            } elseif (isset($attrs['deployment.environment']) && is_string($attrs['deployment.environment'])) {
-                $trace['rootEnv'] = $attrs['deployment.environment'];
+            foreach (['deployment.environment.name', 'deployment.environment', 'env'] as $ek) {
+                if (isset($attrs[$ek]) && \is_string($attrs[$ek]) && $attrs[$ek] !== '') {
+                    $trace['rootEnv'] = $attrs[$ek];
+                    break;
+                }
+                if (isset($resAttrs[$ek]) && \is_string($resAttrs[$ek]) && $resAttrs[$ek] !== '') {
+                    $trace['rootEnv'] = $resAttrs[$ek];
+                    break;
+                }
+            }
+            foreach (['service.version', 'version'] as $vk) {
+                if (isset($attrs[$vk]) && \is_string($attrs[$vk]) && $attrs[$vk] !== '') {
+                    $trace['rootVersion'] = $attrs[$vk];
+                    break;
+                }
+                if (isset($resAttrs[$vk]) && \is_string($resAttrs[$vk]) && $resAttrs[$vk] !== '') {
+                    $trace['rootVersion'] = $resAttrs[$vk];
+                    break;
+                }
             }
         }
 
+        foreach ($attrs as $k => $v) {
+            if (\str_starts_with((string) $k, '_dd.p.') && $k !== '_dd.p.dm' && $k !== '_dd.p.tid' && \is_scalar($v)) {
+                $trace['propagatedTags'][(string) $k] = (string) $v;
+            }
+        }
+
+        // Format matches ddtrace_sample_trace_from_php() in tracer/priority_sampling/priority_sampling.c
         $samplingSpan = [
             'service' => $service,
-            'name' => isset($attrs['operation.name']) && is_string($attrs['operation.name'])
-                ? $attrs['operation.name']
-                : $spanData->getName(),
-            'resource' => isset($attrs['resource.name']) && is_string($attrs['resource.name'])
-                ? $attrs['resource.name']
-                : $spanData->getName(),
-            'meta' => self::extractStringTags($attrs),
-            'metrics' => self::extractNumericTags($attrs),
+            'name' => OtelMapping::operationName($spanData->getKind(), $attrs, $spanData->getName()),
+            'resource' => OtelMapping::resourceName($spanData->getKind(), $attrs, $spanData->getName()),
+            'tags' => $attrs,
+            'is_root' => $isRoot,
         ];
 
-        // Manual keep/drop tags trigger late keep override
+        // Manual keep/drop tags trigger late keep override (matching native manual.keep / manual.drop)
         if (isset($attrs['manual.keep']) && $attrs['manual.keep']) {
             $trace['lateKeepPriority'] = 2; // USER_KEEP
             $trace['decision'] = null;
@@ -165,31 +273,38 @@ final class TraceRegistry
         }
 
         if ($isRoot) {
-            array_unshift($trace['samplingSpans'], $samplingSpan);
+            \array_unshift($trace['samplingSpans'], $samplingSpan);
         } else {
             $trace['samplingSpans'][] = $samplingSpan;
         }
 
         $shouldFlush = $isRoot
             || $trace['activeCount'] === 0
-            || ($spansLimit > 0 && count($trace['spans']) >= $spansLimit);
+            || ($spansLimit > 0 && \count($trace['spans']) >= $spansLimit);
 
         if (!$shouldFlush) {
             return null;
         }
 
         $decision = $this->decideSampling($traceId);
-        $chunk = $trace['spans'];
+        $chunk = [
+            'traceId' => $traceId,
+            'localRootSpanId' => $trace['localRootSpanId'],
+            'origin' => $trace['origin'],
+            'propagatedTags' => $trace['propagatedTags'],
+            'rootService' => $trace['rootService'],
+            'rootEnv' => $trace['rootEnv'],
+            'rootVersion' => $trace['rootVersion'],
+            'spans' => $trace['spans'],
+            'decision' => $decision,
+        ];
         $trace['spans'] = [];
 
         if ($isRoot || $trace['activeCount'] === 0) {
             unset($this->traces[$traceId]);
         }
 
-        return [
-            'spans' => $chunk,
-            'decision' => $decision,
-        ];
+        return $chunk;
     }
 
     /**
@@ -209,7 +324,27 @@ final class TraceRegistry
             return $trace['decision'];
         }
 
-        $propagated = $trace['lateKeepPriority'] ?? $trace['propagatedPriority'];
+        // Manual late-keep/drop always sets mechanism=MANUAL (-4) matching native manual.keep/manual.drop
+        if ($trace['lateKeepPriority'] !== null) {
+            $prio = $trace['lateKeepPriority'];
+            $decision = [
+                'priority' => $prio,
+                'mechanism' => 4, // DD_MECHANISM_MANUAL
+                'sample_rate' => null,
+                'decision_maker' => $prio > 0 ? '-4' : null,
+                'rule_psr' => null,
+                'agent_psr' => null,
+                'limit_psr' => null,
+                'ksr' => null,
+                'limiter_state' => $trace['limiterState'] ?? 0,
+                'otel_rv' => $trace['otelRv'],
+                'otel_th' => $trace['otelTh'],
+            ];
+            $trace['decision'] = $decision;
+            return $decision;
+        }
+
+        $propagated = $trace['propagatedPriority'];
         $decision = self::invokeNativeSampler(
             $traceId,
             $trace['samplingSpans'],
@@ -220,7 +355,12 @@ final class TraceRegistry
             $trace['limiterState'],
         );
 
-        if (isset($decision['limiter_state']) && is_int($decision['limiter_state'])) {
+        // Preserve upstream decision_maker when keeping an inherited positive decision
+        if ($propagated !== null && $propagated > 0 && ($decision['decision_maker'] ?? null) === null && $trace['propagatedDecisionMaker'] !== null) {
+            $decision['decision_maker'] = $trace['propagatedDecisionMaker'];
+        }
+
+        if (isset($decision['limiter_state']) && \is_int($decision['limiter_state'])) {
             $trace['limiterState'] = $decision['limiter_state'];
         }
 
@@ -241,17 +381,34 @@ final class TraceRegistry
     /**
      * Drains all remaining buffered chunks (used on forceFlush / shutdown).
      *
-     * @return list<array{traceId: string, spans: list<SpanDataInterface>, decision: array<string, mixed>}>
+     * @return list<array{
+     *     traceId: string,
+     *     localRootSpanId: string,
+     *     origin: ?string,
+     *     propagatedTags: array<string, string>,
+     *     rootService: string,
+     *     rootEnv: string,
+     *     rootVersion: string,
+     *     spans: list<SpanDataInterface>,
+     *     decision: array<string, mixed>,
+     * }>
      */
     public function drainAll(): array
     {
         $chunks = [];
-        foreach (array_keys($this->traces) as $traceId) {
+        foreach (\array_keys($this->traces) as $traceId) {
             if ($this->traces[$traceId]['spans'] !== []) {
                 $decision = $this->decideSampling($traceId);
+                $t = $this->traces[$traceId];
                 $chunks[] = [
                     'traceId' => $traceId,
-                    'spans' => $this->traces[$traceId]['spans'],
+                    'localRootSpanId' => $t['localRootSpanId'],
+                    'origin' => $t['origin'],
+                    'propagatedTags' => $t['propagatedTags'],
+                    'rootService' => $t['rootService'],
+                    'rootEnv' => $t['rootEnv'],
+                    'rootVersion' => $t['rootVersion'],
+                    'spans' => $t['spans'],
                     'decision' => $decision,
                 ];
             }
@@ -260,23 +417,23 @@ final class TraceRegistry
         return $chunks;
     }
 
+    public function activeTraceCount(): int
+    {
+        return \count($this->traces);
+    }
+
     public function reset(): void
     {
         $this->traces = [];
     }
 
-    public function activeTraceCount(): int
-    {
-        return count($this->traces);
-    }
-
     /**
-     * @param list<array<string, mixed>> $spans
+     * @param list<array<string, mixed>> $samplingSpans
      * @return array<string, mixed>
      */
     private static function invokeNativeSampler(
         string $traceId,
-        array $spans,
+        array $samplingSpans,
         bool $hasParent,
         ?int $propagatedPriority,
         string $rootService,
@@ -286,7 +443,7 @@ final class TraceRegistry
         if (\function_exists('DDTrace\\Internal\\sample_trace')) {
             return \DDTrace\Internal\sample_trace(
                 $traceId,
-                $spans,
+                $samplingSpans,
                 $hasParent,
                 $propagatedPriority,
                 $rootService,
@@ -295,52 +452,21 @@ final class TraceRegistry
             );
         }
 
-        // Fallback when extension is not loaded (e.g. pure unit tests)
+        // Pure-PHP fallback when extension is not loaded (unit tests without ddtrace.so)
+        $priority = $propagatedPriority ?? 1;
         return [
-            'priority' => $propagatedPriority ?? 1,
+            'priority' => $priority,
             'mechanism' => 0,
-            'sample_rate' => 1.0,
-            'decision_maker' => '-0',
+            'sample_rate' => $priority > 0 ? 1.0 : 0.0,
+            'decision_maker' => $priority > 0 ? '-0' : null,
             'rule_psr' => null,
-            'agent_psr' => null,
+            'agent_psr' => 1.0,
             'limit_psr' => null,
             'ksr' => null,
             'limiter_state' => 0,
             'otel_rv' => null,
             'otel_th' => null,
         ];
-    }
-
-    /**
-     * @param array<string, mixed> $attrs
-     * @return array<string, string>
-     */
-    private static function extractStringTags(array $attrs): array
-    {
-        $meta = [];
-        foreach ($attrs as $k => $v) {
-            if (\is_string($v)) {
-                $meta[$k] = $v;
-            } elseif (\is_bool($v)) {
-                $meta[$k] = $v ? 'true' : 'false';
-            }
-        }
-        return $meta;
-    }
-
-    /**
-     * @param array<string, mixed> $attrs
-     * @return array<string, float>
-     */
-    private static function extractNumericTags(array $attrs): array
-    {
-        $metrics = [];
-        foreach ($attrs as $k => $v) {
-            if (\is_int($v) || \is_float($v)) {
-                $metrics[$k] = (float) $v;
-            }
-        }
-        return $metrics;
     }
 
     private static function resolveDefaultService(): string
@@ -351,14 +477,14 @@ final class TraceRegistry
                 return $svc;
             }
         }
-        return 'unnamed-php-service';
+        return '';
     }
 
     private static function resolveDefaultEnv(): string
     {
         if (\function_exists('dd_trace_env_config')) {
             $env = \dd_trace_env_config('DD_ENV');
-            if (\is_string($env)) {
+            if (\is_string($env) && $env !== '') {
                 return $env;
             }
         }

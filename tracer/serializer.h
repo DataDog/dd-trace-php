@@ -34,4 +34,8 @@ void ddtrace_shutdown_span_sampling_limiter(void);
 
 void ddtrace_serializer_startup(void);
 
+// Single-call OTel-SDK engine chunk exporter: encodes into the native V1 builder,
+// feeds the client-side stats concentrator, and optionally sends and/or returns the V1 view.
+void ddtrace_export_otel_chunk(zval *return_value, zend_array *chunk_arr, bool send, bool return_view);
+
 #endif  // DD_SERIALIZER_H

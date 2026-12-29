@@ -271,8 +271,14 @@ void ddtrace_free_span_precomputed(ddtrace_span_precomputed *pre) {
 }
 
 typedef struct {
-    ddtrace_span_data *span;
+    ddtrace_span_data *span; /* NULL for OTel-engine spans */
     const ddtrace_span_precomputed *pre;
+    uint64_t start;
+    uint64_t duration;
+    bool is_error;
+    bool is_trace_root;
+    zend_string *origin;
+    zend_string *component;
 } ddtrace_concentrator_cb_data;
 
 // Build the stats fields for a span (all except peer_tags).
@@ -281,49 +287,42 @@ typedef struct {
 // span_kind_slice is passed in to avoid recomputing it when the caller already has it (e.g.
 // for the eligibility check that precedes this call).
 static ddog_PhpSpanStats ddtrace_build_span_stats_core(
-    ddtrace_span_data *span, const ddtrace_span_precomputed *pre, ddog_CharSlice span_kind_slice
+    const ddtrace_concentrator_cb_data *data, ddog_CharSlice span_kind_slice
 ) {
+    const ddtrace_span_precomputed *pre = data->pre;
     ddog_CharSlice service_slice  = dd_zend_string_to_CharSlice(pre->service);
     ddog_CharSlice name_slice     = dd_zend_string_to_CharSlice(pre->name);
     ddog_CharSlice resource_slice = dd_zend_string_to_CharSlice(pre->resource);
     ddog_CharSlice type_slice     = dd_zend_string_to_CharSlice(pre->type);
 
-    bool is_root_span  = span->std.ce == ddtrace_ce_root_span_data;
-    bool is_trace_root = span->root->parent_id == 0
-        && (span->std.ce == ddtrace_ce_inferred_span_data
-            || (is_root_span && !ddtrace_get_inferred_span(span->root)));
-    bool is_error = dd_compute_span_is_error(pre);
-
     // HTTP and gRPC fields only appear on service entry spans, which are always stats-eligible.
     // They are fetched here (after the eligibility check) rather than in ddtrace_precompute_span.
     // Attributes may hold references (by-ref uses of $attributes or the $meta/$metrics views): read through them.
-    zval *http_status_str_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.status_code"));
+    zval *http_status_str_zv = pre->attributes ? zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.status_code")) : NULL;
     ddog_CharSlice http_status_str_slice = http_status_str_zv && Z_TYPE_P(http_status_str_zv) == IS_STRING
         ? dd_zend_string_to_CharSlice(Z_STR_P(http_status_str_zv))
         : DDOG_CHARSLICE_C("");
 
-    zval *http_method_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.method"));
+    zval *http_method_zv = pre->attributes ? zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.method")) : NULL;
     ddog_CharSlice http_method_slice = http_method_zv && Z_TYPE_P(http_method_zv) == IS_STRING
         ? dd_zend_string_to_CharSlice(Z_STR_P(http_method_zv))
         : DDOG_CHARSLICE_C("");
 
-    zval *http_endpoint_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.endpoint"));
+    zval *http_endpoint_zv = pre->attributes ? zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.endpoint")) : NULL;
     ddog_CharSlice http_endpoint_slice = http_endpoint_zv && Z_TYPE_P(http_endpoint_zv) == IS_STRING
         ? dd_zend_string_to_CharSlice(Z_STR_P(http_endpoint_zv))
         : DDOG_CHARSLICE_C("");
 
-    zval *http_route_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.route"));
+    zval *http_route_zv = pre->attributes ? zend_hash_str_find_deref(pre->attributes, ZEND_STRL("http.route")) : NULL;
     ddog_CharSlice http_route_slice = http_route_zv && Z_TYPE_P(http_route_zv) == IS_STRING
         ? dd_zend_string_to_CharSlice(Z_STR_P(http_route_zv))
         : DDOG_CHARSLICE_C("");
 
-    zval *origin_zv = &span->root->property_origin;
-    ZVAL_DEREF(origin_zv);
-    ddog_CharSlice origin_slice = Z_TYPE_P(origin_zv) == IS_STRING && ZSTR_LEN(Z_STR_P(origin_zv)) > 0
-        ? dd_zend_string_to_CharSlice(Z_STR_P(origin_zv))
+    ddog_CharSlice origin_slice = data->origin && ZSTR_LEN(data->origin) > 0
+        ? dd_zend_string_to_CharSlice(data->origin)
         : DDOG_CHARSLICE_C("");
 
-    zval *service_source_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("_dd.svc_src"));
+    zval *service_source_zv = pre->attributes ? zend_hash_str_find_deref(pre->attributes, ZEND_STRL("_dd.svc_src")) : NULL;
     ddog_CharSlice service_source_slice = service_source_zv && Z_TYPE_P(service_source_zv) == IS_STRING
         ? dd_zend_string_to_CharSlice(Z_STR_P(service_source_zv))
         : DDOG_CHARSLICE_C("");
@@ -334,7 +333,7 @@ static ddog_PhpSpanStats ddtrace_build_span_stats_core(
         grpc_meta[i]    = DDOG_CHARSLICE_C("");
         grpc_metrics[i] = NAN;
         // A string tag lands in the meta slot, a number in the metrics slot.
-        zval *ga = zend_hash_str_find_deref(pre->attributes, GRPC_META_KEYS[i], GRPC_META_KEY_LENS[i]);
+        zval *ga = pre->attributes ? zend_hash_str_find_deref(pre->attributes, GRPC_META_KEYS[i], GRPC_META_KEY_LENS[i]) : NULL;
         if (ga && Z_TYPE_P(ga) == IS_STRING) {
             grpc_meta[i] = dd_zend_string_to_CharSlice(Z_STR_P(ga));
         } else if (ga) {
@@ -348,11 +347,11 @@ static ddog_PhpSpanStats ddtrace_build_span_stats_core(
         .name     = name_slice,
         .type     = type_slice,
 
-        .start    = (int64_t)span->start,
-        .duration = (int64_t)span->duration,
+        .start    = (int64_t)data->start,
+        .duration = (int64_t)data->duration,
 
-        .is_error            = is_error,
-        .is_trace_root       = is_trace_root,
+        .is_error            = data->is_error,
+        .is_trace_root       = data->is_trace_root,
         .is_measured         = pre->is_measured,
         .has_top_level       = pre->has_top_level,
         .is_partial_snapshot = pre->is_partial_snapshot,
@@ -374,9 +373,41 @@ static ddog_PhpSpanStats ddtrace_build_span_stats_core(
     return stats;
 }
 
+static bool ddtrace_read_additional_tag(const ddtrace_concentrator_cb_data *data, zend_string *key, zval *out) {
+    if (data->span) {
+        return ddtrace_span_read_tag(data->span, key, out);
+    }
+    if (zend_string_equals_literal(key, "component") && data->component && ZSTR_LEN(data->component) > 0) {
+        ZVAL_STR_COPY(out, data->component);
+        return true;
+    }
+    if (zend_string_equals_literal(key, "span.kind")) {
+        const char *sk = ddtrace_span_kind_str(data->pre->span_kind);
+        if (sk) {
+            ZVAL_STRING(out, sk);
+            return true;
+        }
+    }
+    if (zend_string_equals_literal(key, "env") && data->pre->env && ZSTR_LEN(data->pre->env) > 0) {
+        ZVAL_STR_COPY(out, data->pre->env);
+        return true;
+    }
+    if (zend_string_equals_literal(key, "version") && data->pre->version && ZSTR_LEN(data->pre->version) > 0) {
+        ZVAL_STR_COPY(out, data->pre->version);
+        return true;
+    }
+    if (data->pre->attributes) {
+        zval *val = zend_hash_find_deref(data->pre->attributes, key);
+        if (val) {
+            ZVAL_COPY(out, val);
+            return true;
+        }
+    }
+    return false;
+}
+
 static ddog_OwnedShmSpanInput *ddtrace_span_concentrator_feed_cb(const ddog_SpanConcentrator *c, void *data_ptr) {
     ddtrace_concentrator_cb_data *data = data_ptr;
-    ddtrace_span_data *span = data->span;
     const ddtrace_span_precomputed *pre = data->pre;
 
     // No ternary here: MSVC 2017 (PHP 7.x on Windows) dropped its NULL branch and ran strlen(NULL).
@@ -390,7 +421,7 @@ static ddog_OwnedShmSpanInput *ddtrace_span_concentrator_feed_cb(const ddog_Span
         return NULL;
     }
 
-    ddog_PhpSpanStats stats = ddtrace_build_span_stats_core(span, pre, span_kind_slice);
+    ddog_PhpSpanStats stats = ddtrace_build_span_stats_core(data, span_kind_slice);
 
     // Peer tag extraction rules by span kind (spec: Peer Tags in Aggregation):
     //   client/producer/consumer → all configured peer tag keys
@@ -399,7 +430,7 @@ static ddog_OwnedShmSpanInput *ddtrace_span_concentrator_feed_cb(const ddog_Span
     ddog_PhpPeerTag peer_tags[DDTRACE_MAX_PEER_TAGS];
     size_t actual_peer_tags = 0;
 
-    if (pre->span_kind == DDTRACE_SPAN_KIND_CLIENT || pre->span_kind == DDTRACE_SPAN_KIND_PRODUCER || pre->span_kind == DDTRACE_SPAN_KIND_CONSUMER) {
+    if (pre->attributes && (pre->span_kind == DDTRACE_SPAN_KIND_CLIENT || pre->span_kind == DDTRACE_SPAN_KIND_PRODUCER || pre->span_kind == DDTRACE_SPAN_KIND_CONSUMER)) {
         size_t peer_tag_keys_count = 0;
         const ddog_CharSlice *peer_tag_keys = ddog_span_concentrator_peer_tag_keys(c, &peer_tag_keys_count);
         if (peer_tag_keys_count > 0 && peer_tag_keys) {
@@ -413,7 +444,7 @@ static ddog_OwnedShmSpanInput *ddtrace_span_concentrator_feed_cb(const ddog_Span
                 }
             }
         }
-    } else if (pre->span_kind != DDTRACE_SPAN_KIND_SERVER) {
+    } else if (pre->attributes && pre->span_kind != DDTRACE_SPAN_KIND_SERVER) {
         // internal or no span.kind: use _dd.base_service only if it marks a service override
         static const ddog_CharSlice BASE_SERVICE_KEY = DDOG_CHARSLICE_C_BARE("_dd.base_service");
         zval *base_svc_zv = zend_hash_str_find_deref(pre->attributes, ZEND_STRL("_dd.base_service"));
@@ -435,7 +466,7 @@ static ddog_OwnedShmSpanInput *ddtrace_span_concentrator_feed_cb(const ddog_Span
     size_t actual_additional_tags = 0;
     for (uint32_t i = 0; i < configured->count; i++) {
         zval tmp;
-        if (!ddtrace_span_read_tag(span, configured->keys[i], &tmp)) {
+        if (!ddtrace_read_additional_tag(data, configured->keys[i], &tmp)) {
             continue;
         }
         if (Z_TYPE(tmp) <= IS_NULL || Z_TYPE(tmp) == IS_LONG || Z_TYPE(tmp) == IS_DOUBLE || Z_TYPE(tmp) == IS_ARRAY || Z_TYPE(tmp) == IS_OBJECT) {
@@ -482,7 +513,53 @@ void ddtrace_feed_span_to_concentrator(ddtrace_span_data *span, const ddtrace_sp
     // process share one SHM concentrator regardless of per-request service overrides.
     ddog_CharSlice service_slice = dd_zend_string_to_CharSlice(get_global_DD_SERVICE());
 
-    ddtrace_concentrator_cb_data data = { .span = span, .pre = pre };
+    bool is_root_span = span->std.ce == ddtrace_ce_root_span_data;
+    bool is_trace_root = span->root->parent_id == 0
+        && (span->std.ce == ddtrace_ce_inferred_span_data
+            || (is_root_span && !ddtrace_get_inferred_span(span->root)));
+
+    zval *origin_zv = &span->root->property_origin;
+    ZVAL_DEREF(origin_zv);
+    zend_string *origin = (Z_TYPE_P(origin_zv) == IS_STRING && ZSTR_LEN(Z_STR_P(origin_zv)) > 0)
+        ? Z_STR_P(origin_zv)
+        : NULL;
+
+    ddtrace_concentrator_cb_data data = {
+        .span = span,
+        .pre = pre,
+        .start = span->start,
+        .duration = span->duration,
+        .is_error = dd_compute_span_is_error(pre),
+        .is_trace_root = is_trace_root,
+        .origin = origin,
+        .component = NULL,
+    };
+    ddog_span_concentrator_with(DATADOG_G(sidecar), env_slice, version_slice, service_slice,
+                               ddtrace_span_concentrator_feed_cb, &data);
+}
+
+void ddtrace_feed_otel_span_to_concentrator(const ddtrace_otel_stats_input *input) {
+    if (!get_global_DD_TRACE_SIDECAR_TRACE_SENDER() || !get_global_DD_APM_TRACING_ENABLED() || !DATADOG_G(sidecar)) {
+        return;
+    }
+
+    ddog_CharSlice env_slice = dd_zend_string_to_CharSlice(input->pre->env);
+    zend_string *version_zstr = (input->root_version && ZSTR_LEN(input->root_version) > 0)
+        ? input->root_version
+        : get_DD_VERSION();
+    ddog_CharSlice version_slice = dd_zend_string_to_CharSlice(version_zstr);
+    ddog_CharSlice service_slice = dd_zend_string_to_CharSlice(get_global_DD_SERVICE());
+
+    ddtrace_concentrator_cb_data data = {
+        .span = NULL,
+        .pre = input->pre,
+        .start = input->start,
+        .duration = input->duration,
+        .is_error = input->is_error,
+        .is_trace_root = input->is_trace_root,
+        .origin = input->origin,
+        .component = input->component,
+    };
     ddog_span_concentrator_with(DATADOG_G(sidecar), env_slice, version_slice, service_slice,
                                ddtrace_span_concentrator_feed_cb, &data);
 }

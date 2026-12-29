@@ -95,8 +95,10 @@ final class OtelEngineAutoloadTest extends TestCase
                 'sampler_class' => get_class($tp->getSampler()),
                 'propagator_class' => get_class(\OpenTelemetry\API\Globals::propagator()),
                 'storage_class' => get_class(\OpenTelemetry\Context\Context::storage()),
-                'chunks' => $exporter instanceof \DDTrace\OtelEngine\NoopSpanExporter ? $exporter->getExportedChunks() : -1,
-                'spans' => $exporter instanceof \DDTrace\OtelEngine\NoopSpanExporter ? $exporter->getExportedSpans() : -1,
+                'exporter_class' => is_object($exporter) ? get_class($exporter) : null,
+                'chunks' => $exporter instanceof \DDTrace\OtelEngine\DatadogExporter ? $exporter->getExportedChunks() : -1,
+                'spans' => $exporter instanceof \DDTrace\OtelEngine\DatadogExporter ? $exporter->getExportedSpans() : -1,
+                'native_calls' => $exporter instanceof \DDTrace\OtelEngine\DatadogExporter ? $exporter->getNativeExportCalls() : -1,
             ]);
             PHP,
             var_export($autoload, true)
@@ -106,6 +108,10 @@ final class OtelEngineAutoloadTest extends TestCase
             'DD_TRACE_ENGINE' => 'otel',
             'DD_TRACE_OTEL_ENABLED' => '1',
             'DD_TRACE_GENERATE_ROOT_SPAN' => '0',
+            'DD_TRACE_SIDECAR_TRACE_SENDER' => '0',
+            'DD_TRACE_AGENT_URL' => 'http://127.0.0.1:1',
+            'DD_TRACE_BGS_CONNECT_TIMEOUT' => '1',
+            'DD_TRACE_BGS_TIMEOUT' => '1',
             'OTEL_PHP_AUTOLOAD_ENABLED' => 'true',
         ]);
 
@@ -125,8 +131,10 @@ final class OtelEngineAutoloadTest extends TestCase
         $this->assertSame(\DDTrace\OtelEngine\DatadogSampler::class, $data['sampler_class']);
         $this->assertSame(\DDTrace\OtelEngine\DatadogPropagator::class, $data['propagator_class']);
         $this->assertSame(\DDTrace\OtelEngine\DatadogContextStorage::class, $data['storage_class']);
-        $this->assertGreaterThanOrEqual(1, $data['chunks']);
-        $this->assertGreaterThanOrEqual(2, $data['spans']);
+        $this->assertSame(\DDTrace\OtelEngine\DatadogExporter::class, $data['exporter_class']);
+        $this->assertSame(1, $data['chunks']);
+        $this->assertSame(2, $data['spans']);
+        $this->assertSame(1, $data['native_calls']);
     }
 
     public function test_otel_engine_falls_back_when_sdk_is_not_installed(): void

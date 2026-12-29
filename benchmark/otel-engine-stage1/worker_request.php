@@ -63,6 +63,11 @@ if ($mode === 'baseline') {
 } else {
     require $autoload;
 
+    if ($mode === 'otel_api_d0' && class_exists(\DDTrace\OtelEngine\Bootstrap::class)) {
+        \DDTrace\OtelEngine\Bootstrap::reset();
+        \DDTrace\OtelEngine\Bootstrap::activate(new \DDTrace\OtelEngine\NoopSpanExporter(), true);
+    }
+
     $tracerProvider = \OpenTelemetry\API\Globals::tracerProvider();
     $tracer = $tracerProvider->getTracer('stage1.benchmark', '1.0.0');
 

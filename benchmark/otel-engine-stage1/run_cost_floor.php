@@ -114,7 +114,7 @@ $setups = [
             'OTEL_METRICS_EXPORTER' => 'none',
             'OTEL_LOGS_EXPORTER' => 'none',
         ]),
-        'mode' => 'otel_api',
+        'mode' => 'otel_api_d0',
     ],
     'D0_LAZY' => [
         'desc' => 'OTel engine D0 (lazy Globals, no SdkAutoloader)',
@@ -124,7 +124,7 @@ $setups = [
             'DD_TRACE_OTEL_ENABLED' => '0',
             'OTEL_PHP_AUTOLOAD_ENABLED' => 'false',
         ]),
-        'mode' => 'otel_api',
+        'mode' => 'otel_api_d0',
     ],
     'F' => [
         'desc' => 'Stock OTel SDK only (no ddtrace.so)',

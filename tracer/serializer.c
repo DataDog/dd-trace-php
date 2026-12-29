@@ -33,6 +33,7 @@
 
 #include <ext/string_utils.h>
 #include "ddtrace.h"
+#include "auto_flush.h"
 #include "engine_api.h"
 #include "engine_hooks.h"
 #include "git_metadata.h"
@@ -2254,4 +2255,648 @@ static ddtrace_user_req_listeners ser_user_req_listeners = {
 void ddtrace_serializer_startup()
 {
     ddtrace_user_req_add_listeners(&ser_user_req_listeners);
+}
+
+static zend_string *dd_otel_map_service(zend_string *raw_service) {
+    zend_string *svc = NULL;
+    if (raw_service && ZSTR_LEN(raw_service) > 0) {
+        svc = zend_string_copy(raw_service);
+    } else if (ZSTR_LEN(get_DD_SERVICE()) > 0) {
+        svc = zend_string_copy(get_DD_SERVICE());
+    } else {
+        svc = datadog_default_service_name();
+    }
+    zval *mapped = zend_hash_find(get_DD_SERVICE_MAPPING(), svc);
+    if (mapped && Z_TYPE_P(mapped) == IS_STRING) {
+        zend_string_release(svc);
+        svc = zend_string_copy(Z_STR_P(mapped));
+    }
+    return svc;
+}
+
+static bool dd_otel_parse_dm(zend_string *dm, uint32_t *out_mech) {
+    if (!dm || ZSTR_LEN(dm) == 0) {
+        return false;
+    }
+    const char *dash = zend_memrchr(ZSTR_VAL(dm), '-', ZSTR_LEN(dm));
+    const char *p = dash ? dash + 1 : ZSTR_VAL(dm);
+    const char *end = ZSTR_VAL(dm) + ZSTR_LEN(dm);
+    uint64_t mech = 0;
+    bool valid = p < end;
+    for (; valid && p < end; p++) {
+        valid = *p >= '0' && *p <= '9' && (mech = mech * 10 + (uint64_t)(*p - '0')) <= UINT32_MAX;
+    }
+    if (valid) {
+        *out_mech = (uint32_t)mech;
+        return true;
+    }
+    return false;
+}
+
+static void dd_otel_emit_process_tags(ddog_TracerPayloadBytes *builder, zend_string *root_service, bool has_svc_src) {
+    ddog_Attributes *payload_attrs = ddog_payload_get_attributes(builder);
+    ddog_attributes_add_lit(payload_attrs, "_dd.sdk.otlp_export", DDOG_CHARSLICE_C("false"));
+    zend_string *process_tags = datadog_process_tags_get_serialized();
+    if (ZSTR_LEN(process_tags)) {
+        const char *svc_tag_appendix = NULL;
+        const char *normalized_default = NULL;
+        zend_string *dd_service = get_DD_SERVICE();
+
+        if (dd_service && ZSTR_LEN(dd_service)) {
+            svc_tag_appendix = ",svc.user:true";
+        } else if (!has_svc_src && root_service && ZSTR_LEN(root_service)) {
+            normalized_default = ddog_normalize_process_tag_value(dd_zend_string_to_CharSlice(root_service));
+        }
+
+        if (svc_tag_appendix || normalized_default) {
+            smart_str combined = {0};
+            smart_str_append(&combined, process_tags);
+            if (svc_tag_appendix) {
+                smart_str_appends(&combined, svc_tag_appendix);
+            } else {
+                smart_str_appends(&combined, ",svc.auto:");
+                smart_str_appends(&combined, normalized_default);
+            }
+            smart_str_0(&combined);
+            ddog_attributes_add_lit(payload_attrs, "_dd.tags.process", dd_zend_string_to_CharSlice(combined.s));
+            smart_str_free(&combined);
+        } else {
+            ddog_attributes_add_lit(payload_attrs, "_dd.tags.process", dd_zend_string_to_CharSlice(process_tags));
+        }
+
+        if (normalized_default) {
+            ddog_free_normalized_tag_value(normalized_default);
+        }
+    }
+}
+
+static void dd_otel_emit_links_array(zend_array *links, ddog_SpanBytes *rspan) {
+    zval *val;
+    ZEND_HASH_FOREACH_VAL(links, val) {
+        ZVAL_DEREF(val);
+        if (Z_TYPE_P(val) != IS_ARRAY) {
+            continue;
+        }
+        zend_array *larr = Z_ARR_P(val);
+        ddog_SpanLinkBytes *rlink = ddog_new_link(rspan);
+
+        zval *tid_zv = zend_hash_str_find_deref(larr, ZEND_STRL("trace_id"));
+        if (tid_zv && Z_TYPE_P(tid_zv) == IS_STRING) {
+            datadog_trace_id id = ddtrace_parse_hex_trace_id(Z_STRVAL_P(tid_zv), Z_STRLEN_P(tid_zv));
+            ddog_link_set_trace_id(rlink, id.high, id.low);
+        }
+
+        zval *sid_zv = zend_hash_str_find_deref(larr, ZEND_STRL("span_id"));
+        if (sid_zv && Z_TYPE_P(sid_zv) == IS_STRING) {
+            ddog_link_set_span_id(rlink, ddtrace_parse_hex_span_id_str(Z_STRVAL_P(sid_zv), Z_STRLEN_P(sid_zv)));
+        }
+
+        zval *ts_zv = zend_hash_str_find_deref(larr, ZEND_STRL("tracestate"));
+        if (ts_zv && Z_TYPE_P(ts_zv) == IS_STRING && Z_STRLEN_P(ts_zv) > 0) {
+            ddog_link_set_tracestate(rlink, dd_zend_string_to_CharSlice(Z_STR_P(ts_zv)));
+        }
+
+        zval *lattrs_zv = zend_hash_str_find_deref(larr, ZEND_STRL("attributes"));
+        if (lattrs_zv && Z_TYPE_P(lattrs_zv) == IS_ARRAY) {
+            ddog_Attributes *link_attrs = ddog_link_get_attributes(rlink);
+            zend_ulong idx;
+            zend_string *key;
+            zval *aval;
+            ZEND_HASH_FOREACH_KEY_VAL_IND(Z_ARRVAL_P(lattrs_zv), idx, key, aval) {
+                char numbuf[24];
+                dd_attr_emit(link_attrs, dd_native_member_key(key, idx, numbuf), NULL, aval);
+            } ZEND_HASH_FOREACH_END();
+        }
+    } ZEND_HASH_FOREACH_END();
+}
+
+static void dd_otel_emit_events_array(zend_array *events, ddog_SpanBytes *rspan) {
+    zval *val;
+    ZEND_HASH_FOREACH_VAL(events, val) {
+        ZVAL_DEREF(val);
+        if (Z_TYPE_P(val) != IS_ARRAY) {
+            continue;
+        }
+        zend_array *earr = Z_ARR_P(val);
+        ddog_SpanEventBytes *revent = ddog_new_event(rspan);
+        ddog_Attributes *event_attrs = ddog_event_get_attributes(revent);
+
+        zval *name_zv = zend_hash_str_find_deref(earr, ZEND_STRL("name"));
+        if (name_zv && Z_TYPE_P(name_zv) == IS_STRING) {
+            ddog_event_set_name(revent, dd_zend_string_to_CharSlice(Z_STR_P(name_zv)));
+        }
+
+        zval *time_zv = zend_hash_str_find_deref(earr, ZEND_STRL("time_unix_nano"));
+        if (time_zv && Z_TYPE_P(time_zv) == IS_LONG) {
+            ddog_event_set_time(revent, (uint64_t)Z_LVAL_P(time_zv));
+        }
+
+        zval *eattrs_zv = zend_hash_str_find_deref(earr, ZEND_STRL("attributes"));
+        if (eattrs_zv && Z_TYPE_P(eattrs_zv) == IS_ARRAY) {
+            zend_ulong idx;
+            zend_string *key;
+            zval *aval;
+            ZEND_HASH_FOREACH_KEY_VAL_IND(Z_ARRVAL_P(eattrs_zv), idx, key, aval) {
+                char numbuf[24];
+                dd_attr_emit(event_attrs, dd_native_member_key(key, idx, numbuf), NULL, aval);
+            } ZEND_HASH_FOREACH_END();
+        }
+    } ZEND_HASH_FOREACH_END();
+}
+
+void ddtrace_export_otel_chunk(zval *return_value, zend_array *chunk_arr, bool send, bool return_view) {
+    if (!get_DD_TRACE_ENABLED()) {
+        if (return_view) {
+            zval chunks;
+            array_init(&chunks);
+            array_init(return_value);
+            add_assoc_zval(return_value, "chunks", &chunks);
+        } else {
+            RETURN_TRUE;
+        }
+        return;
+    }
+
+    zval *spans_zv = zend_hash_str_find_deref(chunk_arr, ZEND_STRL("spans"));
+    if (!spans_zv || Z_TYPE_P(spans_zv) != IS_ARRAY || zend_hash_num_elements(Z_ARR_P(spans_zv)) == 0) {
+        if (return_view) {
+            zval chunks;
+            array_init(&chunks);
+            array_init(return_value);
+            add_assoc_zval(return_value, "chunks", &chunks);
+        } else {
+            RETURN_TRUE;
+        }
+        return;
+    }
+    zend_array *spans_arr = Z_ARR_P(spans_zv);
+
+    zval *trace_id_zv = zend_hash_str_find_deref(chunk_arr, ZEND_STRL("trace_id"));
+    datadog_trace_id trace_id = {0};
+    if (trace_id_zv && Z_TYPE_P(trace_id_zv) == IS_STRING) {
+        trace_id = ddtrace_parse_hex_trace_id(Z_STRVAL_P(trace_id_zv), Z_STRLEN_P(trace_id_zv));
+    }
+
+    bool has_priority = false;
+    zend_long sampling_priority = PRIORITY_SAMPLING_AUTO_KEEP;
+    zval *priority_zv = zend_hash_str_find_deref(chunk_arr, ZEND_STRL("priority"));
+    if (priority_zv && (Z_TYPE_P(priority_zv) == IS_LONG || Z_TYPE_P(priority_zv) == IS_DOUBLE)) {
+        has_priority = true;
+        sampling_priority = zval_get_long(priority_zv);
+    }
+    bool p0_trace = has_priority && sampling_priority <= 0;
+
+    zval *dm_zv = zend_hash_str_find_deref(chunk_arr, ZEND_STRL("decision_maker"));
+    zend_string *decision_maker = (dm_zv && Z_TYPE_P(dm_zv) == IS_STRING && Z_STRLEN_P(dm_zv) > 0) ? Z_STR_P(dm_zv) : NULL;
+
+    zval *origin_zv = zend_hash_str_find_deref(chunk_arr, ZEND_STRL("origin"));
+    zend_string *origin = (origin_zv && Z_TYPE_P(origin_zv) == IS_STRING && Z_STRLEN_P(origin_zv) > 0) ? Z_STR_P(origin_zv) : NULL;
+
+    zval *rates_zv = zend_hash_str_find_deref(chunk_arr, ZEND_STRL("rates"));
+    zend_array *rates_arr = (rates_zv && Z_TYPE_P(rates_zv) == IS_ARRAY) ? Z_ARR_P(rates_zv) : NULL;
+
+    zval *prop_tags_zv = zend_hash_str_find_deref(chunk_arr, ZEND_STRL("propagated_tags"));
+    zend_array *prop_tags_arr = (prop_tags_zv && Z_TYPE_P(prop_tags_zv) == IS_ARRAY) ? Z_ARR_P(prop_tags_zv) : NULL;
+
+    // Resolve default env/version (DD_ENV/DD_VERSION > DD_TAGS > chunk root_env/root_version)
+    zend_string *default_env = NULL;
+    if (ZSTR_LEN(get_DD_ENV()) > 0) {
+        default_env = get_DD_ENV();
+    } else {
+        zval *env_tag = zend_hash_str_find(get_DD_TAGS(), ZEND_STRL("env"));
+        if (env_tag && Z_TYPE_P(env_tag) == IS_STRING && Z_STRLEN_P(env_tag) > 0) {
+            default_env = Z_STR_P(env_tag);
+        } else {
+            zval *root_env_zv = zend_hash_str_find_deref(chunk_arr, ZEND_STRL("root_env"));
+            if (root_env_zv && Z_TYPE_P(root_env_zv) == IS_STRING && Z_STRLEN_P(root_env_zv) > 0) {
+                default_env = Z_STR_P(root_env_zv);
+            }
+        }
+    }
+
+    zend_string *default_version = NULL;
+    if (ZSTR_LEN(get_DD_VERSION()) > 0) {
+        default_version = get_DD_VERSION();
+    } else {
+        zval *version_tag = zend_hash_str_find(get_DD_TAGS(), ZEND_STRL("version"));
+        if (version_tag && Z_TYPE_P(version_tag) == IS_STRING && Z_STRLEN_P(version_tag) > 0) {
+            default_version = Z_STR_P(version_tag);
+        } else {
+            zval *root_ver_zv = zend_hash_str_find_deref(chunk_arr, ZEND_STRL("root_version"));
+            if (root_ver_zv && Z_TYPE_P(root_ver_zv) == IS_STRING && Z_STRLEN_P(root_ver_zv) > 0) {
+                default_version = Z_STR_P(root_ver_zv);
+            }
+        }
+    }
+
+    bool client_side_stats = get_global_DD_APM_TRACING_ENABLED()
+        && get_global_DD_TRACE_SIDECAR_TRACE_SENDER()
+        && DATADOG_G(sidecar)
+        && get_DD_TRACE_STATS_COMPUTATION_ENABLED();
+    if (client_side_stats && DATADOG_G(agent_info_reader)) {
+        ddog_apply_agent_info_concentrator_config(DATADOG_G(agent_info_reader));
+    }
+    bool stats_active = client_side_stats && ddog_agent_has_stats_computation();
+    bool mark_top_level = (send && get_global_DD_TRACE_SIDECAR_TRACE_SENDER()) || client_side_stats;
+
+    // Pass 1: map span_id -> mapped service, locate root service, and detect chunk-level errors.
+    HashTable span_services;
+    zend_hash_init(&span_services, zend_hash_num_elements(spans_arr), NULL, ZVAL_PTR_DTOR, 0);
+    zend_string *root_mapped_service = NULL;
+    bool root_has_svc_src = false;
+    bool chunk_has_error = false;
+    bool chunk_has_asm = false;
+
+    zval *span_zv;
+    ZEND_HASH_FOREACH_VAL(spans_arr, span_zv) {
+        ZVAL_DEREF(span_zv);
+        if (Z_TYPE_P(span_zv) != IS_ARRAY) {
+            continue;
+        }
+        zend_array *sarr = Z_ARR_P(span_zv);
+
+        zval *svc_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("service"));
+        zend_string *raw_svc = (svc_zv && Z_TYPE_P(svc_zv) == IS_STRING) ? Z_STR_P(svc_zv) : NULL;
+        zend_string *mapped_svc = dd_otel_map_service(raw_svc);
+
+        zval *sid_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("span_id"));
+        if (sid_zv && Z_TYPE_P(sid_zv) == IS_STRING) {
+            zval mapped_zv;
+            ZVAL_STR_COPY(&mapped_zv, mapped_svc);
+            zend_hash_update(&span_services, Z_STR_P(sid_zv), &mapped_zv);
+        }
+
+        zval *attrs_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("attributes"));
+        zend_array *attrs = (attrs_zv && Z_TYPE_P(attrs_zv) == IS_ARRAY) ? Z_ARR_P(attrs_zv) : NULL;
+
+        zval *is_root_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("is_local_root"));
+        bool is_local_root = is_root_zv && zend_is_true(is_root_zv);
+        if (is_local_root && !root_mapped_service) {
+            root_mapped_service = zend_string_copy(mapped_svc);
+            if (attrs && zend_hash_str_find(attrs, ZEND_STRL("_dd.svc_src"))) {
+                root_has_svc_src = true;
+            }
+            if (attrs && ddtrace_trace_source_is_asm_sourced(attrs)) {
+                chunk_has_asm = true;
+            }
+        }
+        zend_string_release(mapped_svc);
+
+        zval *err_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("error"));
+        if ((err_zv && zend_is_true(err_zv))
+            || (attrs && (zend_hash_str_find(attrs, ZEND_STRL("error.message")) || zend_hash_str_find(attrs, ZEND_STRL("error.type"))))) {
+            chunk_has_error = true;
+        }
+    } ZEND_HASH_FOREACH_END();
+
+    if (!root_mapped_service) {
+        root_mapped_service = dd_otel_map_service(NULL);
+    }
+
+    bool drop_p0_chunk = p0_trace && !chunk_has_error && stats_active && !return_view;
+
+    ddog_TracerPayloadBytes *builder = drop_p0_chunk ? NULL : ddog_v1_new_builder();
+    ddog_TraceChunkBytes *rchunk = NULL;
+    bool payload_fields_set = false;
+    bool process_tags_set = false;
+
+    ZEND_HASH_FOREACH_VAL(spans_arr, span_zv) {
+        ZVAL_DEREF(span_zv);
+        if (Z_TYPE_P(span_zv) != IS_ARRAY) {
+            continue;
+        }
+        zend_array *sarr = Z_ARR_P(span_zv);
+
+        zval *sid_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("span_id"));
+        uint64_t span_id = (sid_zv && Z_TYPE_P(sid_zv) == IS_STRING)
+            ? ddtrace_parse_hex_span_id_str(Z_STRVAL_P(sid_zv), Z_STRLEN_P(sid_zv))
+            : 0;
+
+        zval *pid_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("parent_id"));
+        zend_string *pid_str = (pid_zv && Z_TYPE_P(pid_zv) == IS_STRING && Z_STRLEN_P(pid_zv) > 0) ? Z_STR_P(pid_zv) : NULL;
+        uint64_t parent_id = pid_str ? ddtrace_parse_hex_span_id_str(ZSTR_VAL(pid_str), ZSTR_LEN(pid_str)) : 0;
+
+        zval *start_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("start"));
+        uint64_t start_ns = start_zv ? (uint64_t)zval_get_long(start_zv) : 0;
+
+        zval *dur_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("duration"));
+        uint64_t duration_ns = dur_zv ? (uint64_t)zval_get_long(dur_zv) : 0;
+
+        zval *name_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("name"));
+        zend_string *name = (name_zv && Z_TYPE_P(name_zv) == IS_STRING && Z_STRLEN_P(name_zv) > 0)
+            ? zend_string_copy(Z_STR_P(name_zv))
+            : NULL;
+
+        zval *res_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("resource"));
+        zend_string *resource = (res_zv && Z_TYPE_P(res_zv) == IS_STRING && Z_STRLEN_P(res_zv) > 0)
+            ? zend_string_copy(Z_STR_P(res_zv))
+            : (name ? zend_string_copy(name) : NULL);
+
+        zval *svc_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("service"));
+        zend_string *raw_svc = (svc_zv && Z_TYPE_P(svc_zv) == IS_STRING) ? Z_STR_P(svc_zv) : NULL;
+        zend_string *mapped_svc = dd_otel_map_service(raw_svc);
+
+        zval *type_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("type"));
+        zend_string *type = (type_zv && Z_TYPE_P(type_zv) == IS_STRING && Z_STRLEN_P(type_zv) > 0)
+            ? zend_string_copy(Z_STR_P(type_zv))
+            : NULL;
+
+        zval *env_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("env"));
+        zend_string *span_env = (env_zv && Z_TYPE_P(env_zv) == IS_STRING && Z_STRLEN_P(env_zv) > 0)
+            ? zend_string_copy(Z_STR_P(env_zv))
+            : (default_env ? zend_string_copy(default_env) : NULL);
+
+        zval *ver_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("version"));
+        zend_string *span_ver = (ver_zv && Z_TYPE_P(ver_zv) == IS_STRING && Z_STRLEN_P(ver_zv) > 0)
+            ? zend_string_copy(Z_STR_P(ver_zv))
+            : ((default_version && zend_string_equals(mapped_svc, root_mapped_service))
+                ? zend_string_copy(default_version)
+                : NULL);
+
+        zval *comp_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("component"));
+        zend_string *component = (comp_zv && Z_TYPE_P(comp_zv) == IS_STRING && Z_STRLEN_P(comp_zv) > 0) ? Z_STR_P(comp_zv) : NULL;
+
+        zval *kind_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("span_kind"));
+        zend_long span_kind = kind_zv ? zval_get_long(kind_zv) : DDTRACE_SPAN_KIND_UNSPECIFIED;
+
+        zval *is_local_root_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("is_local_root"));
+        bool is_local_root = is_local_root_zv && zend_is_true(is_local_root_zv);
+
+        zval *is_trace_root_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("is_trace_root"));
+        bool is_trace_root = is_trace_root_zv ? zend_is_true(is_trace_root_zv) : (is_local_root && parent_id == 0);
+
+        zval *attrs_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("attributes"));
+        zend_array *attrs = (attrs_zv && Z_TYPE_P(attrs_zv) == IS_ARRAY) ? Z_ARR_P(attrs_zv) : NULL;
+
+        zval *err_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("error"));
+        bool is_error = (err_zv && zend_is_true(err_zv))
+            || (attrs && (zend_hash_str_find(attrs, ZEND_STRL("error.message")) || zend_hash_str_find(attrs, ZEND_STRL("error.type"))));
+
+        // Top-level: local root, or parent not in chunk, or mapped service differs from parent's mapped service.
+        bool has_top_level = is_local_root || !pid_str;
+        if (!has_top_level) {
+            zval *parent_svc_zv = zend_hash_find(&span_services, pid_str);
+            if (!parent_svc_zv || Z_TYPE_P(parent_svc_zv) != IS_STRING || !zend_string_equals(mapped_svc, Z_STR_P(parent_svc_zv))) {
+                has_top_level = true;
+            }
+        }
+
+        zval *is_measured_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("is_measured"));
+        bool is_measured = is_measured_zv && zend_is_true(is_measured_zv);
+        if (!is_measured && attrs) {
+            zval *m_attr = zend_hash_str_find_deref(attrs, ZEND_STRL("_dd.measured"));
+            if (m_attr && zval_get_double(m_attr) != 0.0) {
+                is_measured = true;
+            }
+        }
+
+        ddtrace_span_precomputed pre = {
+            .attributes = attrs,
+            .service = mapped_svc,
+            .name = name,
+            .resource = resource,
+            .type = type,
+            .env = span_env,
+            .version = span_ver,
+            .span_kind = span_kind,
+            .has_exception = false,
+            .ignore_error = false,
+            .has_top_level = has_top_level,
+            .is_measured = is_measured,
+            .is_partial_snapshot = false,
+        };
+
+        if (stats_active) {
+            ddtrace_otel_stats_input stats_in = {
+                .pre = &pre,
+                .start = start_ns,
+                .duration = duration_ns,
+                .is_error = is_error,
+                .is_trace_root = is_trace_root,
+                .origin = origin,
+                .root_version = default_version,
+                .component = component,
+            };
+            ddtrace_feed_otel_span_to_concentrator(&stats_in);
+        }
+
+        if (drop_p0_chunk) {
+            ddtrace_free_span_precomputed(&pre);
+            continue;
+        }
+
+        if (!rchunk) {
+            rchunk = ddog_new_chunk(builder, trace_id.high, trace_id.low);
+            if (origin) {
+                ddog_set_chunk_origin(rchunk, dd_zend_string_to_CharSlice(origin));
+            }
+            if (decision_maker) {
+                uint32_t mech = 0;
+                if (dd_otel_parse_dm(decision_maker, &mech)) {
+                    ddog_set_chunk_sampling_mechanism(rchunk, mech);
+                }
+            }
+            if (has_priority) {
+                zend_long eff_prio = sampling_priority;
+                if (!get_global_DD_APM_TRACING_ENABLED() && !chunk_has_asm) {
+                    eff_prio = MIN(PRIORITY_SAMPLING_AUTO_KEEP, eff_prio);
+                }
+                ddog_set_chunk_sampling_priority(rchunk, (int32_t)eff_prio);
+            }
+        }
+
+        ddog_SpanBytes *rspan = ddog_new_span(rchunk);
+        ddog_Attributes *rattrs = ddog_span_get_attributes(rspan);
+
+        ddog_span_set_id(rspan, span_id);
+        if (parent_id) {
+            ddog_span_set_parent_id(rspan, parent_id);
+        }
+        ddog_span_set_start(rspan, start_ns);
+        ddog_span_set_duration(rspan, duration_ns);
+
+        if (!process_tags_set) {
+            process_tags_set = true;
+            dd_otel_emit_process_tags(builder, root_mapped_service, root_has_svc_src);
+        }
+
+        if (pre.name) {
+            ddog_set_span_name_zstr(rspan, pre.name);
+        }
+        if (pre.resource) {
+            ddog_set_span_resource_zstr(rspan, pre.resource);
+        }
+        if (pre.service) {
+            ddog_set_span_service_zstr(rspan, pre.service);
+        }
+        if (pre.type) {
+            ddog_set_span_type_zstr(rspan, pre.type);
+        }
+        if (pre.env) {
+            ddog_set_span_env(rspan, dd_zend_string_to_CharSlice(pre.env));
+        }
+        if (pre.version) {
+            ddog_set_span_version(rspan, dd_zend_string_to_CharSlice(pre.version));
+        }
+        if (component) {
+            ddog_set_span_component(rspan, dd_zend_string_to_CharSlice(component));
+        }
+        if (ddtrace_span_kind_str(pre.span_kind)) {
+            ddog_set_span_kind(rspan, (uint32_t)pre.span_kind);
+        }
+
+        // Global DD_TAGS (excluding env/version/service) + additional_global_tags, unless overridden by span attrs.
+        zend_array *global_tags = get_DD_TAGS();
+        zend_string *gkey;
+        zval *gval;
+        ZEND_HASH_FOREACH_STR_KEY_VAL(global_tags, gkey, gval) {
+            if (!gkey
+                || zend_string_equals_literal(gkey, "env")
+                || zend_string_equals_literal(gkey, "version")
+                || zend_string_equals_literal(gkey, "service")) {
+                continue;
+            }
+            if (!attrs || !zend_hash_exists(attrs, gkey)) {
+                dd_attr_emit(rattrs, dd_zend_string_to_CharSlice(gkey), gkey, gval);
+            }
+        } ZEND_HASH_FOREACH_END();
+
+        ZEND_HASH_FOREACH_STR_KEY_VAL(DDTRACE_G(additional_global_tags), gkey, gval) {
+            if (gkey && (!attrs || !zend_hash_exists(attrs, gkey))) {
+                dd_attr_emit(rattrs, dd_zend_string_to_CharSlice(gkey), gkey, gval);
+            }
+        } ZEND_HASH_FOREACH_END();
+
+        if (is_local_root) {
+            // Match ddtrace_set_root_span_properties: runtime-id + process_id
+            zend_string *runtime_id = ddtrace_formatted_runtime_id(false);
+            ddog_attributes_add_lit(rattrs, "runtime-id", dd_zend_string_to_CharSlice(runtime_id));
+            zend_string_release(runtime_id);
+            ddog_attributes_add_int(rattrs, DDOG_CHARSLICE_C("process_id"), (int64_t)getpid());
+
+            if (rates_arr) {
+                zend_string *rkey;
+                zval *rval;
+                ZEND_HASH_FOREACH_STR_KEY_VAL_IND(rates_arr, rkey, rval) {
+                    if (rkey) {
+                        dd_attr_emit(rattrs, dd_zend_string_to_CharSlice(rkey), rkey, rval);
+                    }
+                } ZEND_HASH_FOREACH_END();
+            }
+
+            if (prop_tags_arr) {
+                zend_string *pkey;
+                zval *pval;
+                ZEND_HASH_FOREACH_STR_KEY_VAL_IND(prop_tags_arr, pkey, pval) {
+                    if (pkey && !zend_string_equals_literal(pkey, "_dd.p.dm") && !zend_string_equals_literal(pkey, "_dd.p.tid")) {
+                        dd_attr_emit(rattrs, dd_zend_string_to_CharSlice(pkey), pkey, pval);
+                    }
+                } ZEND_HASH_FOREACH_END();
+            }
+
+            if (!payload_fields_set) {
+                payload_fields_set = true;
+                zval git_meta;
+                ZVAL_UNDEF(&git_meta);
+                if (get_DD_TRACE_GIT_METADATA_ENABLED()) {
+                    ddtrace_inject_git_metadata(&git_meta);
+                }
+                dd_set_payload_fields(builder, &pre, &git_meta);
+                zval_ptr_dtor(&git_meta);
+            }
+        }
+
+        if (attrs) {
+            zend_string *akey;
+            zend_ulong aidx;
+            zval *aval;
+            ZEND_HASH_FOREACH_KEY_VAL_IND(attrs, aidx, akey, aval) {
+                if (akey && (zend_string_equals_literal(akey, "_dd.p.dm") || zend_string_equals_literal(akey, "_dd.p.tid"))) {
+                    continue;
+                }
+                char numbuf[24];
+                dd_attr_emit(rattrs, dd_native_member_key(akey, aidx, numbuf), akey, aval);
+            } ZEND_HASH_FOREACH_END();
+        }
+
+        zval *links_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("links"));
+        if (links_zv && Z_TYPE_P(links_zv) == IS_ARRAY && zend_hash_num_elements(Z_ARR_P(links_zv)) > 0) {
+            dd_otel_emit_links_array(Z_ARR_P(links_zv), rspan);
+        }
+
+        zval *events_zv = zend_hash_str_find_deref(sarr, ZEND_STRL("events"));
+        if (events_zv && Z_TYPE_P(events_zv) == IS_ARRAY && zend_hash_num_elements(Z_ARR_P(events_zv)) > 0) {
+            dd_otel_emit_events_array(Z_ARR_P(events_zv), rspan);
+        }
+
+        if (is_error) {
+            ddog_span_set_error(rspan, true);
+        }
+
+        if (!zend_string_equals_ci(pre.service, root_mapped_service)) {
+            ddog_attributes_add_lit(rattrs, "_dd.base_service", dd_zend_string_to_CharSlice(root_mapped_service));
+        }
+
+        if (!get_global_DD_APM_TRACING_ENABLED()) {
+            ddog_attributes_add_double_lit(rattrs, "_dd.apm.enabled", 0);
+        }
+
+        if (mark_top_level && pre.has_top_level) {
+            ddog_attributes_add_double_lit(rattrs, "_dd.top_level", 1);
+        }
+
+        bool is_entrypoint_root = is_local_root
+#if PHP_VERSION_ID >= 80100
+            && !EG(active_fiber)
+#endif
+        ;
+        if (is_entrypoint_root) {
+            if (get_DD_TRACE_MEASURE_COMPILE_TIME()) {
+                ddog_attributes_add_double_lit(rattrs, "php.compilation.total_time_ms", ddtrace_compile_time_get() / 1000.);
+            }
+            if (get_DD_TRACE_MEASURE_PEAK_MEMORY_USAGE()) {
+                ddog_attributes_add_double_lit(rattrs, "php.memory.peak_usage_bytes", zend_memory_peak_usage(false));
+                ddog_attributes_add_double_lit(rattrs, "php.memory.peak_real_usage_bytes", zend_memory_peak_usage(true));
+            }
+        }
+
+        ddtrace_free_span_precomputed(&pre);
+    } ZEND_HASH_FOREACH_END();
+
+    zend_string_release(root_mapped_service);
+    zend_hash_destroy(&span_services);
+
+    if (drop_p0_chunk) {
+        RETURN_TRUE;
+    }
+
+    if (!payload_fields_set && rchunk) {
+        ddtrace_span_precomputed fallback_pre = { .env = default_env, .version = default_version };
+        zval git_meta;
+        ZVAL_UNDEF(&git_meta);
+        if (get_DD_TRACE_GIT_METADATA_ENABLED()) {
+            ddtrace_inject_git_metadata(&git_meta);
+        }
+        dd_set_payload_fields(builder, &fallback_pre, &git_meta);
+        zval_ptr_dtor(&git_meta);
+    }
+
+    if (return_view) {
+        zval view = dd_serialize_rust_to_zval(builder);
+        if (send) {
+            ddtrace_send_v1_builder(builder);
+        } else {
+            ddog_v1_free_builder(builder);
+        }
+        ZVAL_COPY_VALUE(return_value, &view);
+        return;
+    }
+
+    if (send) {
+        zend_result res = ddtrace_send_v1_builder(builder);
+        RETURN_BOOL(res == SUCCESS);
+    }
+
+    ddog_v1_free_builder(builder);
+    RETURN_TRUE;
 }
