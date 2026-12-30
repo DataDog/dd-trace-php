@@ -172,6 +172,31 @@ function alpine_mimalloc(array $platform): void
     - export LD_PRELOAD=/usr/lib/libmimalloc-insecure.so.2
 <?php
 }
+
+function sccache_variables(): void
+{
+    global $pr_branch_build;
+    if (!$pr_branch_build) {
+        return;
+    }
+?>
+    DD_USE_SCCACHE: "1"
+<?php
+}
+
+function sccache_after_script(): void
+{
+    global $pr_branch_build;
+    if (!$pr_branch_build) {
+        return;
+    }
+?>
+  after_script: |
+    if [ -f /tmp/dd-trace-php-sccache/enabled ]; then
+      /tmp/dd-trace-php-sccache/sccache --show-stats || true
+    fi
+<?php
+}
 ?>
 stages:
   - prepare
@@ -356,6 +381,7 @@ foreach ($build_platforms as $platform) {
     - job: "prepare code"
       artifacts: true
   variables:
+<?php sccache_variables(); ?>
     TRIPLET: "<?= $platform['triplet'] ?>"
     ARCH: "<?= $platform['arch'] ?>"
     ABI_NO: "<?= $abi_no ?>"
@@ -390,6 +416,7 @@ foreach ($build_platforms as $platform) {
     - mkdir -p "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>"
     - cp "tmp/release-variants/<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/php-${PHP_VERSION}/<?= $flavour ?>/combined/ddtrace.so" "extensions_<?= $platform['arch'] === 'amd64' ? 'x86_64' : 'aarch64' ?>/ddtrace-${ABI_NO}-alpine<?= $flavour === 'zts' ? '-zts' : '' ?>.so"
 <?php endif; ?>
+<?php sccache_after_script(); ?>
   artifacts:
     paths:
       - "extensions_*"
@@ -465,6 +492,7 @@ foreach ($build_platforms as $platform) {
     - job: "prepare code"
       artifacts: true
   variables:
+<?php sccache_variables(); ?>
     IMAGE: "<?= $image ?>"
     TRIPLET: "<?= $platform['triplet'] ?>"
     ARCH: "<?= $platform['arch'] ?>"
@@ -479,6 +507,7 @@ foreach ($build_platforms as $platform) {
     # Fix for $BASH_ENV not having a newline at the end of the file
     - echo "" >> "$BASH_ENV"
     - ./.gitlab/build-tracing.sh "<?= $suffix ?>"
+<?php sccache_after_script(); ?>
   artifacts:
     paths:
       - "extensions_*"
@@ -494,6 +523,7 @@ foreach ($build_platforms as $platform) {
     - job: "prepare code"
       artifacts: true
   variables:
+<?php sccache_variables(); ?>
     IMAGE: "<?= $image ?>"
     TRIPLET: "<?= $platform['triplet'] ?>"
     ARCH: "<?= $platform['arch'] ?>"
@@ -516,6 +546,7 @@ foreach ($build_platforms as $platform) {
     - .gitlab/run-with-retryable-download.sh make -s xlang-lto || exit $?
     - mkdir -p "extensions_<?= $arch_dir ?>"
     - cp "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/combined/ddtrace.so" "extensions_<?= $arch_dir ?>/ddtrace-${ABI_NO}<?= $suffix ?><?= $zts_suffix ?>.so"
+<?php sccache_after_script(); ?>
   artifacts:
     paths:
       - "extensions_*"
@@ -531,6 +562,7 @@ foreach ($build_platforms as $platform) {
     - job: "compile tracing sidecar: [<?= $platform['arch'] ?>, <?= $platform['triplet'] ?>]"
       artifacts: true
   variables:
+<?php sccache_variables(); ?>
     IMAGE: "<?= $image ?>"
     TRIPLET: "<?= $platform['triplet'] ?>"
     ARCH: "<?= $platform['arch'] ?>"
@@ -559,6 +591,7 @@ foreach ($build_platforms as $platform) {
     - cp "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/ssi/ddtrace.so" "standalone_<?= $arch_dir ?>/ddtrace-${ABI_NO}<?= $suffix ?><?= $zts_suffix ?>.so"
     - rm "tmp/release-variants/<?= $arch_dir ?>/php-${PHP_VERSION}/<?= $flavour ?>/ssi/libdatadog_php.so"
 <?php endforeach; ?>
+<?php sccache_after_script(); ?>
   artifacts:
     when: always
     paths:
@@ -612,6 +645,7 @@ foreach ($build_platforms as $platform) {
     - job: "prepare code"
       artifacts: true
   variables:
+<?php sccache_variables(); ?>
     IMAGE: "<?= $image ?>"
     TRIPLET: "<?= $platform['triplet'] ?>"
     ARCH: "<?= $platform['arch'] ?>"
@@ -629,6 +663,7 @@ foreach ($build_platforms as $platform) {
 <?php alpine_mimalloc($platform) ?>
     - echo "" >> "$BASH_ENV"
     - ./.gitlab/build-sidecar.sh "<?= $suffix ?>"
+<?php sccache_after_script(); ?>
   artifacts:
     paths:
       - "libdatadog_php_*.*"
@@ -655,6 +690,7 @@ foreach ($build_platforms as $platform) {
     - job: "compile tracing sidecar: [<?= $platform['arch'] ?>, <?= $platform['triplet'] ?>]"
       artifacts: true
   variables:
+<?php sccache_variables(); ?>
     IMAGE: "<?= $image ?>"
     ARCH: "<?= $platform['arch'] ?>"
     TRIPLET: "<?= $platform['triplet'] ?>"
@@ -682,6 +718,7 @@ foreach ($build_platforms as $platform) {
 <?php endif; ?>
     # The shared DSO is packaged from the single sidecar job, not each PHP job.
     - rm "ssi_<?= $arch_dir ?>/libdatadog_php.so"
+<?php sccache_after_script(); ?>
   artifacts:
     when: always
     paths:
@@ -779,6 +816,7 @@ foreach ($asan_build_platforms as $platform) {
     - job: "prepare code"
       artifacts: true
   variables:
+<?php sccache_variables(); ?>
     IMAGE: "<?= $image ?>"
     TRIPLET: "<?= $platform['triplet'] ?>"
     ARCH: "<?= $platform['arch'] ?>"
@@ -789,6 +827,7 @@ foreach ($asan_build_platforms as $platform) {
     KUBERNETES_MEMORY_REQUEST: 4Gi
     KUBERNETES_MEMORY_LIMIT: 8Gi
   script: ./.gitlab/build-tracing-asan.sh
+<?php sccache_after_script(); ?>
   artifacts:
     paths:
       - "extensions_*"
@@ -872,6 +911,7 @@ foreach ($build_platforms as $platform) {
     - job: "prepare code"
       artifacts: true
   variables:
+<?php sccache_variables(); ?>
     IMAGE: "<?= $image ?>"
     ARCH: "<?= $platform['arch'] ?>"
     HOST_OS: "<?= $platform['host_os'] ?>"
@@ -880,6 +920,7 @@ foreach ($build_platforms as $platform) {
     # Fix for $BASH_ENV not having a newline at the end of the file
     - echo "" >> "$BASH_ENV"
     - ./.gitlab/build-loader.sh
+<?php sccache_after_script(); ?>
   artifacts:
     paths:
       - "dd_library_loader-*.so"
