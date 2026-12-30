@@ -1055,4 +1055,371 @@ class RouteNormalizer
         }
         return $encoded === '' ? '_' : $encoded;
     }
+
+    /**
+     * FastRoute/Slim placeholder syntax: {name} or {name:regex}. Variable names
+     * are `[a-zA-Z_][a-zA-Z0-9_-]*` (FastRoute RouteParser\Std). The inner
+     * regex may contain balanced braces.
+     */
+    const SLIM_VARIABLE_REGEX = <<<'REGEX'
+\{
+    \s* ([a-zA-Z_][a-zA-Z0-9_-]*) \s*
+    (?: : \s* ([^{}]*(?:\{(?-1)\}[^{}]*)*) )?
+\}
+REGEX;
+
+    /**
+     * Normalize a Slim (FastRoute) route pattern against the current request
+     * path, producing an RFC-1125 compliant route template.
+     *
+     * Slim's pattern syntax supports:
+     *  - required parameters `{name}` and `{name:regex}`;
+     *  - optional sections `[…]`, nested, closing at the end of the route
+     *    (FastRoute RouteParser\Std).
+     *
+     * The pattern is parsed into expansions (one per optional combination,
+     * shortest first). Each expansion is compiled back into a PCRE regex and
+     * tested against `$requestPath` in parser order; the first (shortest)
+     * that matches is the one Slim actually dispatched through, since
+     * FastRoute's compiled alternation preserves parser order and
+     * first-match wins. Within that expansion, an optional group is dropped
+     * when none of its parameters bound a present value (RFC-1125: empty is
+     * absent), and empty catch-alls are dropped individually.
+     *
+     * Parameters whose regex can match `/` are catch-alls (RFC-1125): an empty
+     * catch-all is absent, matching a catch-all's empty slash-only value (e.g.
+     * `{path:.*}` on `/files/`) likewise leaves it out.
+     *
+     * Regex constraints never contribute static text and never make a parameter
+     * optional, as RFC-1125 requires: `{id:[0-9]+}` becomes `{id}`.
+     *
+     * @param string $pattern      Route pattern as declared, e.g. `/users/{id}[/{format}]`
+     * @param array  $arguments    Arguments Slim bound for the matched route (`$route->getArguments()`),
+     *                             used as a secondary signal when the regex replay is ambiguous.
+     * @param string $requestPath  Request URI path (no query string), in the form Slim matched it
+     *                             against (decoded for Slim 4, encoded for Slim 3).
+     * @param int    $majorVersion Slim major version (3 or 4). Slim 4 matches the decoded path (`%`
+     *                             is a literal, encoded as `%25`); Slim 3 matches the encoded path,
+     *                             so existing percent escapes in the pattern are preserved as-is.
+     * @return string|null Normalized route, or null when the pattern cannot be parsed.
+     */
+    public static function normalizeFromSlim(string $pattern, array $arguments, string $requestPath, int $majorVersion = 4)
+    {
+        // Slim 3 matches encoded paths (like Laminas/WordPress), so existing
+        // percent escapes in the pattern are kept; Slim 4 matches the decoded
+        // path, so `%` in the pattern is a literal character.
+        $percentIsEscape = ($majorVersion === 3);
+
+        // Fast path: static patterns (no placeholders, no optional sections)
+        // have one unique output regardless of request; skip parsing.
+        if (\strpbrk($pattern, '{[') === false) {
+            $cacheKey = "slim\0s\0" . $majorVersion . "\0" . $pattern;
+            $cached = \DDTrace\routing_cache_get($cacheKey);
+            if ($cached !== false) {
+                return $cached;
+            }
+            $normalized = self::normalizeElements([['static', $pattern]], $percentIsEscape);
+            if ($normalized !== null) {
+                \DDTrace\routing_cache_set($cacheKey, $normalized);
+            }
+            return $normalized;
+        }
+
+        $expansions = self::parseSlimPattern($pattern);
+        if ($expansions === null) {
+            return null;
+        }
+
+        $chosen = null;
+        $chosenIndex = 0;
+        $chosenValues = [];
+        $count = count($expansions);
+
+        // Primary pick: use the arguments Slim actually bound to select the
+        // expansion whose required parameter set matches. For overlapping
+        // optionals (e.g. `/files/{name}[.{format}]` on `/files/report.json`,
+        // where both expansions' regexes match but FastRoute binds only
+        // {name}), this is what distinguishes the expansion Slim actually
+        // dispatched through from the one whose regex happens to also match.
+        $present = [];
+        foreach ($arguments as $name => $v) {
+            if ((string) $v !== '') {
+                $present[$name] = true;
+            }
+        }
+        for ($i = 0; $i < $count; $i++) {
+            $required = [];
+            foreach ($expansions[$i]['tokens'] as $t) {
+                if (!is_string($t)) {
+                    $required[$t[0]] = true;
+                }
+            }
+            if (count($required) !== count($present) || array_diff_key($required, $present)) {
+                continue;
+            }
+            $values = self::matchSlimExpansion($expansions[$i]['tokens'], $requestPath);
+            if ($values !== null) {
+                $chosen = $expansions[$i];
+                $chosenIndex = $i;
+                $chosenValues = $values;
+                break;
+            }
+        }
+        if ($chosen === null) {
+            // Secondary pick: shortest-first regex replay, no arguments
+            // filter. Covers routes with no parameters at all (static
+            // optionals), and encoded-path cases where Slim's URL-decoded
+            // arguments don't string-match the raw request path.
+            for ($i = 0; $i < $count; $i++) {
+                $values = self::matchSlimExpansion($expansions[$i]['tokens'], $requestPath);
+                if ($values !== null) {
+                    $chosen = $expansions[$i];
+                    $chosenIndex = $i;
+                    $chosenValues = $values;
+                    break;
+                }
+            }
+        }
+        if ($chosen === null) {
+            // Fallback: no expansion matched the request path (should not
+            // happen for the route Slim actually matched, but RFC-1125 says
+            // never omit the tag). Use the mandatory-parts expansion and the
+            // arguments Slim bound, as RFC-1125's per-integration fallback.
+            $chosen = $expansions[0];
+            $chosenIndex = 0;
+            $chosenValues = [];
+            foreach ($chosen['tokens'] as $t) {
+                if (!is_string($t)) {
+                    $chosenValues[$t[0]] = isset($arguments[$t[0]]) ? (string) $arguments[$t[0]] : '';
+                }
+            }
+        }
+
+        $dropped = self::slimDroppedTokens($chosen['tokens'], $chosen['groups'], $chosenValues);
+
+        // Cache keyed on what actually determines the output: the pattern,
+        // the Slim major version (its encoding mode), which expansion
+        // matched, and which tokens were dropped (both from absent-group
+        // drops and from individual empty-catch-all drops). The output is a
+        // pure function of these.
+        $cacheKey = "slim\0e\0" . $majorVersion . "\0" . $pattern . "\0" . $chosenIndex . "\0" . implode(',', array_keys($dropped));
+        $cached = \DDTrace\routing_cache_get($cacheKey);
+        if ($cached !== false) {
+            return $cached;
+        }
+
+        $normalized = self::normalizeElements(
+            self::slimTokensToElements($chosen['tokens'], $dropped),
+            $percentIsEscape
+        );
+        if ($normalized !== null) {
+            \DDTrace\routing_cache_set($cacheKey, $normalized);
+        }
+        return $normalized;
+    }
+
+    /**
+     * Parse a FastRoute/Slim pattern into expansions. Each expansion is
+     * returned as `['tokens' => [...], 'groups' => [...]]`, where tokens is
+     * an ordered list (string for static text, `[name, regex]` for a
+     * parameter) and groups is the parallel list of optional-group indices
+     * (0 for mandatory, n for a token contributed by the n-th optional
+     * section). Mirrors FastRoute\RouteParser\Std.
+     *
+     * @return array<int, array{tokens: array, groups: array<int, int>}>|null
+     *         Null when the pattern is malformed (unbalanced brackets, etc.).
+     */
+    private static function parseSlimPattern(string $pattern)
+    {
+        $withoutClosing = rtrim($pattern, ']');
+        $numOptionals = strlen($pattern) - strlen($withoutClosing);
+
+        $segments = @preg_split(
+            '~' . self::SLIM_VARIABLE_REGEX . '(*SKIP)(*F) | \[~x',
+            $withoutClosing
+        );
+        if ($segments === false || $numOptionals !== count($segments) - 1) {
+            return null;
+        }
+
+        $tokens = [];
+        $groups = [];
+        $expansions = [];
+        foreach ($segments as $n => $segment) {
+            if ($segment === '' && $n !== 0) {
+                return null;
+            }
+            foreach (self::parseSlimPlaceholders($segment) as $t) {
+                // Skip empty static tokens so the pre-'[' segment of a
+                // pattern like `[/{x}]` doesn't produce a phantom token.
+                if ($t === '') {
+                    continue;
+                }
+                $tokens[] = $t;
+                $groups[] = $n;
+            }
+            $expansions[] = ['tokens' => $tokens, 'groups' => $groups];
+        }
+        return $expansions;
+    }
+
+    /** Tokenize one placeholder-free-or-with-placeholders segment. */
+    private static function parseSlimPlaceholders(string $route): array
+    {
+        if (!@preg_match_all(
+            '~' . self::SLIM_VARIABLE_REGEX . '~x',
+            $route,
+            $matches,
+            PREG_OFFSET_CAPTURE | PREG_SET_ORDER
+        )) {
+            return [$route];
+        }
+
+        $offset = 0;
+        $tokens = [];
+        foreach ($matches as $set) {
+            if ($set[0][1] > $offset) {
+                $tokens[] = substr($route, $offset, $set[0][1] - $offset);
+            }
+            $regex = isset($set[2]) && $set[2][1] !== -1 ? trim($set[2][0]) : '[^/]+';
+            $tokens[] = [$set[1][0], $regex];
+            $offset = $set[0][1] + strlen($set[0][0]);
+        }
+        if ($offset !== strlen($route)) {
+            $tokens[] = substr($route, $offset);
+        }
+        return $tokens;
+    }
+
+    /**
+     * Match an expansion's tokens against $requestPath. Returns the matched
+     * parameter values keyed by name, or null when the expansion does not fit.
+     */
+    private static function matchSlimExpansion(array $tokens, string $requestPath)
+    {
+        $regex = '';
+        $names = [];
+        foreach ($tokens as $t) {
+            if (is_string($t)) {
+                $regex .= preg_quote($t, '~');
+                continue;
+            }
+            // Numbered capture (Slim names can contain '-' which is invalid for
+            // named PCRE groups). Wrap the user regex in a non-capturing group
+            // so the capture index stays stable even when the regex itself has
+            // groups.
+            $regex .= '((?:' . $t[1] . '))';
+            $names[] = $t[0];
+        }
+        if (@preg_match('~^' . $regex . '$~', $requestPath, $m) !== 1) {
+            return null;
+        }
+        $values = [];
+        foreach ($names as $i => $name) {
+            $values[$name] = $m[$i + 1];
+        }
+        return $values;
+    }
+
+    /**
+     * Convert expansion tokens into normalizeElements() elements, skipping
+     * every token flagged in $droppedIndices.
+     */
+    private static function slimTokensToElements(array $tokens, array $droppedIndices): array
+    {
+        $elements = [];
+        foreach ($tokens as $i => $t) {
+            if (isset($droppedIndices[$i])) {
+                continue;
+            }
+            if (is_string($t)) {
+                $elements[] = ['static', $t];
+                continue;
+            }
+            // Access by index — short-list destructuring is PHP 7.1+.
+            $elements[] = ['param', $t[0]];
+        }
+        return $elements;
+    }
+
+    /**
+     * Decide which tokens the per-request normalization must drop, per
+     * RFC-1125: an empty optional part (parameter, static text or group) is
+     * absent, and every catch-all is treated as optional.
+     *
+     * Rules:
+     *  - An optional group (groups[i] > 0) with at least one parameter is
+     *    absent when none of its parameters bound a present value (non-empty,
+     *    and non-"/" for catch-alls). All of its tokens are dropped.
+     *  - A catch-all parameter (in any group) whose value is empty or just
+     *    "/" is dropped individually.
+     *  - Optional groups that are static-only stay as long as their
+     *    expansion was chosen; their tokens are never dropped here.
+     *
+     * @return array<int, true> Set of dropped token indices.
+     */
+    private static function slimDroppedTokens(array $tokens, array $groups, array $values): array
+    {
+        // First pass: classify each optional group as absent (no present
+        // parameter) or present. Static-only groups are left unset and kept.
+        $groupPresent = [];
+        foreach ($tokens as $i => $t) {
+            $g = $groups[$i];
+            if ($g === 0 || is_string($t)) {
+                continue;
+            }
+            $name = $t[0];
+            $regex = $t[1];
+            $value = isset($values[$name]) ? $values[$name] : null;
+            if (self::slimRegexCanMatchSlash($regex)) {
+                $isPresent = ($value !== null && $value !== '' && $value !== '/');
+            } else {
+                $isPresent = ($value !== null && $value !== '');
+            }
+            if ($isPresent) {
+                $groupPresent[$g] = true;
+            } elseif (!isset($groupPresent[$g])) {
+                $groupPresent[$g] = false;
+            }
+        }
+
+        $dropped = [];
+        foreach ($tokens as $i => $t) {
+            $g = $groups[$i];
+            if ($g !== 0 && isset($groupPresent[$g]) && $groupPresent[$g] === false) {
+                $dropped[$i] = true;
+                continue;
+            }
+            // Individual catch-all drop (even inside a group that is overall
+            // present because another parameter bound a value).
+            if (!is_string($t) && self::slimRegexCanMatchSlash($t[1])) {
+                $value = isset($values[$t[0]]) ? $values[$t[0]] : null;
+                if ($value === null || $value === '' || $value === '/') {
+                    $dropped[$i] = true;
+                }
+            }
+        }
+        return $dropped;
+    }
+
+    /**
+     * Whether a FastRoute parameter regex can match `/` (and is therefore a
+     * catch-all per RFC-1125). Each character class, escape, `.` and literal
+     * `/` of the regex is tested against `/` with PCRE itself, so `.*`,
+     * `[^?]+`, `[\s\S]+`, `\D+` and `\W+` are catch-alls and the default
+     * `[^/]+` is not.
+     */
+    private static function slimRegexCanMatchSlash(string $regex): bool
+    {
+        if (!@preg_match_all('/\[(?:\\\\.|[^\]])*\]|\\\\.|[.\/]/', $regex, $atoms)) {
+            return false;
+        }
+        foreach ($atoms[0] as $atom) {
+            // '~' is FastRoute's own delimiter, so a valid route regex has no bare '~'.
+            if (@preg_match('~' . $atom . '~', '/') === 1) {
+                return true;
+            }
+        }
+        return false;
+    }
 }
