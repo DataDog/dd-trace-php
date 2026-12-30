@@ -181,6 +181,8 @@ if (PHP_DDTRACE != 'no') {
 		.concat(recursivelySearchRustFiles(configure_module_dirname + "/sidecar"));
 	rust_files.push(condense_path(configure_module_dirname + "/Cargo.toml"));
 	rust_files.push(condense_path(configure_module_dirname + "/Cargo.lock"));
+	// libdd-trace-semantics compiles it into the archive.
+	rust_files.push(condense_path(configure_module_dirname + "/libdatadog/libdd-trace-semantics/mappings.json"));
 	rust_files.push(condense_path(configure_module_dirname + "/VERSION"));
 
 	var cargo_lib = "$(BUILD_DIR)/target-common/" + ddtrace_cargo_profile + "/datadog_php.lib";

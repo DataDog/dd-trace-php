@@ -56,18 +56,17 @@ pub const fn huge_allocation_size(raw_size: usize, page_size: usize) -> usize {
 
 /// Selects the appropriate class and returns its allocation size.
 ///
-/// `os_page_size` is the OS page size used for huge allocations.
-/// Precondition: `os_page_size` is a nonzero power of two, for huge sizes.
+/// `os_page_size` is only called for huge allocations and must return a nonzero power of two.
 /// Returns `None` if rounding a huge allocation would overflow.
-pub const fn allocation_size(raw_size: usize, os_page_size: usize) -> Option<usize> {
+pub fn allocation_size(raw_size: usize, os_page_size: impl FnOnce() -> usize) -> Option<usize> {
     if raw_size <= SMALL_MAX {
         Some(small_allocation_size(raw_size))
     } else if raw_size <= LARGE_MAX {
         Some(large_allocation_size(raw_size))
-    } else if raw_size <= usize::MAX - (os_page_size - 1) {
-        Some(huge_allocation_size(raw_size, os_page_size))
     } else {
-        None
+        let page_size = os_page_size();
+        (raw_size <= usize::MAX - (page_size - 1))
+            .then(|| huge_allocation_size(raw_size, page_size))
     }
 }
 
@@ -89,7 +88,10 @@ mod tests {
         for raw in 0..=SMALL_MAX {
             let expected = bins.iter().copied().find(|&bin| bin >= raw);
             assert_eq!(Some(small_allocation_size(raw)), expected, "request {raw}");
-            assert_eq!(allocation_size(raw, PAGE_SIZE), expected);
+            assert_eq!(
+                allocation_size(raw, || panic!("unexpected OS page size read")),
+                expected
+            );
         }
     }
 
@@ -98,19 +100,25 @@ mod tests {
         for raw in SMALL_MAX + 1..=LARGE_MAX {
             let expected = Some(raw.div_ceil(PAGE_SIZE) * PAGE_SIZE);
             assert_eq!(Some(large_allocation_size(raw)), expected);
-            assert_eq!(allocation_size(raw, PAGE_SIZE), expected);
+            assert_eq!(
+                allocation_size(raw, || panic!("unexpected OS page size read")),
+                expected
+            );
         }
-        assert_eq!(allocation_size(LARGE_MAX + 1, PAGE_SIZE), Some(CHUNK_SIZE));
         assert_eq!(
-            allocation_size(CHUNK_SIZE + 1, PAGE_SIZE),
+            allocation_size(LARGE_MAX + 1, || PAGE_SIZE),
+            Some(CHUNK_SIZE)
+        );
+        assert_eq!(
+            allocation_size(CHUNK_SIZE + 1, || PAGE_SIZE),
             Some(CHUNK_SIZE + PAGE_SIZE)
         );
         assert_eq!(
-            allocation_size(CHUNK_SIZE + 1, 16384),
+            allocation_size(CHUNK_SIZE + 1, || 16384),
             Some(CHUNK_SIZE + 16384)
         );
         assert_eq!(
-            allocation_size(CHUNK_SIZE + 1, CHUNK_SIZE),
+            allocation_size(CHUNK_SIZE + 1, || CHUNK_SIZE),
             Some(2 * CHUNK_SIZE)
         );
     }
@@ -120,15 +128,15 @@ mod tests {
         for alignment in [1, PAGE_SIZE, 16384, CHUNK_SIZE, 1usize << (usize::BITS - 1)] {
             let last = usize::MAX & !(alignment - 1);
             assert_eq!(huge_allocation_size(last, alignment), last);
-            assert_eq!(allocation_size(last, alignment), Some(last));
+            assert_eq!(allocation_size(last, || alignment), Some(last));
             if alignment > 1 {
-                assert_eq!(allocation_size(last + 1, alignment), None);
-                assert_eq!(allocation_size(usize::MAX, alignment), None);
+                assert_eq!(allocation_size(last + 1, || alignment), None);
+                assert_eq!(allocation_size(usize::MAX, || alignment), None);
             }
         }
         let largest_aligned = usize::MAX & !(PAGE_SIZE - 1);
         assert_eq!(
-            allocation_size(largest_aligned, PAGE_SIZE),
+            allocation_size(largest_aligned, || PAGE_SIZE),
             Some(largest_aligned)
         );
     }

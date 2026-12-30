@@ -110,9 +110,9 @@ bool ddtrace_normalized_route_cache_minit(void) {
         .bucket_count = 1024,
         .max_key_size = DDTRACE_NORMALIZED_ROUTE_CACHE_KEY_SIZE,
         .max_value_size = DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE,
-        .record_area_size = 0,
+        .record_area_size = DDTRACE_NORMALIZED_ROUTE_CACHE_RECORD_AREA_SIZE,
         .max_occupancy = DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_OCCUPANCY,
-        .reservation_chunk_size = 0,
+        .reservation_chunk_size = DDTRACE_NORMALIZED_ROUTE_CACHE_RESERVATION_CHUNK_SIZE,
         .always_exact_occupancy = false,
     };
     struct ddog_sgc_Cache *cache = NULL;
@@ -147,6 +147,27 @@ void ddtrace_normalized_route_cache_gshutdown(struct ddog_sgc_Participant **part
     ddtrace_normalized_route_cache_try_free();
 }
 
+/* Copies the value cached for `hash` into out_words, which holds
+ * DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE bytes; false on a miss. The
+ * 8 bytes of the hash are both the SGC `hash` (bucket pick) and the SGC `key`
+ * (compared on hit). Pool workers are forks of the same binary on the same
+ * CPU, so we can pass the native byte order; no explicit byte-swap. A hit
+ * never exceeds the configured max value (CORRUPT otherwise), and every
+ * non-OK status is treated as a miss. out_words is uint64_t to satisfy
+ * ddog_sgc_lookup's 8-byte alignment. */
+static bool ddtrace_normalized_route_cache_lookup(struct ddog_sgc_Participant *participant, uint64_t hash,
+                                                  uint64_t *out_words, size_t *value_len) {
+    return ddog_sgc_lookup(
+        participant,
+        hash,
+        (const uint8_t *)&hash,
+        sizeof(hash),
+        out_words,
+        DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE,
+        value_len
+    ) == DDOG_SGC_STATUS_OK;
+}
+
 /* DDTrace\normalized_route_cache_get(string $key): string|false */
 PHP_FUNCTION(DDTrace_normalized_route_cache_get) {
     zend_string *key;
@@ -159,27 +180,10 @@ PHP_FUNCTION(DDTrace_normalized_route_cache_get) {
         RETURN_FALSE;
     }
 
-    /* The PHP key is hashed to 8 bytes and those 8 bytes are both the SGC
-     * `hash` (bucket pick) and the SGC `key` (compared on hit). Pool workers
-     * are forks of the same binary on the same CPU, so we can pass the native
-     * byte order; no explicit byte-swap. */
     uint64_t hash = ddtrace_normalized_route_cache_hash((const uint8_t *)ZSTR_VAL(key), ZSTR_LEN(key));
-
-    /* Stack buffer sized to the configured max value; a hit never exceeds it
-     * (CORRUPT otherwise), and every non-OK status is treated as a miss. The
-     * buffer is uint64_t to satisfy ddog_sgc_lookup's 8-byte alignment. */
     uint64_t out_words[DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE / sizeof(uint64_t)];
     size_t value_len = 0;
-    enum ddog_sgc_Status status = ddog_sgc_lookup(
-        participant,
-        hash,
-        (const uint8_t *)&hash,
-        sizeof(hash),
-        out_words,
-        sizeof(out_words),
-        &value_len
-    );
-    if (status != DDOG_SGC_STATUS_OK) {
+    if (!ddtrace_normalized_route_cache_lookup(participant, hash, out_words, &value_len)) {
         RETURN_FALSE;
     }
     RETURN_STRINGL((const char *)out_words, value_len);
@@ -193,6 +197,13 @@ PHP_FUNCTION(DDTrace_normalized_route_cache_set) {
         Z_PARAM_STR(value)
     ZEND_PARSE_PARAMETERS_END();
 
+    /* Oversized values are dropped before the cache is touched: the lookup
+     * below could promote the key's previous value, which can rotate an
+     * arena. */
+    if (ZSTR_LEN(value) > DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE) {
+        return;
+    }
+
     struct ddog_sgc_Participant *participant = ddtrace_normalized_route_cache_participant();
     if (!participant) {
         return;
@@ -201,7 +212,25 @@ PHP_FUNCTION(DDTrace_normalized_route_cache_set) {
     /* Same 8-byte hash in place of the key as the lookup path. */
     uint64_t hash = ddtrace_normalized_route_cache_hash((const uint8_t *)ZSTR_VAL(key), ZSTR_LEN(key));
 
-    /* Oversized values are dropped; the cache is best-effort and a set never
+    /* Workers that miss the same key at once (a hot route after a restart or
+     * a rotation) each build its value and set it. Every insert takes new
+     * record space, also when it only replaces the key's entry, so without
+     * this check the copies fill the record area, and the rotations they
+     * force evict the entries that would have hit, making more workers miss
+     * together. Skipping a value the key already holds leaves only the sets
+     * that race within this lookup-to-insert window. The lookup does not say
+     * which generation it hit, so a previous-generation hit it could not
+     * promote is skipped too: the entry then lives as long as the racing set
+     * made it, and later lookups promote it as they would any other entry. */
+    uint64_t out_words[DDTRACE_NORMALIZED_ROUTE_CACHE_MAX_VALUE_SIZE / sizeof(uint64_t)];
+    size_t cached_len = 0;
+    if (ddtrace_normalized_route_cache_lookup(participant, hash, out_words, &cached_len)
+        && cached_len == ZSTR_LEN(value)
+        && memcmp(out_words, ZSTR_VAL(value), cached_len) == 0) {
+        return;
+    }
+
+    /* The cache is best-effort: a failed insert is dropped and a set never
      * raises an exception. Keys are always 8 bytes. */
     (void)ddog_sgc_insert(
         participant,

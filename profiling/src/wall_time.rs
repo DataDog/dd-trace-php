@@ -141,7 +141,7 @@ pub extern "C" fn ddog_php_prof_interrupt_function(execute_data: *mut zend_execu
 #[export_name = "ddog_php_prof_collect_time_if_enabled"]
 extern "C" fn collect_time_if_enabled(execute_data: *mut zend_execute_data, interrupt_count: u32) {
     if let Some(profiler) = Profiler::get() {
-        // Safety: execute_data was provided by the engine, and the profiler doesn't mutate it.
+        // SAFETY: execute_data was provided by the engine, and the profiler doesn't mutate it.
         profiler.collect_time(execute_data, interrupt_count);
     }
 }
@@ -250,10 +250,10 @@ mod frameless {
             for (i, offset) in offsets.iter().enumerate() {
                 let wrapper = buffer.as_ptr().add(offset.0) as *mut c_void;
                 *zend_flf_handlers.add(i) = wrapper;
-                let func = &mut **zend_flf_functions.add(i);
+                let func = &mut (**zend_flf_functions.add(i)).internal_function;
 
                 // We need to do copies of frameless_function_infos as they may be readonly memory
-                let original_info = func.internal_function.frameless_function_infos;
+                let original_info = func.frameless_function_infos;
                 if original_info != last_infos {
                     let info_size = infos.len();
                     let mut ptr = original_info;
@@ -266,7 +266,7 @@ mod frameless {
                         ptr = ptr.add(1);
                     }
                     last_infos = infos.as_ptr().add(info_size) as *mut _;
-                    func.internal_function.frameless_function_infos = last_infos;
+                    func.frameless_function_infos = last_infos;
                 }
                 let mut ptr = last_infos;
                 loop {

@@ -144,6 +144,7 @@ static void _pack_headers_no_cookies_llist(
             size_t header_name_len = pcol - header->header;
             zend_string *norm_header_name =
                 zend_string_alloc(header_name_len, 0);
+            ZEND_ASSERT(norm_header_name != NULL);
             dd_string_normalize_header2(
                 header->header, ZSTR_VAL(norm_header_name), header_name_len);
 

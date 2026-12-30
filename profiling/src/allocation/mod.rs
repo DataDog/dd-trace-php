@@ -38,7 +38,7 @@ pub(crate) fn initialize_page_size() -> bool {
 
 pub(crate) fn allocation_size_class(raw_size: usize) -> Option<usize> {
     // MINIT validates the OS page size before allocation hooks can run.
-    size_class::allocation_size(raw_size, OS_PAGE_SIZE.load(Ordering::Relaxed))
+    size_class::allocation_size(raw_size, || OS_PAGE_SIZE.load(Ordering::Relaxed))
 }
 
 #[cfg(php_zend_mm_set_custom_handlers_ex)]
@@ -195,6 +195,11 @@ pub unsafe fn collect_allocation(
     ptr: *mut c_void,
     len: size_t,
 ) {
+    // Skip samples without a PHP frame before consuming a pending time interrupt.
+    if execute_data.is_null() {
+        return;
+    }
+
     if let Some(profiler) = Profiler::get() {
         // Check if there's a pending time interrupt that we can handle now
         // instead of waiting for an interrupt handler. This is slightly more

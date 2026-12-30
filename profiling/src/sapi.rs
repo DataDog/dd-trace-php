@@ -50,7 +50,7 @@ impl Sapi {
              */
             Sapi::Cli => {
                 if sapi_request_info.argc > 0 && !sapi_request_info.argv.is_null() {
-                    // Safety: It's not null; the VM should do the rest.
+                    // SAFETY: It's not null; the VM should do the rest.
                     let cstr = unsafe { CStr::from_ptr(*sapi_request_info.argv) };
                     let bytes = cstr.to_bytes();
                     if !bytes.is_empty() {

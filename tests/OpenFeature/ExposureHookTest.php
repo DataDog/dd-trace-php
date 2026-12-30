@@ -308,10 +308,41 @@ final class ExposureHookTest extends TestCase
         );
 
         self::assertSame(
-            ['__dd_feature.holdout.key' => 'h1', '__dd_do_log' => true, '__dd_split_serial_id' => 3],
+            ['__dd_feature.holdout.key' => 'h1', '__dd_do_log' => true, '__dd_split_serial_id' => 3, 'allocationKey' => 'alloc'],
             $details->getMetadata()
         );
 
+    }
+
+    public function testMetadataHasNoAllocationKeyWithoutAnAllocation(): void
+    {
+        if (!method_exists(ResolutionDetails::class, 'getMetadata')) {
+            self::markTestSkipped('open-feature/sdk before 2.4.0 has no flag metadata');
+        }
+        $this->evaluator->exposure('unallocated', 'on', 1);
+        $this->evaluator->withoutAllocation('unallocated');
+        $this->evaluator->failure('failed');
+        $client = OpenFeatureAPI::getInstance()->getClient();
+
+        $unallocated = $client->getStringDetails('unallocated', 'default', new EvaluationContext('user-1'));
+        $failed = $client->getStringDetails('failed', 'default', new EvaluationContext('user-1'));
+
+        self::assertSame(['__dd_do_log' => true, '__dd_split_serial_id' => 1], $unallocated->getMetadata());
+        self::assertSame([], $failed->getMetadata());
+    }
+
+    public function testMetadataHasNoAllocationKeyWhenTheKeyIsEmpty(): void
+    {
+        if (!method_exists(ResolutionDetails::class, 'getMetadata')) {
+            self::markTestSkipped('open-feature/sdk before 2.4.0 has no flag metadata');
+        }
+        $this->evaluator->exposure('empty', 'on', 1);
+        $this->evaluator->withAllocationKey('empty', '');
+
+        $details = OpenFeatureAPI::getInstance()->getClient()
+            ->getStringDetails('empty', 'default', new EvaluationContext('user-1'));
+
+        self::assertSame(['__dd_do_log' => true, '__dd_split_serial_id' => 1], $details->getMetadata());
     }
 
     public function testOtherProvidersSkipTheCallbackWithOneWarning(): void
@@ -394,10 +425,16 @@ final class ExposureTestEvaluator implements Evaluator
         unset($this->results[$flagKey]['allocation_key']);
     }
 
+    public function withAllocationKey(string $flagKey, string $allocationKey): void
+    {
+        $this->results[$flagKey]['allocation_key'] = $allocationKey;
+    }
+
     public function failure(string $flagKey): void
     {
         $this->results[$flagKey] = [
             'value_json' => 'null',
+            'allocation_key' => 'alloc',
             'reason' => ResultMapper::BRIDGE_REASON_ERROR,
             'error_code' => ResultMapper::BRIDGE_ERROR_TYPE_MISMATCH,
             'do_log' => false,

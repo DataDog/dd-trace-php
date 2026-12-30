@@ -95,7 +95,8 @@ impl Drop for GotPageProtection {
 /// See: https://bottomupcs.com/ch09s03.html
 /// See: https://www.codeproject.com/articles/1032231/what-is-the-symbol-table-and-what-is-the-global-of
 ///
-/// Safety: Why is anything happening in in here safe? Well generally we can say all of the pointer
+/// # Safety
+/// Why is anything happening in in here safe? Well generally we can say all of the pointer
 /// arithmetics are safe because the dynamic library the `info` is pointing to was loaded by the
 /// dynamic linker prior to us messing with the global offset table. If the dynamic library would
 /// not be a valid ELF64, the dynamic linker would have not loaded it.

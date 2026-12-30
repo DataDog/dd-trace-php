@@ -59,6 +59,13 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
                     .connectTimeout(Duration.ofSeconds(5))
                     .build()
 
+    /**
+     * Set by Bits Code sandboxes, where a managed Podman serves the Docker API.
+     * Testcontainers' host port exposure doesn't work there (see
+     * {@link #exposeHostPorts}).
+     */
+    private static final boolean MANAGED_PODMAN = System.getenv('CODEGEN_PODMAN_ENABLED') == '1'
+
     private MockDatadogAgent mockDatadogAgent = new MockDatadogAgent()
 
     AppSecContainer(Map options) {
@@ -79,7 +86,16 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
 
     @Override
     protected void configure() {
-        Testcontainers.exposeHostPorts(mockDatadogAgent.port)
+        if (MANAGED_PODMAN) {
+            // Containers reach the host directly; host-gateway is the address
+            // of host.containers.internal.
+            withExtraHost 'host.testcontainers.internal', 'host-gateway'
+            // The sandbox intercepts the containers' TLS traffic with a CA
+            // that only the host's bundle includes.
+            String caBundle = '/etc/ssl/certs/ca-certificates.crt'
+            withFileSystemBind caBundle, caBundle, BindMode.READ_ONLY
+        }
+        exposeHostPorts(mockDatadogAgent.port)
         withEnv 'DD_AGENT_HOST', 'host.testcontainers.internal'
         withEnv 'DD_TRACE_AGENT_PORT', mockDatadogAgent.port as String
         withEnv 'DD_TRACE_GENERATE_ROOT_SPAN', '1'
@@ -104,9 +120,26 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
         withEnv 'DD_TELEMETRY_HEARTBEAT_INTERVAL', '10'
         // withEnv '_DD_SHARED_LIB_DEBUG', '1'
         if (System.getProperty('XDEBUG') == '1') {
-            Testcontainers.exposeHostPorts(9003)
+            exposeHostPorts(9003)
             withEnv 'XDEBUG', '1'
             withEnv 'PHP_IDE_CONFIG', "serverName=appsec_int_tests"
+        }
+    }
+
+    /**
+     * Makes host ports reachable from the container at
+     * {@code host.testcontainers.internal}.
+     *
+     * <p>Testcontainers does this with an sshd sidecar that tunnels the ports
+     * back to the host, and attaches every later container to the sidecar's
+     * network. Under managed Podman the SSH tunnel fails, and the sandbox
+     * refuses to start containers that publish ports while on more than one
+     * network. There, the hostname is mapped to the host gateway instead (see
+     * {@link #configure}), which reaches every host port, so this is a no-op.
+     */
+    protected void exposeHostPorts(int... ports) {
+        if (!MANAGED_PODMAN) {
+            Testcontainers.exposeHostPorts(ports)
         }
     }
 
@@ -506,7 +539,8 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
             throw new RuntimeException('one of workVolume, baseTag, phpVersion, phpVariant is missing')
         }
 
-        String dockerMirror = System.getProperty('DOCKER_MIRROR') ?: 'docker.io'
+        String imageRepo = System.getProperty('APPSEC_IMAGE_MIRROR') ?:
+                "${System.getProperty('DOCKER_MIRROR') ?: 'docker.io'}/datadog/dd-appsec-php-ci"
         String tag = "$baseTag-$phpVersion-$phpVariant"
         String tagMappings = System.getProperty('TAG_MAPPINGS')
         if (tagMappings) {
@@ -515,14 +549,9 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
             File scriptFile = new File(tagMappings)
             shell.evaluate(scriptFile)
             String sha = binding['ext']['tag_mappings'][tag]
-            if (!sha) {
-                log.info("No sha256 found for tag $tag in $tagMappings, using tag as is")
-                this.imageName = "$dockerMirror/datadog/dd-appsec-php-ci:$sha"
-            } else {
-                this.imageName = "$dockerMirror/datadog/dd-appsec-php-ci@$sha"
-            }
+            this.imageName = "$imageRepo@$sha"
          } else {
-            this.imageName = "$dockerMirror/datadog/dd-appsec-php-ci:$tag"
+            this.imageName = "$imageRepo:$tag"
         }
 
         privilegedMode = true

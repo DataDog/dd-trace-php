@@ -45,7 +45,8 @@ class LaravelQueueIntegration extends Integration
                 ini_set('datadog.autofinish_spans', '1');
 
                 dd_trace_close_all_spans_and_flush();
-                dd_trace_synchronous_flush(1);
+                // The worker is SIGKILLed next: give the background sender time for one request.
+                dd_trace_synchronous_flush(dd_trace_env_config("DD_TRACE_BGS_TIMEOUT"));
 
                 if (
                     dd_trace_env_config("DD_TRACE_REMOVE_ROOT_SPAN_LARAVEL_QUEUE")

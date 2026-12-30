@@ -408,7 +408,8 @@ impl Shmem {
         Ok(())
     }
 
-    /// SAFETY: this function is unsafe because the data behind the slice can in
+    /// # Safety
+    /// This function is unsafe because the data behind the slice can in
     /// principle change at any time
     pub unsafe fn as_slice(&self) -> &[u8] {
         if self.ptr.is_null() {

@@ -52,7 +52,9 @@ $command = 'exec env USE_ZEND_ALLOC=1 ' . escapeshellarg($php);
 if ($args !== '') {
     $command .= ' ' . $args;
 }
-$command .= ' -d register_argc_argv=0 -d memory_limit=2M'
+// Raise the hard limit (added in PHP 8.2.37/8.3.38/8.4.29/8.5.14/8.6.1) so
+// delayed soft-OOM bails out the request instead of aborting the CLI server.
+$command .= ' -d register_argc_argv=0 -d memory_limit=2M -d memory_hard_limit_percent=1000'
     . ' -S 127.0.0.1:' . $port . ' ' . escapeshellarg($router);
 
 $process = proc_open($command, [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes);

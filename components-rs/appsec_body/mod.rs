@@ -1,5 +1,5 @@
 //! C ABI facade for the independently compiled, localized parser library.
-use libdd_common_ffi::slice::{AsBytes, CharSlice};
+use libdd_types_ffi::slice::{AsBytes, CharSlice};
 
 mod api;
 pub use api::{AppsecBodyAllocator, AppsecBodyMessagePack, AppsecBodyStatus};

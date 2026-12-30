@@ -370,7 +370,7 @@ foreach ($arch_targets as $arch_target) {
     alias: rabbitmq-integration
 
   mongodb:
-    name: registry.ddbuild.io/images/mirror/mongo:4.2.24
+    name: registry.ddbuild.io/images/mirror/mongo:4.4.29
     alias: mongodb-integration
     variables:
       MONGO_INITDB_ROOT_USERNAME: test
