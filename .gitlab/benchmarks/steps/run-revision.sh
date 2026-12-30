@@ -5,11 +5,10 @@ set -euo pipefail
 STEPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export SCENARIO=$BP_SCENARIO
 unset CI DD_TRACE_ASSUME_COMPILED
+CODE_SRC=$(cd "$CODE_SRC" && pwd)
 
-# Stop any lingering sidecar from the previous revision before starting this one:
-# revisions that end up with the same VERSION (e.g. same commit or +dev fallback)
-# share the sidecar socket whose IPC protocol may differ, and any leftover sidecar
-# from the previous revision would otherwise run in the background during this run.
+# Revisions with the same VERSION share the sidecar socket, whose IPC protocol may
+# differ: stop the previous revision's sidecar so this revision starts its own.
 sidecar_pids() {
   local stat pid comm state rest
   for stat in /proc/[0-9]*/stat; do
@@ -41,8 +40,6 @@ if [ "$BOLT_MODE" != off ]; then
   mv -f "$TEMP_MODULE" "$EXTENSION_DIR/ddtrace.so"
   export DD_TRACE_ASSUME_COMPILED=1
 else
-  # Without BOLT, runall.sh compiles directly in CODE_SRC; stamp VERSION with +dev
-  # for the build and restore it on exit so the checkout stays clean for analysis.
   ORIG_VERSION_FILE=$(mktemp)
   cp "$CODE_SRC/VERSION" "$ORIG_VERSION_FILE"
   restore_version() {
