@@ -432,8 +432,8 @@ foreach ($build_platforms as $platform) {
     KUBERNETES_MEMORY_LIMIT: 16Gi
   before_script:
 <?php unset_dd_runner_env_vars() ?>
-    - sudo apt-get update -qq
-    - sudo apt-get install -y --no-install-recommends gcc g++ rpm pigz
+    - <?= apt_get_retry("update -qq") ?>
+    - <?= apt_get_retry("install -y --no-install-recommends gcc g++ rpm pigz") ?>
   script:
     - switch-php nts
     - HTTPBIN_HOSTNAME=httpbin-integration HTTPBIN_PORT=8080 DATADOG_HAVE_DEV_ENV=1 tooling/bin/pecl-offline-vendored-build ./pecl/datadog_trace-*.tgz

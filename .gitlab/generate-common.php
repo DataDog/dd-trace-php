@@ -51,6 +51,10 @@ function dockerhub_login() {
 <?php
 }
 
+function apt_get_retry(string $args): string {
+    return "sudo env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 {$args} || exit 75\n";
+}
+
 function windows_git_setup() {
 ?>
     # Kill leftover containers — a previous run may still hold php_ddtrace.dll open.
