@@ -517,6 +517,12 @@ ddog_MaybeError ddog_sidecar_watch_process(struct ddog_SidecarTransport **transp
 
 bool ddog_shm_limiter_inc(const struct ddog_MaybeShmLimiter *limiter, uint32_t limit);
 
+/**
+ * Admits at most one evaluation-error snapshot of the probe per 5 minutes, across the processes
+ * sharing its slot.
+ */
+bool ddog_shm_limiter_inc_evaluation_error(const struct ddog_MaybeShmLimiter *limiter);
+
 bool ddog_exception_hash_limiter_inc(struct ddog_SidecarTransport *connection,
                                      uint64_t hash,
                                      uint32_t granularity_seconds);
