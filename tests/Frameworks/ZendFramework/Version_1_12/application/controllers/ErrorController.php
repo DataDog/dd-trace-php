@@ -33,6 +33,16 @@ class ErrorController extends Zend_Controller_Action
                 break;
         }
         
+        // The application decides the status, whatever ZF1 classified the exception as.
+        if ($errors->request->getParam('status')) {
+            $this->getResponse()->setHttpResponseCode((int) $errors->request->getParam('status'));
+        }
+
+        // Respond as JSON. The helper sends the response and exits, so the dispatch loop never finishes.
+        if ($errors->request->getParam('json')) {
+            $this->_helper->json(['message' => $this->view->message]);
+        }
+
         // Log exception, if logger available
         if ($log = $this->getLog()) {
             $log->log($this->view->message, $priority, $errors->exception);

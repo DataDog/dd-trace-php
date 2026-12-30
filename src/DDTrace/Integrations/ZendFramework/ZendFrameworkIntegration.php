@@ -71,6 +71,10 @@ class ZendFrameworkIntegration extends Integration
             }
         );
 
+        // The exception is captured right after the dispatch that threw it, i.e. before the forwarded error action
+        // runs. An error action may send its response and exit (e.g. Zend_Controller_Action_Helper_Json::sendJson()),
+        // in which case no later postDispatch nor dispatchLoopShutdown is reached, so deferring the capture would lose
+        // the exception of genuine server errors.
         \DDTrace\hook_method('Zend_Controller_Plugin_Broker', 'postDispatch', null, static function ($broker) {
             $rootSpan = \DDTrace\root_span();
             if (null === $rootSpan) {
@@ -81,6 +85,48 @@ class ZendFrameworkIntegration extends Integration
                 $rootSpan->exception = reset($exceptions);
             }
         });
+
+        // Zend_Controller_Plugin_ErrorHandler forwards exceptions (e.g. an invalid controller or action) to the error
+        // controller, which decides the response status. When that is a 4xx, the exception has been handled and must
+        // not mark the request as failed. The status is final once the response is being sent, which is the case
+        // both for the regular end of the dispatch loop and for an error action that sends the response and exits.
+        $dropHandledException = static function ($response) {
+            $rootSpan = \DDTrace\root_span();
+            if (null === $rootSpan) {
+                return;
+            }
+
+            $exceptions = $response->getException();
+            if (!$exceptions) {
+                return;
+            }
+
+            $code = $response->getHttpResponseCode();
+            // The property is typed, so it is cleared with null (unset would leave it uninitialized and unreadable).
+            if ($code >= 400 && $code < 500 && isset($rootSpan->exception)
+                && $rootSpan->exception === reset($exceptions)
+            ) {
+                $rootSpan->exception = null;
+            }
+        };
+
+        \DDTrace\hook_method(
+            'Zend_Controller_Response_Abstract',
+            'sendResponse',
+            static function ($response) use ($dropHandledException) {
+                $dropHandledException($response);
+            }
+        );
+
+        // Covers front controllers configured with returnResponse(), which do not send the response themselves.
+        \DDTrace\hook_method(
+            'Zend_Controller_Plugin_Broker',
+            'dispatchLoopShutdown',
+            null,
+            static function ($broker) use ($dropHandledException) {
+                $dropHandledException($broker->getResponse());
+            }
+        );
 
         return Integration::LOADED;
     }
