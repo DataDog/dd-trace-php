@@ -59,6 +59,13 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
                     .connectTimeout(Duration.ofSeconds(5))
                     .build()
 
+    /**
+     * Set by Bits Code sandboxes, where a managed Podman serves the Docker API.
+     * Testcontainers' host port exposure doesn't work there (see
+     * {@link #exposeHostPorts}).
+     */
+    private static final boolean MANAGED_PODMAN = System.getenv('CODEGEN_PODMAN_ENABLED') == '1'
+
     private MockDatadogAgent mockDatadogAgent = new MockDatadogAgent()
 
     AppSecContainer(Map options) {
@@ -79,7 +86,16 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
 
     @Override
     protected void configure() {
-        Testcontainers.exposeHostPorts(mockDatadogAgent.port)
+        if (MANAGED_PODMAN) {
+            // Containers reach the host directly; host-gateway is the address
+            // of host.containers.internal.
+            withExtraHost 'host.testcontainers.internal', 'host-gateway'
+            // The sandbox intercepts the containers' TLS traffic with a CA
+            // that only the host's bundle includes.
+            String caBundle = '/etc/ssl/certs/ca-certificates.crt'
+            withFileSystemBind caBundle, caBundle, BindMode.READ_ONLY
+        }
+        exposeHostPorts(mockDatadogAgent.port)
         withEnv 'DD_AGENT_HOST', 'host.testcontainers.internal'
         withEnv 'DD_TRACE_AGENT_PORT', mockDatadogAgent.port as String
         withEnv 'DD_TRACE_GENERATE_ROOT_SPAN', '1'
@@ -95,15 +111,35 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
         withEnv 'DD_TRACE_GIT_METADATA_ENABLED', '0'
         withEnv 'DD_EXPERIMENTAL_PROPAGATE_PROCESS_TAGS_ENABLED', '0'
         withEnv 'DD_INSTRUMENTATION_TELEMETRY_ENABLED', '1'
+        String githubReleasesMirror = System.getenv('GITHUB_RELEASES_MIRROR')
+        if (githubReleasesMirror) {
+            withEnv 'GITHUB_RELEASES_MIRROR', githubReleasesMirror
+        }
         // very verbose:
         withEnv '_DD_DEBUG_SIDECAR_LOG_METHOD', 'file:///tmp/logs/sidecar.log'
-        withEnv 'DD_SPAWN_WORKER_USE_EXEC', '1' // gdb fails following child with fdexec
         withEnv 'DD_TELEMETRY_HEARTBEAT_INTERVAL', '10'
         // withEnv '_DD_SHARED_LIB_DEBUG', '1'
         if (System.getProperty('XDEBUG') == '1') {
-            Testcontainers.exposeHostPorts(9003)
+            exposeHostPorts(9003)
             withEnv 'XDEBUG', '1'
             withEnv 'PHP_IDE_CONFIG', "serverName=appsec_int_tests"
+        }
+    }
+
+    /**
+     * Makes host ports reachable from the container at
+     * {@code host.testcontainers.internal}.
+     *
+     * <p>Testcontainers does this with an sshd sidecar that tunnels the ports
+     * back to the host, and attaches every later container to the sidecar's
+     * network. Under managed Podman the SSH tunnel fails, and the sandbox
+     * refuses to start containers that publish ports while on more than one
+     * network. There, the hostname is mapped to the host gateway instead (see
+     * {@link #configure}), which reaches every host port, so this is a no-op.
+     */
+    protected void exposeHostPorts(int... ports) {
+        if (!MANAGED_PODMAN) {
+            Testcontainers.exposeHostPorts(ports)
         }
     }
 
@@ -115,6 +151,7 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
         overlayWww()
         enableCoredumps()
         runInitialize()
+        enableCoredumps()
     }
 
     private Consumer<OutputFrame> createLogConsumer() {
@@ -370,18 +407,29 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
         }
     }
 
-    void close() {
+    @Override
+    void stop() {
+        if (!isRunning()) {
+            super.stop()
+            return
+        }
+
         flushProfilingData()
         copyLogs()
         List<String> crashes = detectCrashes()
         restoreCorePattern()
         mockDatadogAgent.drainTraces()
-        super.close()
+        super.stop()
         if (crashes) {
             throw new AssertionError(
                     ("Process crash(es) detected in container during test run (${crashes.size()} crash(es)):\n" +
                             crashes.join('\n')).toString())
         }
+    }
+
+    @Override
+    void close() {
+        stop()
     }
 
     private static final Random RAND = new Random()
@@ -491,7 +539,8 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
             throw new RuntimeException('one of workVolume, baseTag, phpVersion, phpVariant is missing')
         }
 
-        String dockerMirror = System.getProperty('DOCKER_MIRROR') ?: 'docker.io'
+        String imageRepo = System.getProperty('APPSEC_IMAGE_MIRROR') ?:
+                "${System.getProperty('DOCKER_MIRROR') ?: 'docker.io'}/datadog/dd-appsec-php-ci"
         String tag = "$baseTag-$phpVersion-$phpVariant"
         String tagMappings = System.getProperty('TAG_MAPPINGS')
         if (tagMappings) {
@@ -500,25 +549,22 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
             File scriptFile = new File(tagMappings)
             shell.evaluate(scriptFile)
             String sha = binding['ext']['tag_mappings'][tag]
-            if (!sha) {
-                log.info("No sha256 found for tag $tag in $tagMappings, using tag as is")
-                this.imageName = "$dockerMirror/datadog/dd-appsec-php-ci:$sha"
-            } else {
-                this.imageName = "$dockerMirror/datadog/dd-appsec-php-ci@$sha"
-            }
+            this.imageName = "$imageRepo@$sha"
          } else {
-            this.imageName = "$dockerMirror/datadog/dd-appsec-php-ci:$tag"
+            this.imageName = "$imageRepo:$tag"
         }
 
         privilegedMode = true
 
-        withCreateContainerCmdModifier { cmd ->
+        withCreateContainerCmdModifier { CreateContainerCmd cmd ->
             cmd.hostConfig.withUlimits([new Ulimit('core', -1L, -1L)] as Ulimit[])
         }
 
-        this.wwwDir ="src/test/www/${options.get('www', 'base')}"
+        String wwwValue = options.get('www', 'base') as String
+        this.wwwDir = wwwValue.contains('/') ? wwwValue : "src/test/www/${wwwValue}"
         if (options['www_src']) {
-            this.wwwSrcDir = "src/test/www/${options['www_src']}"
+            String wwwSrcValue = options['www_src'] as String
+            this.wwwSrcDir = wwwSrcValue.contains('/') ? wwwSrcValue : "src/test/www/${wwwSrcValue}"
         }
 
         withFileSystemBind('../../..', '/project', BindMode.READ_ONLY)
@@ -531,49 +577,48 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
         withFileSystemBind('src/test/resources/gdbinit', '/root/.gdbinit', BindMode.READ_ONLY)
         withFileSystemBind('src/test/bin/enable_extensions.sh',
                 '/usr/local/bin/enable_extensions.sh', BindMode.READ_ONLY)
+        String artifactVariant = phpVariant.replace('-musl', '')
         if (System.getProperty('SSI')) {
-            addVolumeMount("php-appsec-$phpVersion-$phpVariant", '/appsec')
             def ssiTracerVol = System.getProperty('USE_CMAKE')
                 ? "php-tracer-ssi-cmake-$phpVersion-$phpVariant"
                 : "php-tracer-ssi-$phpVersion-$phpVariant"
             addVolumeMount(ssiTracerVol, '/tracer-ssi')
             addVolumeMount("php-loader-$phpVersion-$phpVariant", '/loader-ssi')
+            if (System.getProperty('USE_HELPER_RUST_COVERAGE')) {
+                String coverageDirectory = System.getProperty(
+                        'HELPER_RUST_COVERAGE_DIRECTORY')
+                if (!coverageDirectory) {
+                    throw new IllegalStateException(
+                            'HELPER_RUST_COVERAGE_DIRECTORY is not set')
+                }
+                withFileSystemBind(
+                        coverageDirectory, '/helper-rust',
+                        BindMode.READ_WRITE)
+                // Only the sidecar runs helper-rust, but the SSI loader maps
+                // the coverage-instrumented libdatadog_php.so into *every* PHP
+                // process, and the profiling runtime in each of them writes
+                // the whole 34M counter table out on exit. Those profiles
+                // cover none of the reported sources, so send them nowhere:
+                // the report is built from the helper's profile alone, and
+                // ddappsec_helper_coverage_init() names that one itself, in
+                // /helper-rust, rather than taking it from the environment.
+                // Leaving this unset is not an option -- the runtime would
+                // fall back to its default name and drop a default_*.profraw
+                // per process into the cwd instead.
+                withEnv 'LLVM_PROFILE_FILE', '/dev/null'
+            }
             withEnv 'USE_SSI', '1'
             withEnv 'DD_LOADER_PACKAGE_PATH', '/tmp/dd-package'
             withCreateContainerCmdModifier { cmd ->
                 cmd.hostConfig.withCapAdd(com.github.dockerjava.api.model.Capability.SYS_PTRACE)
             }
         } else {
-            addVolumeMount("php-appsec-$phpVersion-$phpVariant", '/appsec')
             def tracerVol = System.getProperty('USE_CMAKE')
-                ? "php-tracer-cmake-$phpVersion-$phpVariant"
-                : "php-tracer-$phpVersion-$phpVariant"
+                ? "php-tracer-cmake-$phpVersion-$artifactVariant"
+                : "php-tracer-$phpVersion-$artifactVariant"
             addVolumeMount(tracerVol, '/project/tmp')
         }
-        String helperBinaryPath = System.getProperty('HELPER_BINARY_PATH')
-        if (helperBinaryPath) {
-            // Bind-mount explicit helper binary directly to the expected path.
-            File helperFile = new File(helperBinaryPath)
-            if (!helperFile.isAbsolute()) {
-                helperFile = new File(System.getProperty('user.dir'), helperBinaryPath)
-            }
-            withFileSystemBind(helperFile.absolutePath,
-                    '/helper-rust/libddappsec-helper.so', BindMode.READ_ONLY)
-            withEnv 'USE_HELPER_RUST', '1'
-        } else {
-            // Mount helper-rust volume so enable_extensions.sh can copy the binary
-            // for the redirection mechanism.
-            String helperVolume = System.getProperty('USE_HELPER_RUST_COVERAGE') ?
-                'php-helper-rust-coverage' : 'php-helper-rust'
-            addVolumeMount(helperVolume, '/helper-rust')
-            if (System.getProperty('USE_HELPER_RUST_COVERAGE')) {
-                // Enable LLVM coverage profiling for the helper binary.
-                withEnv 'LLVM_PROFILE_FILE', '/helper-rust/coverage/default-%m-%p.profraw'
-            }
-        }
-        if (System.getProperty('USE_HELPER_CPP')) {
-            withEnv 'DD_APPSEC_HELPER_RUST_REDIRECTION', 'false'
-        }
+        withEnv 'RUST_BACKTRACE', '1'
 
         String fullWorkVolume = "php-workvol-$workVolume-$phpVersion-$phpVariant"
 
@@ -644,8 +689,8 @@ class AppSecContainer<SELF extends AppSecContainer<SELF>> extends GenericContain
 
     private void runInitialize() {
         execInContainerWithOutput('/bin/bash', '-c', '''
-            if [[ -f /var/www/initialize.sh ]]; then
-                /var/www/initialize.sh
+            if [[ -f /var/www/docker-init.sh ]]; then
+                /var/www/docker-init.sh
             fi
         ''')
     }

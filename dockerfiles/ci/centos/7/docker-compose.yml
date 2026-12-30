@@ -2,7 +2,7 @@ version: '3'
 
 services:
   base:
-    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:centos-7'
+    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:centos-7-$CENTOS_NEXT_VERSION'
     build:
       context: .
       dockerfile: base.Dockerfile
@@ -11,9 +11,8 @@ services:
           - linux/arm64
           - linux/amd64
       args: &build-base
-        # Build php images FROM the (possibly freshly built) internal base,
-        # not the Docker Hub fallback baked into the Dockerfile ARG default.
-        CI_REGISTRY_IMAGE: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}
+        # php.Dockerfile has no default base: build FROM this generation's base.
+        BUILD_BASE: ${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:centos-7-$CENTOS_NEXT_VERSION
 
   php-7.0:
     build:
@@ -25,7 +24,7 @@ services:
         phpVersion: "7.0"
         phpTarGzUrl: https://www.php.net/distributions/php-7.0.33.tar.gz
         phpSha256Hash: d71a6ecb6b13dc53fed7532a7f8f949c4044806f067502f8fb6f9facbb40452a
-    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-7.0_centos-7'
+    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-7.0_centos-7-$CENTOS_NEXT_VERSION'
 
   php-7.1:
     build:
@@ -37,7 +36,7 @@ services:
         phpVersion: "7.1"
         phpTarGzUrl: https://www.php.net/distributions/php-7.1.33.tar.gz
         phpSha256Hash: 0055f368ffefe51d5a4483755bd17475e88e74302c08b727952831c5b2682ea2
-    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-7.1_centos-7'
+    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-7.1_centos-7-$CENTOS_NEXT_VERSION'
 
   php-7.2:
     build:
@@ -49,7 +48,7 @@ services:
         phpVersion: "7.2"
         phpTarGzUrl: https://www.php.net/distributions/php-7.2.34.tar.gz
         phpSha256Hash: 8b2777c741e83f188d3ca6d8e98ece7264acafee86787298fae57e05d0dddc78
-    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-7.2_centos-7'
+    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-7.2_centos-7-$CENTOS_NEXT_VERSION'
 
   php-7.3:
     build:
@@ -61,7 +60,7 @@ services:
         phpVersion: "7.3"
         phpTarGzUrl: https://www.php.net/distributions/php-7.3.33.tar.gz
         phpSha256Hash: 9a369c32c6f52036b0a890f290327f148a1904ee66aa56e2c9a7546da6525ec8
-    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-7.3_centos-7'
+    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-7.3_centos-7-$CENTOS_NEXT_VERSION'
 
   php-7.4:
     build:
@@ -73,7 +72,7 @@ services:
         phpVersion: "7.4"
         phpTarGzUrl: https://www.php.net/distributions/php-7.4.33.tar.gz
         phpSha256Hash: 5a2337996f07c8a097e03d46263b5c98d2c8e355227756351421003bea8f463e
-    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-7.4_centos-7'
+    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-7.4_centos-7-$CENTOS_NEXT_VERSION'
 
   php-8.0:
     build:
@@ -85,7 +84,7 @@ services:
         phpVersion: "8.0"
         phpTarGzUrl: https://www.php.net/distributions/php-8.0.30.tar.gz
         phpSha256Hash: 449d2048fcb20a314d8c218097c6d1047a9f1c5bb72aa54d5d3eba0a27a4c80c
-    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.0_centos-7'
+    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.0_centos-7-$CENTOS_NEXT_VERSION'
 
   php-8.1:
     build:
@@ -95,9 +94,9 @@ services:
       args:
         <<: *build-base
         phpVersion: "8.1"
-        phpTarGzUrl: https://www.php.net/distributions/php-8.1.32.tar.gz
-        phpSha256Hash: "4846836d1de27dbd28e89180f073531087029a77e98e8e019b7b2eddbdb1baff"
-    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.1_centos-7'
+        phpTarGzUrl: https://www.php.net/distributions/php-8.1.34.tar.gz
+        phpSha256Hash: "3c5b060ec8e0d5dd1d8237823f3161cc8bc5342aab3c46893eba9857759c4bfa"
+    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.1_centos-7-$CENTOS_NEXT_VERSION'
 
   php-8.2:
     build:
@@ -107,9 +106,9 @@ services:
       args:
         <<: *build-base
         phpVersion: "8.2"
-        phpTarGzUrl: https://www.php.net/distributions/php-8.2.31.tar.gz
-        phpSha256Hash: "083c2f61cc5f527eb293c4c468a91af46a9678785957e023b2796a9db290d870"
-    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.2_centos-7'
+        phpTarGzUrl: https://www.php.net/distributions/php-8.2.37.tar.gz
+        phpSha256Hash: "39f30a037ac1370d4bc4a656d40f73c4997b83bcabebb458c4f64a23e97f2ee1"
+    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.2_centos-7-$CENTOS_NEXT_VERSION'
 
   php-8.3:
     build:
@@ -119,9 +118,9 @@ services:
       args:
         <<: *build-base
         phpVersion: "8.3"
-        phpTarGzUrl: https://www.php.net/distributions/php-8.3.31.tar.gz
-        phpSha256Hash: "4e7baaf0a690e954a20e7ced3dd633ce8cb8094e2b6b612a55e703ecbbdcbf4f"
-    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.3_centos-7'
+        phpTarGzUrl: https://www.php.net/distributions/php-8.3.38.tar.gz
+        phpSha256Hash: "ca6f298ed88d636d0e5ae32e48d4676f9046ef1d1b7acdea8384a92a1e789c2e"
+    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.3_centos-7-$CENTOS_NEXT_VERSION'
 
   php-8.4:
     build:
@@ -131,9 +130,9 @@ services:
       args:
         <<: *build-base
         phpVersion: "8.4"
-        phpTarGzUrl: https://www.php.net/distributions/php-8.4.22.tar.gz
-        phpSha256Hash: "a012c2c9724baf214a70b41b40a7e130906b8855e54268afa5bc4ae17bc9d823"
-    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.4_centos-7'
+        phpTarGzUrl: https://www.php.net/distributions/php-8.4.29.tar.gz
+        phpSha256Hash: "af98d3953944696a41a2264fbea8551170ebbcc933527dc846d93ff17849097a"
+    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.4_centos-7-$CENTOS_NEXT_VERSION'
 
   php-8.5:
     build:
@@ -143,6 +142,18 @@ services:
       args:
         <<: *build-base
         phpVersion: "8.5"
-        phpTarGzUrl: https://www.php.net/distributions/php-8.5.7.tar.gz
-        phpSha256Hash: "e5eba93fd6dd3241d0e61e932eb99a3783b40568553fb0e511b660ecd863a049"
-    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.5_centos-7'
+        phpTarGzUrl: https://www.php.net/distributions/php-8.5.14.tar.gz
+        phpSha256Hash: "d8dc44125cc86137dbd5d8fa15852ecf319705c07d67ee8068656ee385742ca1"
+    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.5_centos-7-$CENTOS_NEXT_VERSION'
+
+  php-8.6:
+    build:
+      context: .
+      dockerfile: php.Dockerfile
+      x-bake: *bake
+      args:
+        <<: *build-base
+        phpVersion: "8.6"
+        phpTarGzUrl: https://www.php.net/distributions/php-8.6.1.tar.gz
+        phpSha256Hash: "32684d9c10e9a412d7eec42697010f08eeef7fa225f28fef20fda95740c24018"
+    image: '${CI_REGISTRY_IMAGE:-datadog/dd-trace-ci}:php-8.6_centos-7-$CENTOS_NEXT_VERSION'

@@ -18,18 +18,13 @@ import java.net.http.HttpResponse
 
 import static com.datadog.appsec.php.integration.TestParams.getPhpVersion
 import static com.datadog.appsec.php.integration.TestParams.getVariant
-import com.datadog.appsec.php.TelemetryHelpers
 import static java.net.http.HttpResponse.BodyHandlers.ofString
 
 @Testcontainers
 @EnabledIf('isExpectedVersion')
 @TestMethodOrder(MethodOrderer.OrderAnnotation)
-class Laravel8xTests {
-    static boolean expectedVersion = phpVersion.contains('7.4') && !variant.contains('zts')
-
-    AppSecContainer getContainer() {
-            getClass().CONTAINER
-    }
+class Laravel8xTests extends AbstractLaravelAppsecTests {
+    static boolean expectedVersion = phpVersion.contains('8.1') && !variant.contains('zts')
 
     @Container
     @FailOnUnmatchedTraces
@@ -39,125 +34,35 @@ class Laravel8xTests {
                     baseTag: 'apache2-mod-php',
                     phpVersion: phpVersion,
                     phpVariant: variant,
-                    www: 'laravel8x',
+                    www: '../../../tests/Frameworks/Laravel/Version_8_x',
             )
 
     static void main(String[] args) {
         InspectContainerHelper.run(CONTAINER)
     }
 
-    @Test
-    @Order(4)
-    void 'Login failure automated event'() {
-        Trace trace = container.traceFromRequest('/authenticate?email=nonExisiting@email.com') {
-            HttpResponse<InputStream> resp ->
-                assert resp.statusCode() == 403
-        }
-
-        Span span = trace.first()
-        assert span.meta."appsec.events.users.login.failure.track" == "true"
-        assert span.meta."_dd.appsec.events.users.login.failure.auto.mode" == "identification"
-        assert span.meta."appsec.events.users.login.failure.usr.exists" == "false"
-        // Failed event hook reads the credentials array; usr.login is the attempted email.
-        assert span.meta."appsec.events.users.login.failure.usr.login" == 'nonExisiting@email.com'
-        assert span.metrics._sampling_priority_v1 == 2.0d
-    }
-
-    @Test
-    @Order(5)
-    void 'Login failure automated event - wrong password for existing user'() {
-        // Existing user (id=1) with a wrong password: the Failed event carries the
-        // resolved user object, so usr.id and usr.exists must be populated.
-        Trace trace = container.traceFromRequest('/authenticate?email=ciuser@example.com&password=wrong') {
-            HttpResponse<InputStream> resp ->
-                assert resp.statusCode() == 403
-        }
-
-        Span span = trace.first()
-        assert span.meta."appsec.events.users.login.failure.track" == "true"
-        assert span.meta."_dd.appsec.events.users.login.failure.auto.mode" == "identification"
-        assert span.meta."appsec.events.users.login.failure.usr.exists" == "true"
-        assert span.meta."appsec.events.users.login.failure.usr.id" == "1"
-        assert span.meta."appsec.events.users.login.failure.usr.login" == 'ciuser@example.com'
-        assert span.metrics._sampling_priority_v1 == 2.0d
-    }
-
-    @Test
-    @Order(6)
-    void 'Login failure automated event - missing login triggers telemetry'() {
-        // Empty email: Auth::attempt(['email' => '']) fails with no user, the
-        // Laravel integration calls track_user_login_failure_event_automated('',
-        // null, false, [], 'laravel'). Per spec both missing_user_login and
-        // missing_user_id must fire, tagged framework:laravel.
-        container.traceFromRequest('/authenticate?email=') {
-            HttpResponse<InputStream> resp ->
-                assert resp.statusCode() == 403
-        }
-
-        TelemetryHelpers.Metric missingUserLogin
-        TelemetryHelpers.Metric missingUserId
-        TelemetryHelpers.waitForMetrics(container, 30) { List<TelemetryHelpers.GenerateMetrics> messages ->
-            def allSeries = messages.collectMany { it.series }
-            missingUserLogin = allSeries.find {
-                it.name == 'appsec.instrum.user_auth.missing_user_login' &&
-                        'event_type:login_failure' in it.tags &&
-                        'framework:laravel' in it.tags
-            }
-            missingUserId = allSeries.find {
-                it.name == 'appsec.instrum.user_auth.missing_user_id' &&
-                        'event_type:login_failure' in it.tags &&
-                        'framework:laravel' in it.tags
-            }
-            missingUserLogin != null && missingUserId != null
-        }
-        assert missingUserLogin != null
-        assert missingUserLogin.namespace == 'appsec'
-        assert missingUserLogin.points[0][1] >= 1.0
-        assert missingUserLogin.type == 'count'
-
-        assert missingUserId != null
-        assert missingUserId.namespace == 'appsec'
-        assert missingUserId.points[0][1] >= 1.0
-        assert missingUserId.type == 'count'
-    }
-
-    @Test
-    @Order(7)
-    void 'Login success automated event'() {
-        //The user ciuser@example.com is already on the DB
-        def trace = container.traceFromRequest('/authenticate?email=ciuser@example.com') {
-            HttpResponse<InputStream> resp ->
-                assert resp.statusCode() == 200
-        }
-
-        //ciuser@example.com user id is 1
-        Span span = trace.first()
-        assert span.meta."usr.id" == "1"
-        assert span.meta."_dd.appsec.events.users.login.success.auto.mode" == "identification"
-        assert span.meta."appsec.events.users.login.success.track" == "true"
-        assert span.metrics._sampling_priority_v1 == 2.0d
-    }
-
-    @Test
-    @Order(8)
-    void 'Sign up automated event'() {
-        def trace = container.traceFromRequest(
-                '/register?email=test-user-new@email.coms&name=somename&password=somepassword'
-        ) { HttpResponse<InputStream> resp ->
-            assert resp.statusCode() == 200
-        }
-
-        Span span = trace.first()
-        assert span.meta."usr.id" == "2"
-        assert span.meta."_dd.appsec.events.users.signup.auto.mode" == "identification"
-        assert span.meta."appsec.events.users.signup.track" == "true"
-        assert span.metrics._sampling_priority_v1 == 2.0d
+    // The 8.x fixture ships ~30 routes (feature-controller suite); the listed
+    // entries below are the subset exercised by AppSec. Extras are accepted
+    // via the base-class default (`isAllowUnenumeratedRoutes = true`).
+    @Override
+    List<List<String>> getExpectedEndpoints() {
+        [
+                ['/', 'GET', 'GET /'],
+                ['login/auth', 'GET', 'GET login/auth'],
+                ['login/signup', 'GET', 'GET login/signup'],
+                ['dynamic-path/{param01}', 'GET', 'GET dynamic-path/{param01}'],
+                ['api/user', 'GET', 'GET api/user'],
+                ['normalized-optional/{value?}', 'GET', 'GET normalized-optional/{value?}'],
+                ['normalized-default/{format?}', 'GET', 'GET normalized-default/{format?}'],
+                ['normalized-ambiguous/{name}.{ext?}', 'GET', 'GET normalized-ambiguous/{name}.{ext?}'],
+                ['normalized-no-replay/{format?}', 'GET', 'GET normalized-no-replay/{format?}'],
+        ]
     }
 
     @Test
     @Order(9)
+    @Override
     void 'test path params'() {
-        // Set ip which is blocked
         HttpRequest req = container.buildReq('/dynamic-path/someValue').GET().build()
         def trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
             assert re.statusCode() == 403
@@ -171,50 +76,171 @@ class Laravel8xTests {
         assert span.metrics."_dd.appsec.waf.duration" > 0.0d
         assert span.meta."_dd.appsec.event_rules.version" != ''
         assert span.meta."appsec.blocked" == "true"
+        // Laravel uri() returns the route without a leading slash
+        assert span.meta."http.route" == 'dynamic-path/{param01}'
+        // Normalizer adds the leading slash and keeps {param01} as-is
+        assert span.meta."_dd.appsec.normalized_route" == '/dynamic-path/{param01}'
     }
 
     @Test
-    @Order(1)
-    void 'Endpoints are not collected before the first request to framework'() {
-        HttpRequest req = container.buildReq('/outside_of_framework.php').GET().build()
-        container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
+    @Order(10)
+    void 'optional param present produces correct normalized route'() {
+        HttpRequest req = container.buildReq('/normalized-optional/hello').GET().build()
+        Trace trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
             assert re.statusCode() == 200
-            assert re.body().contains('are_endpoints_collected: false')
+            assert re.body() == 'hello'
         }
+
+        Span span = trace.first()
+        assert span.meta.'http.route' == 'normalized-optional/{value?}'
+        assert span.meta.'_dd.appsec.normalized_route' == '/normalized-optional/{value}'
     }
 
     @Test
-    @Order(3)
-    void 'Endpoints are collected after the first request to framework'() {
-        HttpRequest req = container.buildReq('/outside_of_framework.php').GET().build()
-        container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
+    @Order(11)
+    void 'optional param absent produces correct normalized route'() {
+        HttpRequest req = container.buildReq('/normalized-optional').GET().build()
+        Trace trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
             assert re.statusCode() == 200
-            assert re.body().contains('are_endpoints_collected: true')
+            assert re.body() == 'absent'
+        }
+
+        Span span = trace.first()
+        assert span.meta.'http.route' == 'normalized-optional/{value?}'
+        assert span.meta.'_dd.appsec.normalized_route' == '/normalized-optional'
+    }
+
+    @Test
+    @Order(12)
+    void 'defaulted optional absent from URL produces normalized route without the param'() {
+        // The route uses ->defaults('format', 'html'). When the URL has no {format?} segment,
+        // Laravel injects 'html' into $route->parameters() — but the param is absent from the URL.
+        // The normalized route must not include {format} in this case.
+        HttpRequest req = container.buildReq('/normalized-default').GET().build()
+        Trace trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
+            assert re.statusCode() == 200
+            assert re.body() == 'html'
+        }
+
+        Span span = trace.first()
+        assert span.meta.'http.route' == 'normalized-default/{format?}'
+        assert span.meta.'_dd.appsec.normalized_route' == '/normalized-default'
+    }
+
+    @Test
+    @Order(13)
+    void 'route requirements distinguish an absent defaulted mixed parameter'() {
+        HttpRequest req = container.buildReq('/normalized-ambiguous/report.txt').GET().build()
+        Trace trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
+            assert re.statusCode() == 200
+            assert re.body() == 'report.txt/html'
+        }
+
+        Span span = trace.first()
+        assert span.meta.'http.route' ==
+                'normalized-ambiguous/{name}.{ext?}'
+        // Laravel matched all of "report.txt" as name because ext only accepts
+        // pdf or json, then supplied the default ext. The integration takes
+        // participation from Laravel's own capture map, where ext is absent.
+        assert span.meta.'_dd.appsec.normalized_route' ==
+                '/normalized-ambiguous/{name}'
+    }
+
+    @Test
+    @Order(14)
+    void 'does not fetch the compiled route again to normalize optionals'() {
+        HttpRequest req = container.buildReq('/normalized-no-replay').GET().build()
+        Trace trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
+            assert re.statusCode() == 200
+            // Laravel itself fetches the compiled route twice while matching.
+            // Normalization must reuse the binder result instead of adding a third call.
+            assert re.body() == '2'
+        }
+
+        Span span = trace.first()
+        assert span.meta.'http.route' == 'normalized-no-replay/{format?}'
+        assert span.meta.'_dd.appsec.normalized_route' == '/normalized-no-replay'
+    }
+
+    @Test
+    @Order(15)
+    void 'normalized route is produced from a cached route collection'() {
+        // route:cache makes Laravel match with CompiledRouteCollection, which
+        // looks the route up through Symfony's compiled matcher and only then
+        // binds it. The capture map must still come from that bind.
+        try {
+            def res = CONTAINER.execInContainer(
+                    'bash', '-c',
+                    'cd /var/www && DD_TRACE_CLI_ENABLED=false php artisan route:cache')
+            assert res.exitCode == 0 : res.stderr
+
+            // Cached routes are rebuilt as plain Route objects, so the probe
+            // route no longer counts getCompiled() calls: this shows the
+            // request was matched against the cached collection.
+            Trace trace = container.traceFromRequest(
+                    container.buildReq('/normalized-no-replay').GET().build(),
+                    ofString()) { HttpResponse<String> re ->
+                assert re.statusCode() == 200
+                assert re.body() == '0'
+            }
+            assert trace.first().meta.'http.route' == 'normalized-no-replay/{format?}'
+            assert trace.first().meta.'_dd.appsec.normalized_route' == '/normalized-no-replay'
+
+            trace = container.traceFromRequest(
+                    container.buildReq('/normalized-optional/hello').GET().build(),
+                    ofString()) { HttpResponse<String> re ->
+                assert re.statusCode() == 200
+                assert re.body() == 'hello'
+            }
+            assert trace.first().meta.'_dd.appsec.normalized_route' == '/normalized-optional/{value}'
+
+            trace = container.traceFromRequest(
+                    container.buildReq('/normalized-default').GET().build(),
+                    ofString()) { HttpResponse<String> re ->
+                assert re.statusCode() == 200
+                assert re.body() == 'html'
+            }
+            assert trace.first().meta.'_dd.appsec.normalized_route' == '/normalized-default'
+
+            trace = container.traceFromRequest(
+                    container.buildReq('/normalized-ambiguous/report.txt').GET().build(),
+                    ofString()) { HttpResponse<String> re ->
+                assert re.statusCode() == 200
+                assert re.body() == 'report.txt/html'
+            }
+            assert trace.first().meta.'_dd.appsec.normalized_route' == '/normalized-ambiguous/{name}'
+        } finally {
+            def res = CONTAINER.execInContainer(
+                    'bash', '-c',
+                    'cd /var/www && DD_TRACE_CLI_ENABLED=false php artisan route:clear')
+            assert res.exitCode == 0
         }
     }
 
     @Test
-    @Order(2)
-    void 'Endpoints are sent'() {
-        def trace = container.traceFromRequest('/') { HttpResponse<InputStream> resp ->
-            assert resp.statusCode() == 200
+    @Order(16)
+    void 'normalized route is absent when API Security is disabled'() {
+        try {
+            def res = CONTAINER.execInContainer(
+                    'bash', '-c',
+                    '''echo export DD_API_SECURITY_ENABLED=false >> /etc/apache2/envvars;
+                       service apache2 restart''')
+            assert res.exitCode == 0
+
+            HttpRequest req = container.buildReq('/normalized-optional/hello').GET().build()
+            Trace trace = container.traceFromRequest(req, ofString()) { HttpResponse<String> re ->
+                assert re.statusCode() == 200
+            }
+
+            Span span = trace.first()
+            assert span.meta.'http.route' == 'normalized-optional/{value?}'
+            assert span.meta.'_dd.appsec.normalized_route' == null
+        } finally {
+            def res = CONTAINER.execInContainer(
+                    'bash', '-c',
+                    '''sed -i '/export DD_API_SECURITY_ENABLED=/d' /etc/apache2/envvars;
+                       service apache2 restart''')
+            assert res.exitCode == 0
         }
-
-        assert trace.traceId != null
-
-        List<TelemetryHelpers.Endpoint> endpoints
-
-        TelemetryHelpers.waitForAppEndpoints(container, 30, { List<TelemetryHelpers.Endpoint> messages ->
-            endpoints = messages.collectMany { it.endpoints }
-            endpoints.size() > 0
-        })
-
-        assert endpoints.size() == 6
-        assert endpoints.find { it.path == '/' && it.method == 'GET' && it.operationName == 'http.request' && it.resourceName == 'GET /' } != null
-        assert endpoints.find { it.path == 'authenticate' && it.method == 'GET' && it.operationName == 'http.request' && it.resourceName == 'GET authenticate' } != null
-        assert endpoints.find { it.path == 'register' && it.method == 'GET' && it.operationName == 'http.request' && it.resourceName == 'GET register' } != null
-        assert endpoints.find { it.path == 'dynamic-path/{param01}' && it.method == 'GET' && it.operationName == 'http.request' && it.resourceName == 'GET dynamic-path/{param01}' } != null
-        assert endpoints.find { it.path == 'sanctum/csrf-cookie' && it.method == 'GET' && it.operationName == 'http.request' && it.resourceName == 'GET sanctum/csrf-cookie' } != null
-        assert endpoints.find { it.path == 'api/user' && it.method == 'GET' && it.operationName == 'http.request' && it.resourceName == 'GET api/user' } != null
     }
 }

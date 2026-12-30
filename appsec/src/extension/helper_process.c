@@ -6,28 +6,26 @@
 
 // NOLINTNEXTLINE(misc-header-include-cycle)
 #include <components-rs/datadog.h>
-#include <libgen.h>
-#include <limits.h>
 #include <php.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <sys/mman.h>
-#include <sys/stat.h>
 
 #define HELPER_PROCESS_C_INCLUDES
-#include "compatibility.h"
+#include "commands/client_shutdown.h"
 #include "configuration.h"
 #include "ddappsec.h"
+#include "ddappsec_api.h"
 #include "dddefs.h"
 #include "helper_process.h"
 #include "logging.h"
 #include "network.h"
-#include "php_compat.h"
 #include "php_objects.h"
+#include "string_helpers.h"
 #include "telemetry.h"
-#include "version.h"
+#include <ext/compatibility.h>
+#include <ext/version.h>
 
-#define MAX_WAIT_TIME_MS (1ULL << 55)
 typedef struct _dd_helper_shared_state {
     uint8_t failed_count : 7;
     bool try_in_progress : 1; // only for log messages
@@ -39,49 +37,28 @@ _Static_assert(sizeof(dd_helper_shared_state) == sizeof(uint64_t),
     "dd_helper_shared_state should be 8 bytes");
 
 typedef struct _dd_helper_mgr {
-    dd_conn conn;
-
     bool connected_this_req;
     dd_helper_shared_state hss;
-
-    char *nonnull socket_path; // if abstract, starts with @
-    char *nonnull lock_path;   // set, but not used with abstract ns sockets
-    char *nullable
-        resolved_helper_path; // resolved helper path (after redirection check)
 } dd_helper_mgr;
 
 static _Atomic(dd_helper_shared_state) *_shared_state;
 
 static THREAD_LOCAL_ON_ZTS dd_helper_mgr _mgr;
-static THREAD_LOCAL_ON_ZTS helper_runtime _helper_runtime =
-    HELPER_RUNTIME_UNKNOWN;
 
 static const double _backoff_initial = 3.0;
 static const double _backoff_base = 2.0;
 // max retry will be 3 * 2^10 =~ 51 mins */
 static const double _backoff_max_exponent = 10.0;
 
-static const int timeout_send = 500;
-static const int timeout_recv_initial = 1250;
-static const int timeout_recv_subseq = 750;
-
-#define DD_PATH_FORMAT "%s%sddappsec_" PHP_DDAPPSEC_VERSION "_%u"
-#define DD_SOCK_PATH_FORMAT DD_PATH_FORMAT ".sock"
-#define DD_LOCK_PATH_FORMAT DD_PATH_FORMAT ".lock"
-
-#define RUST_HELPER_FILENAME "libddappsec-helper-rust.so"
-
 #ifdef TESTING
 static void _register_testing_objects(void);
 #endif
 
-static void _read_settings(void);
 static bool _skip_connecting(dd_helper_shared_state *nonnull s);
 static bool _try_lock_shared_state(dd_helper_shared_state *nonnull s);
 static void _inc_failed_counter(dd_helper_shared_state *nonnull s);
 static void _release_shared_state_lock(dd_helper_shared_state *nonnull s);
 static void _maybe_reset_failed_counter(void);
-static char *nullable _compute_helper_path(void);
 
 void dd_helper_startup(void)
 {
@@ -105,11 +82,42 @@ void dd_helper_shutdown(void)
     }
 }
 
-void dd_helper_gshutdown(void)
+void dd_helper_mshutdown(void)
 {
-    pefree(_mgr.socket_path, 1);
-    pefree(_mgr.lock_path, 1);
-    pefree(_mgr.resolved_helper_path, 1);
+    if (dd_conn_connected(&DDAPPSEC_G(conn))) {
+        mlog_g(dd_log_debug, "Sending client shutdown goodbye on mshutdown");
+        dd_helper_close_conn(true, NULL, 0);
+    }
+}
+
+void dd_helper_gshutdown(ddappsec_globals *nonnull globals)
+{
+    if (!dd_conn_connected(&globals->conn)) {
+        mlog(dd_log_debug, "Not connected; nothing to do in %s", __func__);
+        return;
+    }
+
+    // Under ZTS, ts_free_id calls this from the main thread for each worker's
+    // TSRM storage. Point this thread's DATADOG_G lookups at the worker's
+    // globals, so the goodbye goes over the worker's sidecar transport, which
+    // the datadog module's GSHUTDOWN only drops after this.
+#ifdef ZTS
+    void *saved_ls = TSRMLS_CACHE;
+    TSRMLS_CACHE = globals->ts_ls_cache;
+#endif
+    mlog_g(dd_log_debug, "Sending client shutdown goodbye on gshutdown");
+    struct client_shutdown_data data = {.clean = true, .error = NULL};
+    int res = dd_client_shutdown(&globals->conn, &data);
+    if (res) {
+        mlog(dd_log_warning,
+            "Failed to send client shutdown goodbye on gshutdown: %s",
+            dd_result_to_string(res));
+    }
+
+    dd_conn_destroy(&globals->conn);
+#ifdef ZTS
+    TSRMLS_CACHE = saved_ls;
+#endif
 }
 
 void dd_helper_rshutdown(void)
@@ -120,10 +128,35 @@ void dd_helper_rshutdown(void)
     _mgr.hss = (typeof(_mgr.hss)){0};
 }
 
+// Stands in for dd_helper_rshutdown when AppSec's shutdown for a request was
+// skipped. If the helper got that request's request_init, it is still inside
+// the request, and no request_shutdown will ever end it. Send a clean goodbye
+// before closing the connection so the next client_init starts a new client.
+// This deliberate close is not a helper failure and does not count toward the
+// backoff. A connection that is kept counts as a success and resets the failure
+// counter, as it would have in dd_helper_rshutdown.
+void dd_helper_abandon_request(void)
+{
+    dd_conn *conn = &DDAPPSEC_G(conn);
+    bool mid_request = dd_conn_connected(conn) && conn->request_started;
+    if (!mid_request) {
+        _maybe_reset_failed_counter();
+    }
+
+    _mgr.connected_this_req = false;
+    _mgr.hss = (typeof(_mgr.hss)){0};
+
+    if (mid_request) {
+        mlog(dd_log_info, "The helper is still inside a request that was "
+                          "not finished; dropping the connection");
+        dd_helper_close_conn(true, NULL, 0);
+    }
+}
+
 dd_conn *nullable dd_helper_mgr_acquire_conn(
     client_init_func nonnull init_func, void *unspecnull ctx)
 {
-    dd_conn *conn = &_mgr.conn;
+    dd_conn *volatile conn = &DDAPPSEC_G(conn);
     if (dd_conn_connected(conn)) {
         return conn;
     }
@@ -132,39 +165,31 @@ dd_conn *nullable dd_helper_mgr_acquire_conn(
         return NULL;
     }
 
-    _read_settings();
-
     if (!_try_lock_shared_state(&_mgr.hss)) {
         return NULL;
     }
 
-    int res = dd_conn_init(conn, _mgr.socket_path, strlen(_mgr.socket_path));
+    dd_conn_init(conn);
 
-    if (res) {
-        // connection failure
-        mlog(dd_log_warning, "Connection to helper failed (socket: %s): %s",
-            _mgr.socket_path, dd_result_to_string(res));
-        goto error;
+    volatile int res;
+    zend_try { res = init_func(conn, ctx); }
+    zend_catch
+    {
+        dd_conn_destroy(conn);
+        _release_shared_state_lock(&_mgr.hss);
+        zend_bailout();
     }
-
-    // else we have a connection. Set timeouts and test it
-    dd_conn_set_timeout(conn, comm_type_send, timeout_send);
-    dd_conn_set_timeout(conn, comm_type_recv, timeout_recv_initial);
-
-    res = init_func(conn, ctx);
+    zend_end_try();
     if (res) {
+        dd_conn_destroy(conn);
         mlog_g(dd_log_warning, "Initial exchange with helper failed; "
                                "abandoning the connection");
-        dd_conn_destroy(conn);
         goto error;
     }
-
-    dd_conn_set_timeout(&_mgr.conn, comm_type_recv, timeout_recv_subseq);
-
-    mlog(dd_log_debug, "returning fresh connection");
 
     _mgr.connected_this_req = true;
     _release_shared_state_lock(&_mgr.hss);
+    mlog(dd_log_debug, "returning fresh connection");
     dd_telemetry_helper_conn_success();
 
     return conn;
@@ -177,48 +202,11 @@ error:
 
 dd_conn *nullable dd_helper_mgr_cur_conn(void)
 {
-    dd_conn *conn = &_mgr.conn;
+    dd_conn *conn = &DDAPPSEC_G(conn);
     if (dd_conn_connected(conn)) {
         return conn;
     }
     return NULL;
-}
-
-helper_runtime dd_helper_get_runtime(void) { return _helper_runtime; }
-
-void dd_helper_set_runtime(helper_runtime rt) { _helper_runtime = rt; }
-
-bool dd_helper_is_rust(void) { return _helper_runtime == HELPER_RUNTIME_RUST; }
-
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-bool dd_on_runtime_path_update(zval *nullable old_val, zval *nonnull new_val,
-    zend_string *nullable new_str)
-{
-    UNUSED(old_val);
-    UNUSED(new_str);
-
-    uid_t uid = getuid();
-    char *base = Z_STRVAL_P(new_val);
-    size_t base_len = Z_STRLEN_P(new_val);
-    char *separator = base[base_len - 1] != '/' ? "/" : "";
-
-    size_t sock_name_len =
-        snprintf(NULL, 0, DD_SOCK_PATH_FORMAT, base, separator, uid);
-    char *sock_name = safe_pemalloc(sock_name_len, sizeof(char), 1, 1);
-    snprintf(sock_name, sock_name_len + 1, DD_SOCK_PATH_FORMAT, base, separator,
-        uid);
-    pefree(_mgr.socket_path, 1);
-    _mgr.socket_path = sock_name;
-
-    size_t lock_name_len =
-        snprintf(NULL, 0, DD_LOCK_PATH_FORMAT, base, separator, uid);
-    char *lock_name = safe_pemalloc(lock_name_len, sizeof(char), 1, 1);
-    snprintf(lock_name, lock_name_len + 1, DD_LOCK_PATH_FORMAT, base, separator,
-        uid);
-    pefree(_mgr.lock_path, 1);
-    _mgr.lock_path = lock_name;
-
-    return true;
 }
 
 static inline ddog_CharSlice to_char_slice(zend_string *zs)
@@ -226,95 +214,7 @@ static inline ddog_CharSlice to_char_slice(zend_string *zs)
     return (ddog_CharSlice){.len = ZSTR_LEN(zs), .ptr = ZSTR_VAL(zs)};
 }
 
-static void _read_settings(void)
-{
-    if (_mgr.socket_path) {
-        return;
-    }
-
-    zval runtime_path;
-    ZVAL_STR(&runtime_path, get_DD_APPSEC_HELPER_RUNTIME_PATH());
-    dd_on_runtime_path_update(NULL, &runtime_path, NULL);
-}
-
-// Computes the actual helper path based on DD_APPSEC_HELPER_RUST_REDIRECTION
-// If redirection is enabled, looks for libddappsec-helper-rust.so alongside the
-// configured helper path. Returns the path to use (allocated with pemalloc)
-// or NULL to use the original path from configuration.
-// Uses an empty string as a sentinel to cache negative resolutions.
-static char *nullable _compute_helper_path(void)
-{
-    if (_mgr.resolved_helper_path) {
-        if (_mgr.resolved_helper_path[0] == '\0') {
-            return NULL;
-        }
-        return _mgr.resolved_helper_path;
-    }
-
-    if (!get_global_DD_APPSEC_HELPER_RUST_REDIRECTION()) {
-        _mgr.resolved_helper_path = pecalloc(1, 1, 1); // empty string
-        return NULL;
-    }
-
-    zend_string *helper_path_zs = get_DD_APPSEC_HELPER_PATH();
-    const char *helper_path = ZSTR_VAL(helper_path_zs);
-
-#ifdef __APPLE__
-    char dir_buf[PATH_MAX];
-    char *dir = dirname_r(helper_path, dir_buf);
-    if (!dir) {
-        mlog(dd_log_warning, "Failed to get dirname of helper path");
-        _mgr.resolved_helper_path = pecalloc(1, 1, 1); // cache negative result
-        return NULL;
-    }
-#else
-    size_t helper_path_len = ZSTR_LEN(helper_path_zs);
-    char *path_copy = safe_pemalloc(helper_path_len, sizeof(char), 1, 1);
-    memcpy(path_copy, helper_path, helper_path_len + 1);
-
-    // dirname is thread-safe on Linux
-    // NOLINTNEXTLINE(concurrency-mt-unsafe)
-    char *dir = dirname(path_copy);
-    if (!dir) {
-        pefree(path_copy, 1);
-        mlog(dd_log_warning, "Failed to get dirname of helper path");
-        _mgr.resolved_helper_path = pecalloc(1, 1, 1); // cache negative result
-        return NULL;
-    }
-#endif
-
-    // Compute the Rust helper path:
-    // dirname(helper_path)/libddappsec-helper-rust.so
-    size_t dir_len = strlen(dir);
-    size_t rust_helper_len = sizeof(RUST_HELPER_FILENAME) - 1;
-    size_t total_len = dir_len + 1 + rust_helper_len; // dir + / + filename
-
-    char *rust_helper_path = safe_pemalloc(total_len, sizeof(char), 1, 1);
-    snprintf(
-        rust_helper_path, total_len + 1, "%s/%s", dir, RUST_HELPER_FILENAME);
-
-#ifndef __APPLE__
-    pefree(path_copy, 1);
-#endif
-
-    struct stat sb;
-    if (stat(rust_helper_path, &sb) == 0 && S_ISREG(sb.st_mode)) {
-        mlog(dd_log_debug, "Rust helper found at %s, using it",
-            rust_helper_path);
-        _mgr.resolved_helper_path = rust_helper_path;
-        return _mgr.resolved_helper_path;
-    }
-
-    mlog(dd_log_debug,
-        "Rust helper not found at %s, falling back to original helper",
-        rust_helper_path);
-    pefree(rust_helper_path, 1);
-    _mgr.resolved_helper_path = pecalloc(1, 1, 1); // cache negative result
-    return NULL;
-}
-
-__attribute__((visibility("default"))) bool dd_appsec_maybe_enable_helper(
-    sidecar_enable_appsec_t nonnull enable_appsec,
+bool dd_appsec_maybe_enable_helper(
     // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
     bool *nonnull appsec_activation, bool *nonnull appsec_conf)
 {
@@ -327,27 +227,12 @@ __attribute__((visibility("default"))) bool dd_appsec_maybe_enable_helper(
         return false;
     }
 
-    _read_settings();
-
-    // Determine actual helper path (may be redirected to Rust helper)
-    ddog_CharSlice helper_path;
-    char *resolved_path = _compute_helper_path();
-    if (resolved_path) {
-        helper_path = (ddog_CharSlice){
-            .ptr = resolved_path, .len = strlen(resolved_path)};
-    } else {
-        helper_path = to_char_slice(get_DD_APPSEC_HELPER_PATH());
-    }
-    mlog(dd_log_debug, "Helper path is %.*s", (int)helper_path.len,
-        helper_path.ptr);
-    ddog_CharSlice socket_path = {_mgr.socket_path, strlen(_mgr.socket_path)};
-    ddog_CharSlice lock_path = {_mgr.lock_path, strlen(_mgr.lock_path)};
     ddog_CharSlice log_path =
         to_char_slice(get_global_DD_APPSEC_HELPER_LOG_FILE());
     ddog_CharSlice log_level =
         to_char_slice(get_global_DD_APPSEC_HELPER_LOG_LEVEL());
 
-    enable_appsec(helper_path, socket_path, lock_path, log_path, log_level);
+    ddog_sidecar_enable_appsec(log_path, log_level);
 
     *appsec_activation = DDAPPSEC_G(enabled) == APPSEC_ENABLED_VIA_REMCFG;
     // only enable ASM / ASM_DD / ASM_DATA if no rules file is specified
@@ -356,20 +241,35 @@ __attribute__((visibility("default"))) bool dd_appsec_maybe_enable_helper(
     return true;
 }
 
-void dd_helper_close_conn(void)
+void dd_helper_close_conn(
+    bool goodbye, const char *nullable error, size_t error_len)
 {
-    if (!dd_conn_connected(&_mgr.conn)) {
-        mlog(dd_log_debug, "Not connected; nothing to do");
+    if (!dd_conn_connected(&DDAPPSEC_G(conn))) {
+        if (!error) {
+            mlog(dd_log_debug, "Not connected; nothing to do");
+        } else if (error_len < (size_t)INT_MAX) {
+            mlog(dd_log_debug,
+                "Not connected; nothing to do; ignoring error: %.*s",
+                (int)error_len, error);
+        }
         return;
     }
 
-    int res = dd_conn_destroy(&_mgr.conn);
-    if (res == -1) {
-        mlog_err(dd_log_warning, "Error closing connection to helper");
+    if (goodbye) {
+        struct client_shutdown_data data = {
+            .clean = error == NULL, .error = error};
+        int res = dd_client_shutdown(&DDAPPSEC_G(conn), &data);
+        if (res) {
+            mlog(dd_log_warning, "Failed to send client shutdown goodbye: %s",
+                dd_result_to_string(res));
+        }
     }
 
-    dd_helper_set_runtime(HELPER_RUNTIME_UNKNOWN);
-    dd_telemetry_helper_conn_close();
+    dd_conn_destroy(&DDAPPSEC_G(conn));
+
+    if (error) {
+        dd_telemetry_helper_conn_close();
+    }
 
     /* we treat closing the connection on the request it was opened a failure
      * for the purposes of the connection backoff */
@@ -554,7 +454,7 @@ static void _release_shared_state_lock(dd_helper_shared_state *nonnull s)
 static void _maybe_reset_failed_counter(void)
 {
     if (_shared_state && _mgr.connected_this_req && _mgr.hss.failed_count > 0 &&
-        dd_conn_connected(&_mgr.conn)) {
+        dd_conn_connected(&DDAPPSEC_G(conn))) {
         // we can reset the failed counter because we had a full request
         // processed successfully
         dd_helper_shared_state new_state = {
@@ -573,34 +473,19 @@ static void _maybe_reset_failed_counter(void)
 }
 
 #ifdef TESTING
-static PHP_FUNCTION(datadog_appsec_testing_set_helper_path)
-{
-    zend_string *zstr;
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "S", &zstr) == FAILURE) {
-        RETURN_FALSE;
-    }
-
-    zend_alter_ini_entry(
-        zai_config_memoized_entries[DDAPPSEC_CONFIG_DD_APPSEC_HELPER_PATH]
-            .ini_entries[0]
-            ->name,
-        zstr, ZEND_INI_USER, ZEND_INI_STAGE_RUNTIME);
-}
-
 static PHP_FUNCTION(datadog_appsec_testing_is_connected_to_helper)
 {
     if (zend_parse_parameters_none() == FAILURE) {
         RETURN_FALSE;
     }
 
-    if (dd_conn_connected(&_mgr.conn)) {
+    if (dd_conn_connected(&DDAPPSEC_G(conn))) {
         RETURN_TRUE;
     } else {
         RETURN_FALSE;
     }
 }
 
-#    define TEN_E9_D 1000000000.0
 static PHP_FUNCTION(datadog_appsec_testing_backoff_status)
 {
     if (zend_parse_parameters_none() == FAILURE) {
@@ -618,11 +503,46 @@ static PHP_FUNCTION(datadog_appsec_testing_backoff_status)
         return_value, ZEND_STRL("next_retry"), (double)s.suppressed_until_ms);
 }
 
-// clang-format off
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(set_string_arginfo, 0, 1, IS_VOID, 0)
-    ZEND_ARG_TYPE_INFO(0, value, IS_STRING, 0)
-ZEND_END_ARG_INFO()
+static PHP_FUNCTION(datadog_appsec_testing_close_helper_connection)
+{
+    if (zend_parse_parameters_none() == FAILURE) {
+        RETURN_FALSE;
+    }
 
+    if (!dd_conn_connected(&DDAPPSEC_G(conn))) {
+        RETURN_FALSE;
+    }
+
+    // Mirror what GSHUTDOWN does (without the connection-backoff accounting):
+    // send the client_shutdown goodbye and drop the connection. The test
+    // harness calls this during teardown so the (still-running) mock helper
+    // receives the goodbye, acks it and exits cleanly -- exactly as the real
+    // helper would at GSHUTDOWN in production.
+    struct client_shutdown_data data = {.clean = true, .error = NULL};
+    int res = dd_client_shutdown(&DDAPPSEC_G(conn), &data);
+    dd_conn_destroy(&DDAPPSEC_G(conn));
+    RETURN_BOOL(res == dd_success);
+}
+
+// Clears the connection-retry backoff (shared + per-thread) so a test can make
+// each scenario reconnect from a clean slate, independent of an earlier
+// scenario that closed the connection and tripped the backoff.
+static PHP_FUNCTION(datadog_appsec_testing_reset_backoff)
+{
+    if (zend_parse_parameters_none() == FAILURE) {
+        RETURN_FALSE;
+    }
+
+    if (_shared_state) {
+        atomic_store_explicit(
+            _shared_state, (dd_helper_shared_state){0}, memory_order_relaxed);
+    }
+    _mgr.hss = (dd_helper_shared_state){0};
+    _mgr.connected_this_req = false;
+    RETURN_TRUE;
+}
+
+// clang-format off
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(void_ret_bool_arginfo, 0, 0, _IS_BOOL, 0)
 ZEND_END_ARG_INFO()
 
@@ -630,9 +550,10 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(void_ret_array_arginfo, 0, 0, IS_ARRAY, 
 ZEND_END_ARG_INFO()
 
 static const zend_function_entry functions[] = {
-    ZEND_RAW_FENTRY(DD_TESTING_NS "set_helper_path", PHP_FN(datadog_appsec_testing_set_helper_path), set_string_arginfo, 0, NULL, NULL)
     ZEND_RAW_FENTRY(DD_TESTING_NS "is_connected_to_helper", PHP_FN(datadog_appsec_testing_is_connected_to_helper), void_ret_bool_arginfo, 0, NULL, NULL)
     ZEND_RAW_FENTRY(DD_TESTING_NS "backoff_status", PHP_FN(datadog_appsec_testing_backoff_status), void_ret_array_arginfo, 0, NULL, NULL)
+    ZEND_RAW_FENTRY(DD_TESTING_NS "close_helper_connection", PHP_FN(datadog_appsec_testing_close_helper_connection), void_ret_bool_arginfo, 0, NULL, NULL)
+    ZEND_RAW_FENTRY(DD_TESTING_NS "reset_backoff", PHP_FN(datadog_appsec_testing_reset_backoff), void_ret_bool_arginfo, 0, NULL, NULL)
     PHP_FE_END
 };
 // clang-format on

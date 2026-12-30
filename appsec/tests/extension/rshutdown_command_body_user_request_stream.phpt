@@ -2,7 +2,6 @@
 request_shutdown — user_request variant with stream
 --INI--
 expose_php=0
-extension=ddtrace.so
 datadog.appsec.enabled=1
 datadog.appsec.cli_start_on_rinit=false
 --ENV--
@@ -115,8 +114,7 @@ test
                 )
 
             [1] => 0
-            [2] => %s
-            [3] => 
+            [2] => 
         )
 
 )

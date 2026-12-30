@@ -1,32 +1,50 @@
 mod profiling_stats;
+pub mod size_class;
 
 pub use profiling_stats::*;
 
-use crate::bindings::{self as zend};
-use crate::config::SystemSettings;
-use crate::module_globals;
-use crate::profiling::Profiler;
-use crate::{RefCellExt, REQUEST_LOCALS};
+use crate::profiling::bindings::{self as zend};
+use crate::profiling::config::SystemSettings;
+use crate::profiling::module_globals;
+use crate::profiling::profiler::Profiler;
+use crate::profiling::{sample_exponential_interval, RequestLocals};
 use core::cell::Cell;
 use core::ptr;
 use libc::size_t;
 use log::{debug, trace};
-use rand_distr::{Distribution, Poisson};
+use rand::{rngs::SmallRng, SeedableRng};
 use std::ffi::c_void;
 use std::num::{NonZero, NonZeroU32, NonZeroU64};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-#[cfg(not(php_zts))]
-use rand::rngs::StdRng;
-#[cfg(php_zts)]
-use rand::rngs::ThreadRng;
-#[cfg(not(php_zts))]
-use rand::SeedableRng;
+// Initialized during MINIT, before allocation samples can be collected.
+static OS_PAGE_SIZE: AtomicUsize = AtomicUsize::new(0);
+
+/// Query the same OS page size used by Zend MM. Called unconditionally in MINIT.
+pub(crate) fn initialize_page_size() -> bool {
+    // Clear any value from an earlier MINIT cycle before querying again.
+    OS_PAGE_SIZE.store(0, Ordering::Relaxed);
+    // SAFETY: sysconf has no pointer arguments and is safe during MINIT.
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let Ok(page_size) = usize::try_from(page_size) else {
+        return false;
+    };
+    if !page_size.is_power_of_two() {
+        return false;
+    }
+    OS_PAGE_SIZE.store(page_size, Ordering::Relaxed);
+    true
+}
+
+pub(crate) fn allocation_size_class(raw_size: usize) -> Option<usize> {
+    // MINIT validates the OS page size before allocation hooks can run.
+    size_class::allocation_size(raw_size, || OS_PAGE_SIZE.load(Ordering::Relaxed))
+}
 
 #[cfg(php_zend_mm_set_custom_handlers_ex)]
-use crate::allocation::allocation_ge84::ZendMMState;
+use crate::profiling::allocation::allocation_ge84::ZendMMState;
 #[cfg(not(php_zend_mm_set_custom_handlers_ex))]
-use crate::allocation::allocation_le83::ZendMMState;
+use crate::profiling::allocation::allocation_le83::ZendMMState;
 
 /// Gets a pointer to the Cell<ZendMMState> from PHP globals.
 ///
@@ -39,20 +57,47 @@ pub(crate) unsafe fn get_zend_mm_state() -> *mut Cell<ZendMMState> {
     ptr::addr_of_mut!((*globals).zend_mm_state)
 }
 
+#[cfg(php_zts)]
+#[inline(always)]
+pub(crate) unsafe fn current_execute_data_from_cache(
+    ls_cache: *mut c_void,
+) -> *mut zend::zend_execute_data {
+    // PHP 7.4 introduced fast globals offsets. Older versions use the TSRM resource ID.
+    #[cfg(php_zts_fast_globals)]
+    let globals = {
+        // PHP 8.6+ places EG before the TSRM cache: the size_t holds a negative offset.
+        let offset = ptr::addr_of!(zend::executor_globals_offset).read() as isize;
+        ls_cache
+            .byte_offset(offset)
+            .cast::<zend::zend_executor_globals>()
+    };
+    #[cfg(not(php_zts_fast_globals))]
+    let globals = {
+        let id = ptr::addr_of!(zend::executor_globals_id).read();
+        module_globals::get_tsrm_resource_from_cache(ls_cache, id)
+            .cast::<zend::zend_executor_globals>()
+    };
+    ptr::addr_of!((*globals).current_execute_data).read()
+}
+
 /// Macros for accessing ZendMMState from PHP globals.
 /// These are shared between PHP 8.3- and 8.4+ implementations.
 /// They are exported at the crate root and can be used in submodules.
 #[macro_export]
 macro_rules! tls_zend_mm_state_copy {
     () => {
-        unsafe { (*$crate::allocation::get_zend_mm_state()).get() }
+        unsafe { (*$crate::profiling::allocation::get_zend_mm_state()).get() }
     };
 }
 
 #[macro_export]
 macro_rules! tls_zend_mm_state_get {
     ($x:ident) => {
-        unsafe { (*$crate::allocation::get_zend_mm_state()).get().$x }
+        unsafe {
+            (*$crate::profiling::allocation::get_zend_mm_state())
+                .get()
+                .$x
+        }
     };
 }
 
@@ -61,7 +106,7 @@ macro_rules! tls_zend_mm_state_set {
     ($x:expr) => {{
         let value = $x;
         unsafe {
-            (*$crate::allocation::get_zend_mm_state()).set(value);
+            (*$crate::profiling::allocation::get_zend_mm_state()).set(value);
         }
     }};
 }
@@ -74,7 +119,7 @@ pub mod allocation_le83;
 /// Default sampling interval in bytes (4 MiB).
 pub const DEFAULT_ALLOCATION_SAMPLING_INTERVAL: NonZeroU32 = NonZero::new(1024 * 4096).unwrap();
 
-/// Sampling distance feed into poison sampling algo. This must be > 0.
+/// Mean distance between allocation samples in bytes. This must be > 0.
 pub static ALLOCATION_PROFILING_INTERVAL: AtomicU64 =
     AtomicU64::new(DEFAULT_ALLOCATION_SAMPLING_INTERVAL.get() as u64);
 
@@ -90,73 +135,86 @@ pub static ALLOCATION_PROFILING_COUNT: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "debug_stats")]
 pub static ALLOCATION_PROFILING_SIZE: AtomicU64 = AtomicU64::new(0);
 
+/// `#[repr(C)]` keeps `next_sample` at offset 0 (immediately after
+/// `ZendMMState::heap`), and `SmallRng` (`[u64; 4]`) keeps alignment at 8 bytes
+/// on all 64-bit targets (`x86_64` and `aarch64`) so no padding is inserted
+/// between `zend_mm_state` and `next_sample`.
+#[repr(C)]
 pub struct AllocationProfilingStats {
-    /// number of bytes until next sample collection
-    next_sample: i64,
-    poisson: Poisson<f64>,
-    #[cfg(php_zts)]
-    rng: ThreadRng,
-    #[cfg(not(php_zts))]
-    rng: StdRng,
+    /// Number of bytes remaining until the next sample collection.
+    pub(crate) next_sample: i64,
+    mean: f64,
+    // GSHUTDOWN may destroy these globals on another thread, so own the RNG
+    // instead of holding a ThreadRng handle into native TLS. Sampling intervals
+    // are not security-sensitive, so a fast non-cryptographic SmallRng suffices.
+    rng: SmallRng,
 }
 
 impl AllocationProfilingStats {
     fn new(sampling_distance: NonZeroU64) -> AllocationProfilingStats {
-        // SAFETY: this will only error if lambda <= 0, and it's NonZeroU64.
-        let poisson = unsafe { Poisson::new(sampling_distance.get() as f64).unwrap_unchecked() };
         let mut stats = AllocationProfilingStats {
             next_sample: 0,
-            poisson,
-            #[cfg(php_zts)]
-            rng: rand::rng(),
-            #[cfg(not(php_zts))]
-            rng: StdRng::from_os_rng(),
+            mean: sampling_distance.get() as f64,
+            rng: SmallRng::from_os_rng(),
         };
         stats.next_sampling_interval();
         stats
     }
 
+    #[cold]
+    #[inline(never)]
     fn next_sampling_interval(&mut self) {
-        self.next_sample = self.poisson.sample(&mut self.rng) as i64;
+        self.next_sample = sample_exponential_interval(&mut self.rng, self.mean) as i64;
     }
 
+    #[inline(always)]
     fn should_collect_allocation(&mut self, len: size_t) -> bool {
         self.next_sample -= len as i64;
-
         if self.next_sample > 0 {
             return false;
         }
 
         self.next_sampling_interval();
-
         true
     }
 }
 
 /// Collect an allocation sample and optionally track it for live heap profiling.
 ///
+/// # Safety
+/// `execute_data` must be null or a valid pointer provided by the engine. The
+/// profiler may walk the execution frames reachable through it.
+///
 /// # Arguments
 /// * `ptr` - The pointer returned by the allocator (used for live heap tracking)
 /// * `len` - The size of the allocation in bytes
 #[cold]
-pub fn collect_allocation(ptr: *mut c_void, len: size_t) {
+pub unsafe fn collect_allocation(
+    interrupt_count: &AtomicU32,
+    execute_data: *mut zend::zend_execute_data,
+    ptr: *mut c_void,
+    len: size_t,
+) {
+    // Skip samples without a PHP frame before consuming a pending time interrupt.
+    if execute_data.is_null() {
+        return;
+    }
+
     if let Some(profiler) = Profiler::get() {
         // Check if there's a pending time interrupt that we can handle now
         // instead of waiting for an interrupt handler. This is slightly more
         // accurate and efficient, win-win.
-        let interrupt_count = REQUEST_LOCALS
-            .try_with_borrow(|locals| locals.interrupt_count.swap(0, Ordering::SeqCst))
-            .unwrap_or(0);
+        let pending_interrupts = interrupt_count.swap(0, Ordering::Relaxed);
 
         // SAFETY: execute_data was provided by the engine, and the profiler
-        // doesn't mutate it.
+        // only reads the execution frames reachable through it.
         unsafe {
             profiler.collect_allocations(
-                zend::ddog_php_prof_get_current_execute_data(),
+                execute_data,
                 ptr,
                 1_i64,
                 len as i64,
-                (interrupt_count > 0).then_some(interrupt_count),
+                (pending_interrupts > 0).then_some(pending_interrupts),
             )
         };
     }
@@ -212,8 +270,9 @@ pub unsafe fn minit(settings: &SystemSettings) {
 }
 
 pub fn rinit() {
-    let (allocation_enabled, heap_live_enabled) = REQUEST_LOCALS
-        .try_with_borrow(|locals| {
+    // SAFETY: RINIT runs after GINIT on the owning PHP thread with live globals.
+    let request_locals = unsafe { RequestLocals::from_module_globals() };
+    let (allocation_enabled, heap_live_enabled) = request_locals.try_with_borrow(|locals| {
             (
                 locals.system_settings().profiling_allocation_enabled,
                 locals.profiling_experimental_heap_live_enabled,
@@ -236,44 +295,78 @@ pub fn rinit() {
     allocation_ge84::alloc_prof_rinit(heap_live_enabled);
 }
 
-pub fn alloc_prof_rshutdown() {
-    let (allocation_enabled, heap_live_enabled) = REQUEST_LOCALS
-        .try_with_borrow(|locals| {
-            (
-                locals.system_settings().profiling_allocation_enabled,
-                locals.profiling_experimental_heap_live_enabled,
-            )
-        })
-        .unwrap_or_else(|err| {
-            // Debug rather than error because this is every request, could
-            // be very spammy.
-            debug!("Allocation profiling rshutdown failed because it failed to borrow the request locals. Please report this to Datadog: {err}");
-            (false, false)
-        });
-
-    if !allocation_enabled {
-        return;
-    }
-
+/// Restore allocation handlers if this thread still has ours installed.
+/// Repeated calls after successful restoration do nothing.
+///
+/// # Safety
+/// Must run on the owning PHP thread with initialized profiler globals and a
+/// live current Zend heap, before either is destroyed.
+pub unsafe fn deactivate() {
+    // Use the recorded installation state, even if request startup failed or
+    // profiling settings changed after installing the handlers.
     #[cfg(not(php_zend_mm_set_custom_handlers_ex))]
-    allocation_le83::alloc_prof_rshutdown(heap_live_enabled);
+    // SAFETY: The caller guarantees live globals and a live heap on this thread.
+    unsafe {
+        allocation_le83::deactivate()
+    };
     #[cfg(php_zend_mm_set_custom_handlers_ex)]
-    allocation_ge84::alloc_prof_rshutdown(heap_live_enabled);
+    // SAFETY: The caller guarantees live globals and a live heap on this thread.
+    unsafe {
+        allocation_ge84::deactivate()
+    };
 }
 
+#[cfg(php_zend_mm_set_custom_handlers_ex)]
 #[track_caller]
 fn initialization_panic() -> ! {
     panic!("Allocation profiler was not initialized properly. Please fill an issue stating the PHP version and the backtrace from this panic.");
 }
 
-unsafe fn alloc_prof_panic_alloc(_len: size_t) -> *mut c_void {
-    initialization_panic();
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-unsafe fn alloc_prof_panic_realloc(_prev_ptr: *mut c_void, _len: size_t) -> *mut c_void {
-    initialization_panic();
-}
+    #[test]
+    fn allocation_sizes_use_initialized_os_page_size() {
+        assert!(initialize_page_size());
+        let page_size = OS_PAGE_SIZE.load(Ordering::Relaxed);
+        // SAFETY: sysconf only queries process-wide OS configuration.
+        assert_eq!(page_size, unsafe { libc::sysconf(libc::_SC_PAGESIZE) }
+            as usize);
+        assert_eq!(allocation_size_class(17), Some(24));
+        assert_eq!(allocation_size_class(4097), Some(8192));
+        let huge = size_class::CHUNK_SIZE + 1;
+        assert_eq!(
+            allocation_size_class(huge),
+            Some(huge.div_ceil(page_size) * page_size)
+        );
+    }
 
-unsafe fn alloc_prof_panic_free(_ptr: *mut c_void) {
-    initialization_panic();
+    #[test]
+    fn allocation_sampling_matches_upscaling_probability() {
+        let default_mean = DEFAULT_ALLOCATION_SAMPLING_INTERVAL.get() as f64;
+        let trials = 100_000;
+        for (mean, size) in [
+            (default_mean, (0.1 * default_mean) as usize),
+            (default_mean, (1.1 * default_mean) as usize),
+            (default_mean, (3.0 * default_mean) as usize),
+            (1.0, 1),
+            (1.0, 4),
+            (4.0, 4),
+        ] {
+            let mut stats = AllocationProfilingStats::new(NonZeroU64::new(mean as u64).unwrap());
+            stats.rng = SmallRng::seed_from_u64(42);
+            stats.next_sampling_interval();
+            let sampled = (0..trials)
+                .filter(|_| stats.should_collect_allocation(size))
+                .count();
+            let probability = 1.0 - (-(size as f64) / mean).exp();
+            let expected = trials as f64 * probability;
+            let sigma = (expected * (1.0 - probability)).sqrt();
+            assert!(
+                (sampled as f64 - expected).abs() < 8.0 * sigma,
+                "mean={mean}, size={size}: sampled {sampled}, expected {expected}"
+            );
+        }
+    }
 }

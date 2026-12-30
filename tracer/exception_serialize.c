@@ -42,7 +42,7 @@ static void dd_exception_to_error_msg(zend_object *exception, ddog_SpanBytes *sp
             ZSTR_VAL(exception->ce->name), status_line ? status_line : "", ZSTR_LEN(msg) > 0 ? ": " : "",
             ZSTR_VAL(msg), ZSTR_VAL(file), line);
 
-    ddog_add_str_span_meta_CharSlice(span, "error.message", (ddog_CharSlice){.ptr = error_text, .len = len});
+    ddog_attributes_add_lit(ddog_span_get_attributes(span), "error.message", (ddog_CharSlice){.ptr = error_text, .len = len});
 
     zend_string_release(file);
     free(error_text);
@@ -76,15 +76,20 @@ static void dd_exception_to_error_type(zend_object *exception, ddog_SpanBytes *s
             LOG_UNREACHABLE("Exception was a DDTrace\\FatalError but failed to get an exception code");
         }
 
-        ddog_add_str_span_meta_str(span, "error.type", error_type_string);
+        dd_span_attr_str(span, "error.type", error_type_string);
     } else {
-        ddog_add_str_span_meta_zstr(span, "error.type", exception->ce->name);
+        dd_span_attr_zstr(span, "error.type", exception->ce->name);
     }
 }
 
 static void dd_exception_trace_to_error_stack(zend_string *trace, ddog_SpanBytes *span) {
-    ddog_add_str_span_meta_zstr(span, "error.stack", trace);
+    dd_span_attr_zstr(span, "error.stack", trace);
     zend_string_release(trace);
+}
+
+
+static ddog_CharSlice dd_capture_aborted_reason(void) {
+    return DDTRACE_G(debugger_capture_abort_reason) == DD_CAPTURE_ABORT_SIZE ? DDOG_CHARSLICE_C("size") : DDOG_CHARSLICE_C("timeout");
 }
 
 static void ddtrace_capture_string_value(zend_string *str, struct ddog_CaptureValue *value, const ddog_CaptureConfiguration *config) {
@@ -92,12 +97,11 @@ static void ddtrace_capture_string_value(zend_string *str, struct ddog_CaptureVa
     if (!value->not_captured_reason.len) {
         value->value = (ddog_CharSlice) {.ptr = ZSTR_VAL(str), .len = ZSTR_LEN(str)};
         if (value->value.len > config->max_length) {
-            char *integer = zend_arena_alloc(&DDTRACE_G(debugger_capture_arena).arena, 20);
-            int len = sprintf(integer, "%" PRIuPTR, value->value.len);
-            value->size = (ddog_CharSlice) {.ptr = integer, .len = len};
+            value->size = value->value.len;
             value->value.len = config->max_length;
             value->truncated = true;
         }
+        ddtrace_increase_capture_size(value->value.len);
     }
 }
 
@@ -107,10 +111,15 @@ static void ddtrace_capture_long_value(zend_long num, struct ddog_CaptureValue *
         char *integer = zend_arena_alloc(&DDTRACE_G(debugger_capture_arena).arena, 20);
         int len = sprintf(integer, ZEND_LONG_FMT, num);
         value->value = (ddog_CharSlice) {.ptr = integer, .len = len};
+        ddtrace_increase_capture_size(len);
     }
 }
 
 void ddtrace_create_capture_value(zval *zv, struct ddog_CaptureValue *value, const ddog_CaptureConfiguration *config, int remaining_nesting) {
+    if (UNEXPECTED(DDTRACE_G(debugger_capture_timed_out))) {
+        value->not_captured_reason = dd_capture_aborted_reason();
+        return;
+    }
     ZVAL_DEREF(zv);
     switch (Z_TYPE_P(zv)) {
         case IS_FALSE:
@@ -158,8 +167,13 @@ void ddtrace_create_capture_value(zval *zv, struct ddog_CaptureValue *value, con
             if (zend_array_is_list(Z_ARR_P(zv))) {
                 int remaining_fields = config->max_collection_size;
                 ZEND_HASH_FOREACH_VAL(Z_ARR_P(zv), val) {
+                    if (UNEXPECTED(DDTRACE_G(debugger_capture_timed_out))) {
+                        value->not_captured_reason = dd_capture_aborted_reason();
+                        break;
+                    }
                     if (remaining_fields-- == 0) {
                         value->not_captured_reason = DDOG_CHARSLICE_C("collectionSize");
+                        value->size = zend_hash_num_elements(Z_ARR_P(zv));
                         break;
                     }
 
@@ -172,8 +186,13 @@ void ddtrace_create_capture_value(zval *zv, struct ddog_CaptureValue *value, con
                 zend_string *key;
                 int remaining_fields = config->max_collection_size;
                 ZEND_HASH_FOREACH_KEY_VAL(Z_ARR_P(zv), idx, key, val) {
+                    if (UNEXPECTED(DDTRACE_G(debugger_capture_timed_out))) {
+                        value->not_captured_reason = dd_capture_aborted_reason();
+                        break;
+                    }
                     if (remaining_fields-- == 0) {
                         value->not_captured_reason = DDOG_CHARSLICE_C("collectionSize");
+                        value->size = zend_hash_num_elements(Z_ARR_P(zv));
                         break;
                     }
 
@@ -218,12 +237,16 @@ void ddtrace_create_capture_value(zval *zv, struct ddog_CaptureValue *value, con
                             #else
                             zend_get_properties_for(zv, ZEND_PROP_PURPOSE_DEBUG)
                             #endif
-                                                            : Z_OBJPROP_P(zv);
+                                                            : ddtrace_get_properties_no_lazy_init(zv);
 
             if (!ht) {
                 break;
             }
             ZEND_HASH_REVERSE_FOREACH_STR_KEY_VAL(ht, key, val) {
+                if (UNEXPECTED(DDTRACE_G(debugger_capture_timed_out))) {
+                    value->not_captured_reason = dd_capture_aborted_reason();
+                    break;
+                }
                 if (!key) {
                     continue;
                 }
@@ -249,6 +272,7 @@ void ddtrace_create_capture_value(zval *zv, struct ddog_CaptureValue *value, con
                     fieldname = (ddog_CharSlice) {.ptr = name, .len = ZSTR_LEN(key)};
                 }
                 ddtrace_snapshot_redacted_name(&value_capture, fieldname);
+                ddtrace_increase_capture_size(fieldname.len);
                 ZVAL_DEINDIRECT(val);
                 ddtrace_create_capture_value(val, &value_capture, config, remaining_nesting - 1);
                 ddog_capture_value_add_field(value, fieldname, value_capture);
@@ -270,7 +294,12 @@ void ddtrace_create_capture_value(zval *zv, struct ddog_CaptureValue *value, con
         case IS_RESOURCE: {
             const char *type_name = zend_rsrc_list_get_rsrc_type(Z_RES_P(zv));
             ddtrace_capture_long_value(Z_RES_P(zv)->handle, value);
-            value->type = type_name ? (ddog_CharSlice){ .ptr = type_name, .len = strlen(type_name) } : DDOG_CHARSLICE_C("<closed resource>");
+            // Not as a conditional expression: MSVC computes its strlen() before checking for NULL.
+            if (type_name) {
+                value->type = (ddog_CharSlice){ .ptr = type_name, .len = strlen(type_name) };
+            } else {
+                value->type = DDOG_CHARSLICE_C("<closed resource>");
+            }
             break;
         }
 
@@ -278,6 +307,8 @@ void ddtrace_create_capture_value(zval *zv, struct ddog_CaptureValue *value, con
             value->type = DDOG_CHARSLICE_C("null");
             value->is_null = true;
     }
+
+    ddtrace_increase_capture_size(DD_CAPTURE_VALUE_OVERHEAD + value->type.len);
 }
 
 #define uuid_len 36
@@ -289,7 +320,7 @@ static ddog_DebuggerCapture *dd_create_frame_and_collect_locals(char *exception_
 
     char *msg = zend_arena_alloc(&DDTRACE_G(debugger_capture_arena).arena, 40);
     int len = sprintf(msg, "_dd.debug.error.%d.snapshot_id", frame_num);
-    ddog_add_span_meta(span, (ddog_CharSlice){.ptr = msg, .len = len}, (ddog_CharSlice){.ptr = snapshot_id, .len = uuid_len});
+    ddog_attributes_add_str(ddog_span_get_attributes(span), (ddog_CharSlice){.ptr = msg, .len = len}, (ddog_CharSlice){.ptr = snapshot_id, .len = uuid_len});
 
     ddog_DebuggerCapture *capture = ddog_create_exception_snapshot(&DDTRACE_G(exception_debugger_buffer),
                                                                    (ddog_CharSlice){ .ptr = ZSTR_VAL(service_name), .len = ZSTR_LEN(service_name) },
@@ -384,10 +415,10 @@ static void ddtrace_collect_exception_debug_data(zend_object *exception, zend_ob
 
     char *exception_hash = zend_arena_alloc(&DDTRACE_G(debugger_capture_arena).arena, hash_len);
     zend_ulong exception_long_hash = ddtrace_compute_exception_hash(exception);
-    php_hash_bin2hex(exception_hash, (unsigned char *)&exception_long_hash, sizeof(exception_long_hash));
+    zend_bin2hex(exception_hash, (unsigned char *)&exception_long_hash, sizeof(exception_long_hash));
 
-    ddog_add_str_span_meta_str(span, "error.debug_info_captured", "true");
-    ddog_add_str_span_meta_CharSlice(span, "_dd.debug.error.exception_hash", (ddog_CharSlice){.ptr = exception_hash, .len = hash_len});
+    dd_span_attr_str(span, "error.debug_info_captured", "true");
+    ddog_attributes_add_lit(ddog_span_get_attributes(span), "_dd.debug.error.exception_hash", (ddog_CharSlice){.ptr = exception_hash, .len = hash_len});
 
     if (!ddog_exception_hash_limiter_inc(DATADOG_G(sidecar), (uint64_t)exception_long_hash, get_DD_EXCEPTION_REPLAY_CAPTURE_INTERVAL_SECONDS())) {
         LOG(TRACE, "Skipping exception replay capture due to hash %.*s already recently hit", hash_len, exception_hash);
@@ -397,14 +428,21 @@ static void ddtrace_collect_exception_debug_data(zend_object *exception, zend_ob
     char *exception_id = zend_arena_alloc(&DDTRACE_G(debugger_capture_arena).arena, uuid_len);
     ddog_snapshot_format_new_uuid((uint8_t(*)[uuid_len])exception_id);
 
-    ddog_add_str_span_meta_CharSlice(span, "_dd.debug.error.exception_id", (ddog_CharSlice){.ptr = exception_id, .len = uuid_len});
+    ddog_attributes_add_lit(ddog_span_get_attributes(span), "_dd.debug.error.exception_id", (ddog_CharSlice){.ptr = exception_id, .len = uuid_len});
 
     memset(&DDTRACE_G(exception_debugger_buffer), 0, sizeof(DDTRACE_G(exception_debugger_buffer)));
+
+    dd_start_debugger_timeout();
 
     zval *frame;
     int frame_num = 0;
     ZEND_HASH_FOREACH_NUM_KEY_VAL(Z_ARR_P(trace), frame_num, frame) {
         if (get_DD_EXCEPTION_REPLAY_CAPTURE_MAX_FRAMES() >= 0 && get_DD_EXCEPTION_REPLAY_CAPTURE_MAX_FRAMES() <= frame_num) {
+            break;
+        }
+
+        // Every frame is a snapshot of its own; stop adding them once the capture was aborted.
+        if (UNEXPECTED(DDTRACE_G(debugger_capture_timed_out))) {
             break;
         }
 
@@ -429,9 +467,11 @@ static void ddtrace_collect_exception_debug_data(zend_object *exception, zend_ob
 
         ddog_DebuggerCapture *capture = dd_create_frame_and_collect_locals(exception_id, exception_hash, frame_num, class_slice, func_slice, locals, service_name, &capture_config, time, span);
         zend_string *ex_msg = zai_exception_message(throwable);
+        ddog_CharSlice ex_msg_slice = ddtrace_capture_bound_charslice(dd_zend_string_to_CharSlice(ex_msg), capture_config.max_length);
+        ddtrace_increase_capture_size(ex_msg_slice.len + ZSTR_LEN(throwable->ce->name)); // repeated on every frame
         ddog_snapshot_set_throwable(capture,
             (ddog_CharSlice){ .ptr = ZSTR_VAL(throwable->ce->name), .len = ZSTR_LEN(throwable->ce->name) },
-            dd_zend_string_to_CharSlice(ex_msg));
+            ex_msg_slice);
         locals = zend_hash_find(Z_ARR_P(frame), key_locals);
 
         zend_string *key;
@@ -440,19 +480,16 @@ static void ddtrace_collect_exception_debug_data(zend_object *exception, zend_ob
         if (args && Z_TYPE_P(args) == IS_ARRAY) {
             zend_long idx;
             ZEND_HASH_FOREACH_KEY_VAL(Z_ARR_P(args), idx, key, val) {
+                if (UNEXPECTED(DDTRACE_G(debugger_capture_timed_out))) {
+                    break;
+                }
                 ddog_CaptureValue capture_value = {0};
                 ddtrace_create_capture_value(val, &capture_value, &capture_config, capture_config.max_reference_depth);
                 ddog_CharSlice arg_name;
                 if (key) {
                     arg_name = (ddog_CharSlice) {.ptr = ZSTR_VAL(key), .len = ZSTR_LEN(key)};
                 } else if (func && idx < func->common.num_args) {
-                    if (ZEND_USER_CODE(func->type)) {
-                        zend_string *name = func->op_array.arg_info[idx].name;
-                        arg_name = (ddog_CharSlice) {.ptr = ZSTR_VAL(name), .len = ZSTR_LEN(name)};
-                    } else {
-                        const char *name = (const char*) func->internal_function.arg_info[idx].name;
-                        arg_name = (ddog_CharSlice) {.ptr = name, .len = strlen(name)};
-                    }
+                    arg_name = ddtrace_arg_name(func, (uint32_t) idx);
                 } else {
                     char *integer = zend_arena_alloc(&DDTRACE_G(debugger_capture_arena).arena, 23);
                     int len = sprintf(integer, "arg" ZEND_LONG_FMT, idx);
@@ -474,11 +511,15 @@ static void ddtrace_collect_exception_debug_data(zend_object *exception, zend_ob
         if (locals && Z_TYPE_P(locals) == IS_ARRAY) {
             ddog_DebuggerCapture *last_capture = dd_create_frame_and_collect_locals(exception_id, exception_hash, frame_num + 1, DDOG_CHARSLICE_C(""), DDOG_CHARSLICE_C(""), locals, service_name, &capture_config, time, span);
             zend_string *last_ex_msg = zai_exception_message(throwable);
+            ddog_CharSlice last_ex_msg_slice = ddtrace_capture_bound_charslice(dd_zend_string_to_CharSlice(last_ex_msg), capture_config.max_length);
+            ddtrace_increase_capture_size(last_ex_msg_slice.len + ZSTR_LEN(throwable->ce->name));
             ddog_snapshot_set_throwable(last_capture,
                 (ddog_CharSlice){ .ptr = ZSTR_VAL(throwable->ce->name), .len = ZSTR_LEN(throwable->ce->name) },
-                dd_zend_string_to_CharSlice(last_ex_msg));
+                last_ex_msg_slice);
         }
     }
+
+    dd_stop_debugger_timeout();
 
     // Note: We MUST immediately send this, and not defer, as stuff may be freed during span processing. Including stuff potentially contained within the exception debugger payload.
     ddtrace_sidecar_send_debugger_data(DDTRACE_G(exception_debugger_buffer));
@@ -494,7 +535,7 @@ cleanup:
 }
 
 // Guarantees that tag will only be added once, will stop trying to add tags if it fails.
-void ddtrace_exception_to_meta(zend_object *exception, zend_string *service_name, uint64_t time, ddog_SpanBytes *span, enum dd_exception exception_state) {
+void ddtrace_exception_to_attributes(zend_object *exception, zend_string *service_name, uint64_t time, ddog_SpanBytes *span, enum dd_exception exception_state) {
     zend_object *exception_root = exception;
     zend_string *full_trace = zai_get_trace_without_args_from_exception(exception);
 

@@ -1,4 +1,6 @@
 ARG BUILD_BASE
+ARG COMPOSER_IMAGE=composer:2
+FROM ${COMPOSER_IMAGE} AS composer
 FROM --platform=$BUILDPLATFORM $BUILD_BASE AS src
 ARG phpTarGzUrl
 ARG phpSha256Hash
@@ -87,11 +89,13 @@ RUN set -eux; \
     switch-php debug;
 
 # Install Composer
-COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
+COPY --from=composer /usr/bin/composer /usr/local/bin/composer
 
 COPY welcome /etc/motd
 RUN sudo sed -i "s/VERSIONS/$(ls $PHP_INSTALL_DIR | xargs)/" /etc/motd
 
 USER circleci
+
+COPY --chown=circleci:circleci cert.pem $PHP_SRC_DIR/ext/ftp/tests/cert.pem
 
 CMD ["php-fpm", "-F"]

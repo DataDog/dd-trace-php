@@ -11,6 +11,7 @@ DD_TRACE_AGENT_FLUSH_INTERVAL=333
 DD_TRACE_GENERATE_ROOT_SPAN=0
 DD_INSTRUMENTATION_TELEMETRY_ENABLED=0
 DD_REMOTE_CONFIG_ENABLED=0
+DD_TRACE_SIDECAR_TRACE_SENDER=0
 --INI--
 datadog.trace.agent_test_session_token=background-sender/agent_headers_unix_domain_socket
 --FILE--
@@ -24,6 +25,9 @@ $proxy = RequestReplayer::launchUnixProxy(str_replace("unix://", "", getenv("DD_
 
 \DDTrace\start_span();
 \DDTrace\close_span();
+
+// ensure the response also is received by the sender first, to avoid retries holding up other tests
+dd_trace_internal_fn("synchronous_flush");
 
 echo PHP_EOL;
 $headers = $rr->replayHeaders([

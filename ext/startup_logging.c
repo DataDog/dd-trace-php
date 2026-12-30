@@ -66,13 +66,34 @@ static size_t dd_curl_write_noop(void *ptr, size_t size, size_t nmemb, void *use
 
 static size_t dd_check_for_agent_error(char *error, bool quick) {
     CURL *curl = curl_easy_init();
+#ifdef TRACER
     ddtrace_curl_set_hostname(curl);
+#else
+    char *url = datadog_agent_url();
+    if (url && url[0]) {
+        const char *http_url = url;
+        if (strncmp(url, "unix://", sizeof("unix://") - 1) == 0) {
+            curl_easy_setopt(curl, CURLOPT_UNIX_SOCKET_PATH, url + sizeof("unix://") - 1);
+            http_url = "http://localhost";
+        }
+        char *trace_url;
+        spprintf(&trace_url, 0, "%s/v0.4/traces", http_url);
+        curl_easy_setopt(curl, CURLOPT_URL, trace_url);
+        efree(trace_url);
+    }
+    free(url);
+#endif
     if (quick) {
         curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, DATADOG_AGENT_QUICK_TIMEOUT);
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, DATADOG_AGENT_QUICK_CONNECT_TIMEOUT);
     } else {
+#ifdef TRACER
         ddtrace_curl_set_timeout(curl);
         ddtrace_curl_set_connect_timeout(curl);
+#else
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, get_global_DD_TRACE_AGENT_TIMEOUT());
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, get_global_DD_TRACE_AGENT_CONNECT_TIMEOUT());
+#endif
     }
 
     struct curl_slist *headers = NULL;
@@ -116,7 +137,7 @@ static void dd_check_for_excluded_module(HashTable *ht, zend_module_entry *modul
  * To support other types, update phpinfo.c:_dd_info_diagnostics_table();
  */
 void datadog_startup_diagnostics(HashTable *ht, bool quick) {
-#ifdef DDTRACE
+#ifdef TRACER
     ddtrace_startup_diagnostics(ht, quick);
 #endif
 #ifndef _WIN32
@@ -142,7 +163,11 @@ void datadog_startup_diagnostics(HashTable *ht, bool quick) {
     for (uint16_t i = 0; i < zai_config_memoized_entries_count; ++i) {
         zai_config_memoized_entry *cfg = &zai_config_memoized_entries[i];
         // DD_TRACE_LOGS_ENABLED would be the proper name, but for compatibility with other tracers, we also support DD_LOGS_INJECTION officially
-        if (cfg->name_index > 0 && i != DATADOG_CONFIG_DD_TRACE_LOGS_ENABLED) {
+        bool deprecated_alias = cfg->name_index > 0;
+#ifdef TRACER
+        deprecated_alias = deprecated_alias && i != DATADOG_CONFIG_DD_TRACE_LOGS_ENABLED;
+#endif
+        if (deprecated_alias) {
             zai_config_name *old_name = &cfg->names[cfg->name_index];
             zend_string *message = zend_strpprintf(0, "'%s=%s' is deprecated, use %s instead.", old_name->ptr,
                                                    ZSTR_VAL(cfg->ini_entries[0]->value), cfg->names[0].ptr);
@@ -170,7 +195,7 @@ void datadog_startup_logging_json(smart_str *buf, int options) {
     zend_hash_init(ht, DATADOG_STARTUP_STAT_COUNT, NULL, ZVAL_PTR_DTOR, 0);
 
     dd_get_startup_config(ht);
-#ifdef DDTRACE
+#ifdef TRACER
     ddtrace_populate_startup_config(ht);
 #endif
     dd_add_assoc_bool(ht, ZEND_STRL("loaded_by_ssi"), datadog_loaded_by_ssi);
@@ -214,7 +239,7 @@ static void dd_print_startup_logs(void (*log)(const char *format, ...)) {
 
     datadog_startup_diagnostics(ht, true);
     dd_get_startup_config(ht);
-#ifdef DDTRACE
+#ifdef TRACER
     ddtrace_populate_startup_config(ht);
 #endif
     dd_add_assoc_bool(ht, ZEND_STRL("loaded_by_ssi"), datadog_loaded_by_ssi);
@@ -222,12 +247,12 @@ static void dd_print_startup_logs(void (*log)(const char *format, ...)) {
 
     smart_str buf = {0};
     dd_serialize_json(ht, &buf, 0);
-    log("DATADOG TRACER CONFIGURATION - %s", ZSTR_VAL(buf.s));
+    log("DATADOG TRACER CONFIGURATION - %s", buf.s ? ZSTR_VAL(buf.s) : "{}");
     log("For additional diagnostic checks such as Agent connectivity, see the 'ddtrace' section of a phpinfo() "
         "page. Alternatively set DD_TRACE_DEBUG=Error,Startup to add diagnostic checks to the error logs on the first request "
         "of a new PHP process. Set DD_TRACE_STARTUP_LOGS=0 to disable this tracer configuration message.");
 
-#ifdef DDTRACE
+#ifdef TRACER
     ddtrace_startup_logging_extra(log);
 #endif
 

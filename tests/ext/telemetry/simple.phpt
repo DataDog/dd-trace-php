@@ -10,10 +10,13 @@ require __DIR__ . '/../includes/clear_skipif_telemetry.inc'
 --ENV--
 DD_TRACE_GENERATE_ROOT_SPAN=0
 DD_INSTRUMENTATION_TELEMETRY_ENABLED=1
+DD_TRACE_AGENT_TIMEOUT=200
+DD_TRACE_RETRY_INTERVAL=1
 --INI--
 datadog.trace.agent_url="file://{PWD}/simple-telemetry.out"
 --FILE--
 <?php
+require __DIR__ . '/../includes/telemetry_file.inc';
 
 DDTrace\start_span();
 $root = DDTrace\root_span();
@@ -28,19 +31,14 @@ dd_trace_serialize_closed_spans();
 
 dd_trace_internal_fn("finalize_telemetry");
 
-for ($i = 0; $i < 300; ++$i) {
+// ASAN with sidecar trace logging can take over 30 seconds to drain queued actions.
+$maxAttempts = getenv('SKIP_ASAN') ? 600 : 300;
+for ($i = 0; $i < $maxAttempts; ++$i) {
     ("us" . "leep")(100000);
     if (file_exists(__DIR__ . '/simple-telemetry.out')) {
-        $batches = [];
-        foreach (file(__DIR__ . '/simple-telemetry.out') as $l) {
-            if ($l) {
-                $json = json_decode($l, true);
-                if ($json["application"]["service_name"] == "background_sender-php-service" || $json["application"]["service_name"] == "datadog-ipc-helper") {
-                    continue;
-                }
-                array_push($batches, ...($json["request_type"] == "message-batch" ? $json["payload"] : [$json]));
-            }
-        }
+        $batches = array_filter(read_telemetry_file(__DIR__ . '/simple-telemetry.out'), function ($json) {
+            return !in_array($json["application"]["service_name"], ["background_sender-php-service", "datadog-ipc-helper"], true);
+        });
         $found = array_filter($batches, function ($json) {
             return ($json["request_type"] == "app-started" && $json["application"]["service_name"] == "simple-telemetry-app")
                     || $json["request_type"] == "app-closing";
@@ -59,7 +57,7 @@ for ($i = 0; $i < 300; ++$i) {
         }
     }
 }
-if ($i == 300) {
+if ($i == $maxAttempts) {
     var_dump(file(__DIR__ . '/simple-telemetry.out'));
 }
 

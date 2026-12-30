@@ -1,7 +1,6 @@
 --TEST--
 All headers are collected when track_user_login_success_event is triggered by user
 --INI--
-extension=ddtrace.so
 datadog.appsec.enabled=1
 --ENV--
 HTTP_X_FORWARDED_FOR=7.7.7.7
@@ -50,6 +49,7 @@ include __DIR__ . '/inc/mock_helper.php';
 
 $helper = Helper::createInitedRun([
     response_list(response_request_init([[['ok', []]]])),
+    response_list(response_request_exec([[['ok', []]]])),
     response_list(response_request_shutdown([[['ok', []]], new ArrayObject(), new ArrayObject()])),
 ], ['continuous' => true]);
 

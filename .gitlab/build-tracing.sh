@@ -18,6 +18,10 @@ suffix="${1:-}"
 catch_warnings="${2:-1}"
 mkdir -p extensions_$(uname -m) standalone_$(uname -m)
 
+# PHP 7.0 ships the tracer with AppSec. Pass this through the environment: the
+# static target appends the Rust library split option to it.
+export EXTRA_CONFIGURE_OPTIONS="${EXTRA_CONFIGURE_OPTIONS:+${EXTRA_CONFIGURE_OPTIONS} }--enable-ddtrace-appsec"
+
 ECHO_ARG="-e"
 CFLAGS="-std=gnu11 -O2 -g -Wall -Wextra"
 if [ "${suffix}" = "-alpine" ]; then
@@ -33,7 +37,10 @@ make clean && make -j "${MAKE_JOBS}" static
 objcopy --compress-debug-sections tmp/build_extension/modules/ddtrace.so "standalone_$(uname -m)/ddtrace-${PHP_API}${suffix}.so"
 cp -v tmp/build_extension/modules/ddtrace.a "extensions_$(uname -m)/ddtrace-${PHP_API}${suffix}.a"
 if [ "${PHP_VERSION}" = "7.0" ]; then
-  cp -v tmp/build_extension/ddtrace.ldflags "ddtrace_$(uname -m)${suffix}.ldflags"
+  cp -v tmp/build_extension/ddtrace-fat.ldflags \
+    "ddtrace_$(uname -m)${suffix}-fat.ldflags"
+  cp -v tmp/build_extension/ddtrace-fat.sym \
+    "ddtrace_$(uname -m)${suffix}-fat.sym"
 fi
 
 if [ "${suffix}" != "-alpine" ]; then

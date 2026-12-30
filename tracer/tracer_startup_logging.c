@@ -17,11 +17,9 @@
 void ddtrace_populate_startup_config(HashTable *ht) {
     // Cross-language tracer values
 
-    dd_add_assoc_bool(ht, ZEND_STRL("analytics_enabled"), get_DD_TRACE_ANALYTICS_ENABLED());
     dd_add_assoc_double(ht, ZEND_STRL("sample_rate"), get_DD_TRACE_SAMPLE_RATE());
     dd_add_assoc_array(ht, ZEND_STRL("sampling_rules"), dd_array_copy(get_DD_TRACE_SAMPLING_RULES()));
-    // TODO Add integration-specific config: integration_<integration>_analytics_enabled,
-    // integration_<integration>_sample_rate, integrations_loaded
+    // TODO Add integration-specific config: integrations_loaded
     dd_add_assoc_array(ht, ZEND_STRL("tags"), dd_array_copy(get_DD_TAGS()));
     dd_add_assoc_array(ht, ZEND_STRL("service_mapping"), dd_array_copy(get_DD_SERVICE_MAPPING()));
     // "log_injection_enabled" N/A for PHP
@@ -60,6 +58,13 @@ void ddtrace_populate_startup_config(HashTable *ht) {
     dd_add_assoc_bool(ht, ZEND_STRL("sidecar_trace_sender"), get_global_DD_TRACE_SIDECAR_TRACE_SENDER());
     dd_add_assoc_bool(ht, ZEND_STRL("dynamic_instrumentation_enabled"), get_global_DD_DYNAMIC_INSTRUMENTATION_ENABLED());
     dd_add_assoc_bool(ht, ZEND_STRL("exception_replay_enabled"), get_global_DD_EXCEPTION_REPLAY_ENABLED());
+
+    // OTLP telemetry export status (cross-language schema). PHP exports traces natively via the
+    // Datadog Agent (never over OTLP), so otlp_traces_export_enabled is always false; the metrics
+    // and logs flags mirror DD_METRICS_OTEL_ENABLED / DD_LOGS_OTEL_ENABLED (request-scoped).
+    dd_add_assoc_bool(ht, ZEND_STRL("otlp_traces_export_enabled"), false);
+    dd_add_assoc_bool(ht, ZEND_STRL("otlp_metrics_export_enabled"), get_DD_METRICS_OTEL_ENABLED());
+    dd_add_assoc_bool(ht, ZEND_STRL("otlp_logs_export_enabled"), get_DD_LOGS_OTEL_ENABLED());
 }
 
 static bool dd_file_exists(const char *file) {

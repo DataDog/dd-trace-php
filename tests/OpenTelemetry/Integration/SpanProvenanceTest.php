@@ -20,12 +20,14 @@ class SpanProvenanceTest extends BaseTestCase
             $context = Configurator::create()
                 ->withTracerProvider(new TracerProvider)
                 ->storeInContext();
-            Context::storage()->attach($context);
+            $scope = Context::storage()->attach($context);
 
             file_get_contents("/etc/passwd");
+
+            $scope->detach();
         });
-        $this->assertEquals($traces[0][0]["resource"], "file_get_contents");
-        $this->assertEquals($traces[0][0]["name"], "internal");
-        $this->assertEquals($traces[0][0]["meta"]["component"], "otel.io");
+        $this->assertEquals($traces[0]['spans'][0]["resource"], "file_get_contents");
+        $this->assertEquals($traces[0]['spans'][0]["name"], "internal");
+        $this->assertEquals($traces[0]['spans'][0]["component"], "otel.io");
     }
 }

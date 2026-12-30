@@ -9,25 +9,27 @@
 #include <php_ini.h>
 #include <stdbool.h>
 #include <errno.h>
-#include <pthread.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <main/SAPI.h>
 #include <ext/standard/basic_functions.h>
 
 #include "compat_php.h"
 #include "php_dd_library_loader.h"
+#include "telemetry_reaper.h"
 
 #define MIN_API_VERSION 320151012
-#define MAX_API_VERSION 420250925
+#define MAX_API_VERSION 420261112
 #define MAX_INI_API_VERSION MAX_API_VERSION + 1
 
 #define PHP_70_VERSION 20151012
 #define PHP_71_VERSION 20160303
 #define PHP_72_VERSION 20170718
 #define PHP_80_VERSION 20200930
+#define PHP_86_VERSION 20260924 /* the old version, including early RC so that >= works properly */
 
 #define MIN_PHP_VERSION "7.0"
-#define MAX_PHP_VERSION "8.5"
+#define MAX_PHP_VERSION "8.6"
 
 extern zend_module_entry dd_library_loader_mod;
 
@@ -38,18 +40,26 @@ static char *package_path = NULL;
 static void *libdatadog_php_handle = NULL;
 
 static unsigned int php_api_no = 0;
+// Module API number of the running PHP, set before the first log line (php_api_no is only set once the runtime is supported)
+static unsigned int runtime_api_no = 0;
 static const char *runtime_version = "unknown";
 static bool injection_forced = false;
 static bool ddtrace_disabled_by_incompatible_runtime = false;
+static bool ddtrace_has_profiling = false;
+static bool ddtrace_has_appsec = false;
 static char ddtrace_disabled_result_reason[384] = {0};
 
 static bool already_done = false;
 
-#if defined(__MUSL__)
-# define OS_PATH "linux-musl/"
-#else
-# define OS_PATH "linux-gnu/"
-#endif
+extern char *gnu_get_libc_version(void) __attribute__((weak));
+
+static inline bool ddloader_host_is_musl(void) {
+    return gnu_get_libc_version == NULL;
+}
+
+static inline const char *ddloader_os_path(void) {
+    return ddloader_host_is_musl() ? "linux-musl/" : "linux-gnu/";
+}
 
 static ZEND_INI_MH(ddloader_OnUpdateForceInject) {
     (void)entry;
@@ -89,25 +99,11 @@ static void ddloader_set_ddtrace_disabled_by_incompatible_runtime(const char *fo
 }
 
 static char *ddtrace_pre_load_hook(injected_ext *config) {
-    // Load libdatadog_php.so, on which ddtrace.so implicitly depends. Implicit
-    // because there's no DT_NEEDED(libdatadog_php.so) entry in ddtrace.so.
-    // This has unfortunate side effects. Resolution of libdatadog_php.so
-    // symbols against the handle of ddtrace.so (usually stored in
-    // module_ext->handle) will fail. Some code e.g. in zai or the profiler
-    // tries to resolve libdatadog_php.so symbols using module_ext->handle
-    // (these symbols are in ddtrace.so in the monolithic build). As a
-    // consequence, this can only work if actually module_ext->handle is NULL (=
-    // RTLD_DEFAULT) and the global namespace is searched. And, because of this,
-    // ddloader_load_extension() can't set module_entry->handle, which prevents
-    // PHP from calling dlclose() on module shutdown, which we have to work
-    // around in ddloader_zend_extension_shutdown().
-    //
-    // Adding DT_NEEDED(libdatadog_php.so) would be possible on glibc because it
-    // checks already loaded libraries first (with even a fallback to DT_SONAME
-    // as key). Musl only checks already loaded libraries if these were loaded
-    // without a path (only that sets dso->shortname).
+    // Both tracer-only and combined SSI builds import symbols from the common
+    // library without DT_NEEDED. Preload it from the package into the global
+    // namespace before opening ddtrace.so.
     char *libdatadog_php;
-    int res = asprintf(&libdatadog_php, "%s/%sloader/libdatadog_php.so", package_path, OS_PATH);
+    int res = asprintf(&libdatadog_php, "%s/%sloader/libdatadog_php.so", package_path, ddloader_os_path());
     if (res == -1) {
         return "asprintf error";
     }
@@ -123,7 +119,7 @@ static char *ddtrace_pre_load_hook(injected_ext *config) {
         if (access(libdatadog_php, F_OK)) {
             free(libdatadog_php);
             LOG(config, INFO, "libdatadog_php.so not found during 'ddtrace' pre-load hook.")
-            return NULL;
+            return "required libdatadog_php.so not found";
         }
     }
 
@@ -270,6 +266,10 @@ static void ddtrace_pre_minit_hook(injected_ext *config, zend_module_entry *modu
         ddloader_ini_set_configuration(config, ZEND_STRL("ddtrace.disable"), ZEND_STRL("1"));
     }
 
+    if (ddtrace_has_profiling && !ddloader_ini_get_configuration(ZEND_STRL("datadog.profiling.enabled"))) {
+        ddloader_ini_set_configuration(config, ZEND_STRL("datadog.profiling.enabled"), ZEND_STRL("0"));
+    }
+
     // Let ddtrace knows that it was loaded by the loader
     bool *datadog_loaded_by_ssi = (bool *)DL_FETCH_SYMBOL(config->so_handle, "datadog_loaded_by_ssi");
     if (datadog_loaded_by_ssi) {
@@ -278,20 +278,6 @@ static void ddtrace_pre_minit_hook(injected_ext *config, zend_module_entry *modu
     bool *datadog_ssi_forced_injection_enabled = (bool *)DL_FETCH_SYMBOL(config->so_handle, "datadog_ssi_forced_injection_enabled");
     if (datadog_ssi_forced_injection_enabled) {
         *datadog_ssi_forced_injection_enabled = force_load;
-    }
-}
-
-static void appsec_pre_minit_hook(injected_ext *config, zend_module_entry *module) {
-    UNUSED(module);
-
-    HashTable *configuration_hash = php_ini_get_configuration_hash();
-    if (configuration_hash) {
-        char *helper_path;
-        if (asprintf(&helper_path, "%s/appsec/lib/libddappsec-helper.so", package_path) == -1) {
-            return;
-        }
-        ddloader_ini_set_configuration(config, ZEND_STRL("datadog.appsec.helper_path"), helper_path, strlen(helper_path));
-        free(helper_path);
     }
 }
 
@@ -306,12 +292,38 @@ static void profiling_pre_minit_hook(injected_ext *config, zend_module_entry *mo
 // Declare the extension we want to load
 injected_ext ddloader_injected_ext_config[EXT_COUNT] = {
     // Tracer must be the first
-    [EXT_DDTRACE] = DECLARE_INJECTED_EXT("ddtrace", "trace", PHP_70_VERSION, ddtrace_pre_load_hook, ddtrace_pre_minit_hook,
-                         ((zend_module_dep[]){ZEND_MOD_OPTIONAL("json") ZEND_MOD_OPTIONAL("standard") ZEND_MOD_OPTIONAL("ddtrace") ZEND_MOD_END})),
-    [EXT_DATADOG_PROFILING] = DECLARE_INJECTED_EXT("datadog-profiling", "profiling", PHP_71_VERSION, NULL, profiling_pre_minit_hook,
-                        ((zend_module_dep[]){ZEND_MOD_OPTIONAL("json") ZEND_MOD_OPTIONAL("standard") ZEND_MOD_OPTIONAL("ddtrace") ZEND_MOD_OPTIONAL("ddtrace_injected") ZEND_MOD_OPTIONAL("datadog-profiling") ZEND_MOD_OPTIONAL("ev") ZEND_MOD_OPTIONAL("event") ZEND_MOD_OPTIONAL("libevent") ZEND_MOD_OPTIONAL("uv") ZEND_MOD_END})),
-    [EXT_DDAPPSEC] = DECLARE_INJECTED_EXT("ddappsec", "appsec", PHP_70_VERSION, NULL, appsec_pre_minit_hook,
-                        ((zend_module_dep[]){ZEND_MOD_OPTIONAL("json") ZEND_MOD_OPTIONAL("ddtrace") ZEND_MOD_OPTIONAL("ddtrace_injected") ZEND_MOD_OPTIONAL("ddappsec") ZEND_MOD_END})),
+    [EXT_DDTRACE] = DECLARE_INJECTED_EXT(
+        "ddtrace", "trace", PHP_70_VERSION, ddtrace_pre_load_hook, ddtrace_pre_minit_hook,
+        ((zend_module_dep[]){
+            ZEND_MOD_OPTIONAL("json")
+            ZEND_MOD_OPTIONAL("standard")
+            ZEND_MOD_OPTIONAL("ddtrace")
+            ZEND_MOD_END
+        })),
+    [EXT_DATADOG_PROFILING] = DECLARE_INJECTED_EXT(
+        "datadog-profiling", "profiling", PHP_71_VERSION, NULL, profiling_pre_minit_hook,
+        ((zend_module_dep[]){
+            ZEND_MOD_OPTIONAL("json")
+            ZEND_MOD_OPTIONAL("standard")
+            ZEND_MOD_OPTIONAL("ddtrace")
+            ZEND_MOD_OPTIONAL("ddtrace_injected")
+            ZEND_MOD_OPTIONAL("datadog-profiling")
+            ZEND_MOD_OPTIONAL("opentelemetry")
+            ZEND_MOD_OPTIONAL("ev")
+            ZEND_MOD_OPTIONAL("event")
+            ZEND_MOD_OPTIONAL("libevent")
+            ZEND_MOD_OPTIONAL("uv")
+            ZEND_MOD_END
+        })),
+    [EXT_DDAPPSEC] = DECLARE_INJECTED_EXT(
+        "ddappsec", "appsec", PHP_70_VERSION, NULL, NULL,
+        ((zend_module_dep[]){
+            ZEND_MOD_OPTIONAL("json")
+            ZEND_MOD_OPTIONAL("ddtrace")
+            ZEND_MOD_OPTIONAL("ddtrace_injected")
+            ZEND_MOD_OPTIONAL("ddappsec")
+            ZEND_MOD_END
+        })),
 };
 
 void ddloader_logv(injected_ext *config, log_level level, const char *format, va_list va) {
@@ -342,7 +354,16 @@ void ddloader_logv(injected_ext *config, log_level level, const char *format, va
 
     char full[512];
     snprintf(full, sizeof(full), "[dd_library_loader][%s] %s", level_str, msg);
-    _php_error_log(0, full, NULL, NULL);
+
+    // The loader is built against one PHP version; _php_error_log() takes zend_string* since PHP 8.6.
+    void (*php_error_log_fn)(void) = (void (*)(void))_php_error_log;
+    if (runtime_api_no >= PHP_86_VERSION) {
+        zend_string *message = ddloader_zend_string_init(runtime_api_no, full, strlen(full), 1);
+        ((int (*)(int, const zend_string *, const zend_string *, const zend_string *))php_error_log_fn)(0, message, NULL, NULL);
+        ddloader_zend_string_release(runtime_api_no, message);
+    } else {
+        ((int (*)(int, const char *, const char *, const char *))php_error_log_fn)(0, full, NULL, NULL);
+    }
 }
 
 void ddloader_logf(injected_ext *config, log_level level, const char *format, ...) {
@@ -352,43 +373,9 @@ void ddloader_logf(injected_ext *config, log_level level, const char *format, ..
     va_end(va);
 }
 
-typedef struct {
-    pid_t pid;
-    void *self_handle; // dlopen handle for this .so, closed by the thread
-} ddloader_reaper_arg;
-
-// Reaps the telemetry child process, then tail-calls dlclose() to release the
-// extra reference on this .so that was acquired before thread creation.
-// The tail call ensures dlclose() returns directly to libpthread's start_thread
-// without ever returning into this .so's code, which may be unmapped when
-// dlclose() releases the last reference and runs munmap.
-//
-// [[clang::musttail]] guarantees the tail call at the source level (compile
-// error if not possible). __attribute__((optimize("O2"))) is the GCC fallback
-// to enable sibling-call optimisation.  Both are needed because musttail
-// requires a single CK_IntegralToPointer cast, while GCC -Wint-to-pointer-cast
-// requires the (intptr_t) intermediate; using __has_attribute lets us pick the
-// right form for each compiler.
-// Redeclare dlclose under a private name with void* return type so the tail
-// call is type-correct without any cast.  int and void* share the same return
-// register on all supported ABIs; the return value is discarded anyway.
-extern void *ddloader_dlclose(void *) __asm__("dlclose");
-
-#if defined(__has_attribute) && __has_attribute(musttail)
-# define DDLOADER_MUSTTAIL __attribute__((musttail))
-#elif defined(__clang__) && __clang_major__ >= 13
-# define DDLOADER_MUSTTAIL [[clang::musttail]]
-#else
-# define DDLOADER_MUSTTAIL
-__attribute__((optimize("O2")))
-#endif
-static void *ddloader_reap_child(void *arg_) {
-    ddloader_reaper_arg *arg = (ddloader_reaper_arg *)arg_;
-    pid_t pid = arg->pid;
-    void *handle = arg->self_handle;
-    free(arg);
-    waitpid(pid, NULL, 0);
-    DDLOADER_MUSTTAIL return ddloader_dlclose(handle);
+static void ddloader_wait_for_child(pid_t pid) {
+    while (waitpid(pid, NULL, 0) == -1 && errno == EINTR) {
+    }
 }
 
 /**
@@ -485,22 +472,16 @@ static void ddloader_telemetryf(telemetry_reason reason, injected_ext *config, c
         return;
     }
     if (pid > 0) {
-        // reap the child in a background thread to avoid leaking it
-        ddloader_reaper_arg *reaper_arg = malloc(sizeof(*reaper_arg));
-        reaper_arg->pid = pid;
-        // Bump our own refcount so this .so stays mapped while the reaper
-        // thread is running. The thread will tail-call dlclose() to release it.
-        Dl_info info;
-        reaper_arg->self_handle =
-            (dladdr((void *)ddloader_telemetryf, &info) && info.dli_fname)
-            ? dlopen(info.dli_fname, RTLD_LAZY)
-            : NULL;
-        pthread_t reaper;
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-        pthread_create(&reaper, &attr, ddloader_reap_child, reaper_arg);
-        pthread_attr_destroy(&attr);
+        // The reaper owns an independent code page, allowing Zend to unload
+        // this DSO during shutdown without waiting for telemetry delivery.
+        int error_code = ddloader_reaper_start(pid);
+        if (error_code) {
+            LOG(config, ERROR, "Telemetry error: cannot start child reaper: %s", strerror(error_code))
+            // Do not let the forwarder block startup when no reaper thread is
+            // available. Reap it synchronously after forcing it to exit.
+            kill(pid, SIGKILL);
+            ddloader_wait_for_child(pid);
+        }
         return;  // parent
     }
 
@@ -593,12 +574,12 @@ static void ddloader_telemetryf(telemetry_reason reason, injected_ext *config, c
 
     // If execv failed, exit immediately
     // Return 127 for the most likely case of a missing file
-    exit(127);
+    _exit(127);
 }
 
 static char *ddloader_find_ext_path(const char *ext_dir, const char *ext_name, int module_api, bool is_zts, bool is_debug) {
     char *full_path;
-    int res = asprintf(&full_path, "%s/%s%s/ext/%d/%s%s%s.so", package_path, OS_PATH, ext_dir, module_api, ext_name, is_zts ? "-zts" : "", is_debug ? "-debug" : "");
+    int res = asprintf(&full_path, "%s/%s%s/ext/%d/%s%s%s.so", package_path, ddloader_os_path(), ext_dir, module_api, ext_name, is_zts ? "-zts" : "", is_debug ? "-debug" : "");
     if (res == -1) {
         return NULL;
     }
@@ -666,6 +647,11 @@ static bool ddloader_check_deps(const zend_module_dep *deps) {
     return true;
 }
 
+// Whether the injected extension is compiled into the combined ddtrace.so.
+static bool ddloader_is_provided_by_ddtrace(unsigned int ext) {
+    return (ext == EXT_DATADOG_PROFILING && ddtrace_has_profiling) || (ext == EXT_DDAPPSEC && ddtrace_has_appsec);
+}
+
 static void ddloader_unregister_module(const char *name) {
     zend_module_entry *injected = ddloader_zend_hash_str_find_ptr(php_api_no, &module_registry, name, strlen(name));
     if (!injected) {
@@ -699,6 +685,16 @@ static PHP_MINIT_FUNCTION(ddloader_injected_extension_minit) {
         return SUCCESS;
     }
 
+    // ddtrace with AppSec aborts PHP startup next to ddappsec. The loader does
+    // not inject ddappsec then, but a legacy one can be loaded without ddtrace.
+    if (strcmp(config->ext_name, "ddtrace") == 0 && ddtrace_has_appsec
+        && ddloader_zend_hash_str_find_ptr(php_api_no, &module_registry, ZEND_STRL("ddappsec"))) {
+        TELEMETRY(REASON_INCOMPATIBLE_RUNTIME, config, NULL, "Legacy extension 'ddappsec' is loaded, which conflicts with '%s', unregister the injected extension", config->ext_name);
+        ddloader_unregister_module(config->tmp_name);
+
+        return SUCCESS;
+    }
+
     LOG(config, INFO, "Extension '%s' is not loaded, checking its dependencies", config->ext_name);
 
     // Normally done by zend_startup_module_ex, but we temporarily replaced these to skip potential errors. Check it ourselves here.
@@ -718,10 +714,21 @@ static PHP_MINIT_FUNCTION(ddloader_injected_extension_minit) {
     zend_string *old_name = ddloader_zend_string_init(php_api_no, config->tmp_name, strlen(config->tmp_name), 1);
     Bucket *bucket = (Bucket *)zend_hash_find(&module_registry, old_name);
     ddloader_zend_string_release(php_api_no, old_name);
+    if (!bucket) {
+        TELEMETRY(REASON_ERROR, config, "injected_ext_not_found", "Extension '%s' not found in the module registry", config->tmp_name);
+        return SUCCESS;
+    }
 
+    /**
+     * The new key must be a *permanent interned* string, exactly like the ones zend_register_module_ex() creates for every other module.
+     * Opcache moves every module_registry key into its shared memory interned string buffer at the end of php_module_startup(), and maps them back out again at the start of php_module_shutdown() by looking each one up in the permanent interned string table.
+     */
     zend_string *new_name = ddloader_zend_string_init(php_api_no, config->ext_name, strlen(config->ext_name), 1);
+    new_name = ddloader_zend_new_interned_string(php_api_no, new_name);
     ddloader_zend_hash_set_bucket_key(php_api_no, &module_registry, bucket, new_name);
-    ddloader_zend_string_release(php_api_no, new_name);
+    if (!ddloader_zstr_is_interned(php_api_no, new_name)) {
+        ddloader_zend_string_release(php_api_no, new_name);
+    }
 
     module = ddloader_zend_hash_str_find_ptr(php_api_no, &module_registry, config->ext_name, strlen(config->ext_name));
     if (!module) {
@@ -752,7 +759,65 @@ static PHP_MINIT_FUNCTION(ddloader_injected_extension_minit) {
         TELEMETRY(REASON_COMPLETE, config, NULL, "Application instrumentation bootstrapping complete ('%s')", config->ext_name)
     }
 
+    if (strcmp(config->ext_name, "ddtrace") == 0) {
+        for (unsigned int i = 0; i < EXT_COUNT; ++i) {
+            if (ddloader_is_provided_by_ddtrace(i)) {
+                injected_ext *product = &ddloader_injected_ext_config[i];
+                product->injection_success = config->injection_success;
+                product->injection_error = config->injection_error;
+                product->version = config->version;
+            }
+        }
+    }
+
     return ret;
+}
+
+// Revert in-place patching so that nothing leaks across MSHUTDOWN -> MINIT with e.g. apache reload
+static void ddloader_restore_so_module_entry(injected_ext *config) {
+    zend_module_entry *module_entry = config->so_module_entry;
+    if (!module_entry) {
+        return;
+    }
+
+    module_entry->name = config->orig_module_name;
+    module_entry->module_startup_func = config->orig_module_startup_func;
+    module_entry->deps = config->orig_module_deps;
+    module_entry->functions = config->orig_module_functions;
+
+    config->so_module_entry = NULL;
+    config->orig_module_name = NULL;
+    config->orig_module_startup_func = NULL;
+    config->orig_module_deps = NULL;
+    config->orig_module_functions = NULL;
+}
+
+// Packages mark products compiled into ddtrace.so with an empty
+// trace/ext/<api>/.ddtrace[-zts].<product> file next to it.
+static bool ddloader_combined_product_available(const char *product, unsigned int api_no, bool is_zts, bool is_debug) {
+    if (is_debug) {
+        return false;
+    }
+
+    char *marker = NULL;
+    const char *zts_suffix = is_zts ? "-zts" : "";
+    if (asprintf(&marker, "%s/%strace/ext/%u/.ddtrace%s.%s", package_path, ddloader_os_path(), api_no,
+                 zts_suffix, product) == -1) {
+        return false;
+    }
+    bool available = access(marker, F_OK) == 0;
+    free(marker);
+    if (available) {
+        return true;
+    }
+
+    if (asprintf(&marker, "%s/trace/ext/%u/.ddtrace%s.%s", package_path, api_no,
+                 zts_suffix, product) == -1) {
+        return false;
+    }
+    available = access(marker, F_OK) == 0;
+    free(marker);
+    return available;
 }
 
 static int ddloader_load_extension(unsigned int php_api_no, char *module_build_id, bool is_zts, bool is_debug, injected_ext *config) {
@@ -817,6 +882,8 @@ static int ddloader_load_extension(unsigned int php_api_no, char *module_build_i
      * our injected extension will be started up after the real one (if it's loaded!), and finally we
      * wrap the MINIT function to perform our checks there.
      */
+    config->so_module_entry = module_entry;
+    config->orig_module_name = module_entry->name;
     module_entry->name = config->tmp_name;
 
     config->orig_module_startup_func = module_entry->module_startup_func;
@@ -849,6 +916,7 @@ static int ddloader_load_extension(unsigned int php_api_no, char *module_build_i
 
 abort_and_unload:
     LOG(config, INFO, "Unloading the library");
+    ddloader_restore_so_module_entry(config);
     DL_UNLOAD(handle);
 abort:
     LOG(config, INFO, "Abort the loader");
@@ -878,36 +946,7 @@ static inline void ddloader_configure() {
     package_path = getenv("DD_LOADER_PACKAGE_PATH");
 }
 
-static bool ddloader_libc_check() {
-    bool is_musl;
-    const char *error = dlerror();
-    // gnu_get_libc_version is available since glibc 2.1
-    char *(*get_libc_version)(void) = dlsym(RTLD_DEFAULT, "gnu_get_libc_version");
-    error = dlerror();
-    if (error == NULL && get_libc_version != NULL) {
-        is_musl = false;
-    } else {
-        is_musl = true;
-    }
-
-#if defined(__MUSL__)
-    if (!is_musl) {
-        return false;
-    }
-#else
-    if (is_musl) {
-        return false;
-    }
-#endif
-
-    return true;
-}
-
 static int ddloader_api_no_check(int api_no) {
-    if (!ddloader_libc_check()) {
-        return SUCCESS;
-    }
-
     if (already_done) {
         LOG(NULL, WARN, "dd_library_loader has been loaded multiple times, aborting");
         return SUCCESS;
@@ -916,6 +955,7 @@ static int ddloader_api_no_check(int api_no) {
     // api_no is the Zend extension API number, similar to "420220829"
     // It is an int, but represented as a string, we must remove the first char to get the PHP module API number
     unsigned int module_api_no = api_no % 100000000;
+    runtime_api_no = module_api_no;
     ddloader_configure();
 
     TELEMETRY(REASON_START, NULL, NULL, "Starting injection");
@@ -962,7 +1002,7 @@ static int ddloader_api_no_check(int api_no) {
         zend_register_ini_entries(module_api_no <= PHP_72_VERSION ? (zend_ini_entry_def *) ini_entries_7_0_to_2 : ini_entries, mod->module_number);
     }
 
-    if (api_no > MAX_API_VERSION) {
+    if (api_no > MAX_API_VERSION || module_api_no == 20260924 /* early PHP 8.6 RCs */) {
         if (!force_load) {
             TELEMETRY(REASON_INCOMPATIBLE_RUNTIME, NULL, NULL, "Found incompatible runtime (api no: %d). Supported runtimes: PHP " MIN_PHP_VERSION " to " MAX_PHP_VERSION, api_no);
             return SUCCESS;
@@ -978,7 +1018,7 @@ static int ddloader_api_no_check(int api_no) {
 
 static int ddloader_build_id_check(const char *build_id) {
     // Guardrail
-    if (!ddloader_libc_check() || !php_api_no || already_done) {
+    if (!php_api_no || already_done) {
         return SUCCESS;
     }
 
@@ -1002,8 +1042,21 @@ static int ddloader_build_id_check(const char *build_id) {
         return SUCCESS;
     }
 
-    // Load the extensions declared in ddloader_injected_ext_config
+    ddtrace_has_profiling = ddloader_combined_product_available("profiling", php_api_no, is_zts, is_debug);
+    ddtrace_has_appsec = ddloader_combined_product_available("appsec", php_api_no, is_zts, is_debug);
+
+    // Load the extensions declared in ddloader_injected_ext_config. Combined
+    // ddtrace owns profiling and AppSec, so it must not load the standalone
+    // profiler or ddappsec too.
     for (unsigned int i = 0; i < sizeof(ddloader_injected_ext_config) / sizeof(ddloader_injected_ext_config[0]); ++i) {
+        if (ddloader_is_provided_by_ddtrace(i)) {
+            injected_ext *product = &ddloader_injected_ext_config[i];
+            injected_ext *ddtrace = &ddloader_injected_ext_config[EXT_DDTRACE];
+            product->version = ddtrace->version;
+            safe_str_append(product->extra_config, sizeof(product->extra_config),
+                            "provided by combined ddtrace");
+            continue;
+        }
         ddloader_load_extension(php_api_no, module_build_id, is_zts, is_debug, &ddloader_injected_ext_config[i]);
     }
 
@@ -1025,6 +1078,8 @@ static void ddloader_zend_extension_shutdown(zend_extension *ext) {
         // were loaded. So the callbacks for ddtrace/appsec/profiling will run
         // AFTER this callback.
         injected_ext *ext_config = &ddloader_injected_ext_config[i];
+        ddloader_restore_so_module_entry(ext_config);
+
         if (ext_config->so_handle) {
             zend_extension *zend_ext = zend_get_extension(ext_config->ext_name);
             if (zend_ext) {
@@ -1046,6 +1101,8 @@ static void ddloader_zend_extension_shutdown(zend_extension *ext) {
         DL_UNLOAD(libdatadog_php_handle);
         libdatadog_php_handle = NULL;
     }
+    ddtrace_has_profiling = false;
+    ddtrace_has_appsec = false;
 
     injection_forced = false;
     ddtrace_disabled_by_incompatible_runtime = false;

@@ -259,7 +259,7 @@ trait CommonTests {
             assert resp.statusCode() == 200
             def content = resp.body().text
             assert content.contains('module_ddtrace')
-            assert content.contains('module_ddappsec')
+            assert content.contains('Application Security')
         }
 
         Span span = trace.first()
@@ -765,7 +765,7 @@ trait CommonTests {
     void 'module does not have STATIC_TLS flag'() {
         Container.ExecResult res = container.execInContainer(
                 'bash', '-c',
-                '''! { readelf -d "$(DD_TRACE_CLI_ENABLED=0 php -r 'echo ini_get("extension_dir");')"/ddappsec.so | grep STATIC_TLS; }''')
+                '''! { readelf -d "$(DD_TRACE_CLI_ENABLED=0 php -r 'foreach (file("/proc/self/maps") as $l) { if (strpos($l, "ddtrace.so")) { echo trim(substr($l, strrpos($l, " "))); break; } }')" | grep STATIC_TLS; }''')
         if (res.exitCode != 0) {
             throw new AssertionError("Module has STATIC_TLS flag: $res.stdout")
         }
@@ -883,30 +883,5 @@ trait CommonTests {
         assert span.meta."http.useragent" == "TraceTagging/v4"
         assert span.metrics."_dd.appsec.trace.integer" == 1729
         assert span.meta."_dd.appsec.trace.agent" == "TraceTagging/v4"
-    }
-
-    @Test
-    void 'helper runtime matches configured helper'() {
-        def trace = container.traceFromRequest('/phpinfo.php') { HttpResponse<InputStream> resp ->
-            assert resp.statusCode() == 200
-            def content = resp.body().text
-
-            if (TestParams.usesHelperRust()) {
-                assert content.contains('Yes (Rust)') :
-                    "All supported PHP versions should use Rust helper by default"
-            } else {
-                assert content.contains('Yes (C++)') :
-                    "C++ helper opt-out should disable Rust helper redirection"
-            }
-        }
-
-        Span span = trace.first()
-        if (TestParams.usesHelperRust()) {
-            assert span.meta."_dd.appsec.helper_runtime" == 'rust' :
-                "All supported PHP versions should report helper_runtime=rust in span"
-        } else {
-            assert span.meta."_dd.appsec.helper_runtime" == null :
-                "C++ helper should not set helper_runtime span tag"
-        }
     }
 }

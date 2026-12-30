@@ -1,4 +1,4 @@
-use crate::zend::sapi_request_info;
+use crate::profiling::zend::sapi_request_info;
 use log::warn;
 use std::borrow::Cow;
 use std::ffi::{CStr, OsStr};
@@ -50,7 +50,7 @@ impl Sapi {
              */
             Sapi::Cli => {
                 if sapi_request_info.argc > 0 && !sapi_request_info.argv.is_null() {
-                    // Safety: It's not null; the VM should do the rest.
+                    // SAFETY: It's not null; the VM should do the rest.
                     let cstr = unsafe { CStr::from_ptr(*sapi_request_info.argv) };
                     let bytes = cstr.to_bytes();
                     if !bytes.is_empty() {
@@ -109,7 +109,7 @@ impl Display for Sapi {
 
 #[cfg(test)]
 mod tests {
-    use crate::Sapi;
+    use crate::profiling::Sapi;
 
     #[test]
     fn test_is_recognized_sapi() {

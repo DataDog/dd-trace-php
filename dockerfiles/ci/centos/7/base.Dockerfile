@@ -3,7 +3,7 @@ FROM centos:7
 RUN set -eux; \
 # Fix yum config, as centos 7 is EOL and mirrorlist.centos.org does not resolve anymore
 # https://serverfault.com/a/1161847
-    sed -i s/mirror.centos.org/vault.centos.org/g /etc/yum.repos.d/*.repo; \
+    sed -i 's|http://mirror.centos.org|https://depot-read-api-bzl.us1.ddbuild.io/vault.centos.org|g' /etc/yum.repos.d/*.repo; \
     sed -i s/^#.*baseurl=http/baseurl=http/g /etc/yum.repos.d/*.repo; \
     sed -i s/^mirrorlist=http/#mirrorlist=http/g /etc/yum.repos.d/*.repo; \
     echo 'ip_resolve = IPv4' >>/etc/yum.conf; \
@@ -15,13 +15,16 @@ RUN set -eux; \
         centos-release-scl \
         curl \
         environment-modules \
+        file \
         gcc \
         gcc-c++ \
         git \
+        gmp-devel \
         help2man \
         libcurl-devel \
         libedit-devel \
         make \
+        mpfr-devel \
         openssl-devel \
 # data dumper needed for autoconf, apparently
         perl-Data-Dumper \
@@ -31,12 +34,26 @@ RUN set -eux; \
         vim \
         xz; \
 # package centos-release-scl installs new yum repos, we must fix them too
-    sed -i s/mirror.centos.org/buildlogs.centos.org/g /etc/yum.repos.d/CentOS-SCLo-*.repo; \
+    sed -i 's|http://mirror.centos.org|https://depot-read-api-bzl.us1.ddbuild.io/buildlogs.centos.org|g' /etc/yum.repos.d/CentOS-SCLo-*.repo; \
     sed -i s/^#.*baseurl=http/baseurl=http/g /etc/yum.repos.d/CentOS-SCLo-*.repo; \
     sed -i s/^mirrorlist=http/#mirrorlist=http/g /etc/yum.repos.d/CentOS-SCLo-*.repo; \
     yum update nss nss-util nss-sysinit nss-tools; \
     yum install -y --nogpgcheck devtoolset-7; \
     yum clean all;
+
+# EOL RHEL-family base, no fixed ca-certificates package: blacklist the distrusted
+# eMudhra "emSign ECC Root CA - G3" / "AAA Certificate Services" roots through
+# /etc/pki/ca-trust/source/blacklist, which survives a ca-certificates reinstall,
+# re-extract every derived store, and fail the build if either root is left.
+RUN set -eux; \
+    awk '/^# / { label = substr($0, 3) } \
+         /BEGIN CERTIFICATE/ { keep = (label ~ /^(AAA Certificate Services|Comodo AAA Services root|emSign ECC Root CA - G3)$/); n += keep } \
+         keep { f = "/etc/pki/ca-trust/source/blacklist/emudhra-" n ".pem"; print > f } \
+         /END CERTIFICATE/ { keep = 0 }' /etc/pki/tls/certs/ca-bundle.crt; \
+    test "$(ls /etc/pki/ca-trust/source/blacklist/emudhra-*.pem | wc -l)" -ge 2; \
+    update-ca-trust extract; \
+    ! grep -E '^# (AAA Certificate Services|Comodo AAA Services root|emSign ECC Root CA - G3)$' /etc/pki/tls/certs/ca-bundle.crt; \
+    test "$(readlink -f /usr/lib64/libnssckbi.so)" = /usr/lib64/pkcs11/p11-kit-trust.so
 
 ENV SRC_DIR=/usr/local/src
 
@@ -194,11 +211,11 @@ RUN source scl_source enable devtoolset-7; set -ex; \
 ENV PKG_CONFIG_PATH="${PKG_CONFIG_PATH}:/usr/local/lib/pkgconfig:/usr/local/lib64/pkgconfig:/usr/local/openssl/lib/pkgconfig:/usr/local/zlib/lib/pkgconfig:/usr/local/curl/lib/pkgconfig:/usr/local/sqlite3/lib/pkgconfig"
 
 # Caution, takes a very long time! Since we have to build one from source,
-# I picked LLVM 20, which matches Rust 1.87.
+# I picked LLVM 21, which matches Rust 1.91.
 # Ordinarily we leave sources, but LLVM is 2GiB just for the sources...
-# Minimum: libclang. Nice-to-have: full toolchain including linker to play
-# with cross-language link-time optimization. Needs to match rustc -Vv's llvm
-# version.
+# Share LLVM and Clang code between the clang driver, LLD and libclang instead
+# of embedding static LLVM libraries in each executable (saves a lot of size).
+# compiler-rt builtins remain static; libgcc_s still supplies the C++ unwinder.
 RUN yum install -y --nogpgcheck devtoolset-9 \
   && source scl_source enable devtoolset-9 \
   && yum install -y python3 \
@@ -211,24 +228,49 @@ RUN yum install -y --nogpgcheck devtoolset-9 \
   && cd - \
   && rm -fr "${SRC_DIR}/ninja" \
   && cd /usr/local/src \
-  && git clone --depth 1 -b release/20.x https://github.com/llvm/llvm-project.git \
+  && git clone --depth 1 -b release/21.x https://github.com/llvm/llvm-project.git \
   && mkdir -vp llvm-project/build \
   && cd llvm-project/build \
-  && cmake -G Ninja -DLLVM_ENABLE_PROJECTS="clang;lld" -DLLVM_TARGETS_TO_BUILD=host -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DLLVM_INCLUDE_TESTS=OFF -DLLVM_ENABLE_BINDINGS=OFF -DLLVM_INSTALL_TOOLCHAIN_ONLY=ON ../llvm \
+  && cmake -G Ninja -DLLVM_ENABLE_PROJECTS="clang;lld" -DLLVM_ENABLE_RUNTIMES=compiler-rt -DLLVM_BUILD_LLVM_DYLIB=ON -DLLVM_LINK_LLVM_DYLIB=ON -DCLANG_BUILD_CLANG_DYLIB=ON -DCLANG_LINK_CLANG_DYLIB=ON -DLLVM_TARGETS_TO_BUILD=host -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON -DCOMPILER_RT_ENABLE_PER_TARGET_RUNTIME_DIR=ON -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON -DCOMPILER_RT_BUILD_SANITIZERS=OFF -DCOMPILER_RT_BUILD_PROFILE=OFF -DCOMPILER_RT_BUILD_LIBFUZZER=OFF -DCOMPILER_RT_BUILD_XRAY=OFF -DCMAKE_BUILD_TYPE=MinSizeRel -DCMAKE_INSTALL_PREFIX=/usr/local -DLLVM_INCLUDE_TESTS=OFF -DLLVM_ENABLE_BINDINGS=OFF -DLLVM_INSTALL_TOOLCHAIN_ONLY=ON ../llvm \
   && cmake --build . --parallel $(nproc) --target "install/strip" \
+  && ldconfig \
+  && cmake --build . --parallel $(nproc) --target install-runtimes \
+  && resource_dir="$(/usr/local/bin/clang --print-resource-dir)/lib" \
+  && target="$(/usr/local/bin/clang -dumpmachine)" \
+  && if [ ! -s "$resource_dir/$target/libclang_rt.builtins.a" ]; then \
+       test -s "$resource_dir/linux/libclang_rt.builtins-$(uname -m).a"; \
+       mkdir -p "$resource_dir/$target"; \
+       ln -s "../linux/libclang_rt.builtins-$(uname -m).a" "$resource_dir/$target/libclang_rt.builtins.a"; \
+     fi \
+  && test -s "$resource_dir/$target/libclang_rt.builtins.a" \
+  && printf 'int main(void) { return 0; }\n' | /usr/local/bin/clang -x c - -rtlib=compiler-rt -fuse-ld=lld -o /tmp/compiler-rt-smoke \
+  && /tmp/compiler-rt-smoke && rm /tmp/compiler-rt-smoke \
   && rm -f /usr/local/lib/libclang*.a /usr/local/lib/libLLVM*.a \
   && rm -rf /usr/local/include/llvm /usr/local/include/clang \
   && rm -rf /usr/local/lib/cmake/llvm /usr/local/lib/cmake/clang /usr/local/lib/cmake/lld \
   && cd - \
   && rm -fr llvm-project \
+  && GDB_VERSION="17.2" \
+  && GDB_SHA256="cb891b9a9f554cac972eea5368176b240640ae90b681aae84bf873a9501f0063" \
+  && cd /tmp \
+  && curl -fsSL --retry 5 --retry-delay 2 -O "https://mirrors.kernel.org/sourceware/gdb/releases/gdb-${GDB_VERSION}.tar.gz" \
+  && echo "${GDB_SHA256}  gdb-${GDB_VERSION}.tar.gz" | sha256sum -c - \
+  && mkdir gdb && cd gdb \
+  && tar -xf "../gdb-${GDB_VERSION}.tar.gz" --strip-components=1 \
+  && ./configure --disable-sim --disable-gdbserver --disable-tui \
+  && make -j "$(nproc)" \
+  && make install \
+  && ln -sf /usr/local/bin/gdb /opt/rh/devtoolset-7/root/usr/bin/gdb \
+  && cd / && rm -rf /tmp/gdb "/tmp/gdb-${GDB_VERSION}.tar.gz" \
   && yum remove -y python3 'devtoolset-9*' \
-  && yum clean all
+  && yum clean all \
+  && mkdir -p /var/crash && chmod 1777 /var/crash
 
 
 # rust sha256sum generated locally after verifying it with sha256
-ARG RUST_VERSION="1.87.0"
-ARG RUST_SHA256_ARM="2c66e31d774a0dcd4422db74584ebc6362ff3ae90c452caff9d2fb912c821e8d"
-ARG RUST_SHA256_X86="1f6f18ce19387c42968a474cf175e67f99280614ded9c752d5d2e37af3204bcd"
+ARG RUST_VERSION="1.91.1"
+ARG RUST_SHA256_ARM="50213385f288b8760b2efd54ac066ef9a76475e778cbe3b0fcbd3f898fc00674"
+ARG RUST_SHA256_X86="1c955c040dd087e4751d15588ddec288b4208bea16f8ec5046c164877e55fff7"
 # Mount a cache into /rust/cargo if you want to pre-fetch packages or something
 ENV CARGO_HOME=/rust/cargo
 ENV RUSTUP_HOME=/rust/rustup

@@ -8,8 +8,6 @@
 #include <ext/standard/info.h>
 #include <php.h>
 
-// for open(2)
-#include <dlfcn.h>
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -19,16 +17,16 @@
 #include <stdatomic.h>
 
 #include "backtrace.h"
+#include "body_parser.h"
 #include "commands/client_init.h"
 #include "commands/request_exec.h"
 #include "commands_ctx.h"
 #include "commands_helpers.h"
-#include "compatibility.h"
 #include "configuration.h"
 #include "ddappsec.h"
+#include "ddappsec_api.h"
 #include "ddappsec_arginfo.h"
 #include "dddefs.h"
-#include "ddtrace.h"
 #include "duration_acc.h"
 #include "entity_body.h"
 #include "helper_process.h"
@@ -36,14 +34,14 @@
 #include "logging.h"
 #include "msgpack_helpers.h"
 #include "network.h"
-#include "php_compat.h"
 #include "php_objects.h"
 #include "request_abort.h"
 #include "request_lifecycle.h"
 #include "tags.h"
 #include "telemetry.h"
+#include "tracer_bridge.h"
 #include "user_tracking.h"
-#include "version.h"
+#include <ext/compatibility.h>
 
 #include <json/json.h>
 #include <zend_string.h>
@@ -57,163 +55,49 @@ static void _check_enabled(void);
 static void _register_testing_objects(void);
 #endif
 
-static PHP_MINIT_FUNCTION(ddappsec);
-static PHP_MSHUTDOWN_FUNCTION(ddappsec);
-static PHP_RINIT_FUNCTION(ddappsec);
-static PHP_RSHUTDOWN_FUNCTION(ddappsec);
-static PHP_MINFO_FUNCTION(ddappsec);
-static PHP_GINIT_FUNCTION(ddappsec);
-static PHP_GSHUTDOWN_FUNCTION(ddappsec);
-static int ddappsec_startup(zend_extension *extension);
-#if PHP_VERSION_ID < 80000
-int _post_deactivate(void);
-#else
-zend_result _post_deactivate(void);
-#endif
-
-ZEND_DECLARE_MODULE_GLOBALS(ddappsec)
-
-// clang-format off
-static const  zend_module_dep _ddappsec_deps[] = {
-    ZEND_MOD_OPTIONAL("ddtrace")
-    ZEND_MOD_REQUIRED("json")
-    ZEND_MOD_END
-};
-
-static zend_module_entry ddappsec_module_entry = {
-    STANDARD_MODULE_HEADER_EX,
-    NULL,
-    _ddappsec_deps,
-    PHP_DDAPPSEC_EXTNAME,
-    NULL,
-    PHP_MINIT(ddappsec),
-    PHP_MSHUTDOWN(ddappsec),
-    PHP_RINIT(ddappsec),
-    PHP_RSHUTDOWN(ddappsec),
-    PHP_MINFO(ddappsec),
-    PHP_DDAPPSEC_VERSION,
-    PHP_MODULE_GLOBALS(ddappsec),
-    PHP_GINIT(ddappsec),
-    PHP_GSHUTDOWN(ddappsec),
-    _post_deactivate,
-    STANDARD_MODULE_PROPERTIES_EX
-};
-
-static zend_extension ddappsec_extension_entry = {
-    PHP_DDAPPSEC_EXTNAME,
-    PHP_DDAPPSEC_VERSION,
-    "Datadog",
-    "https://github.com/DataDog/dd-trace-php",
-    "Copyright Datadog",
-    ddappsec_startup,
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    NULL,
-    STANDARD_ZEND_EXTENSION_PROPERTIES};
-// clang-format on
-
-ZEND_GET_MODULE(ddappsec)
-
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-static void ddappsec_sort_modules(void *base, size_t count, size_t siz,
-    compare_func_t compare, swap_func_t swp)
+void dd_appsec_ginit(ddappsec_globals *globals)
 {
-    UNUSED(siz);
-    UNUSED(compare);
-    UNUSED(swp);
-
-    // Reorder ddappsec to ensure it's always after ddtrace
-    for (Bucket *module = base, *end = module + count, *ddappsec_module = NULL;
-        module < end; ++module) {
-        zend_module_entry *m = (zend_module_entry *)Z_PTR(module->val);
-        if (m->name == ddappsec_module_entry.name) {
-            ddappsec_module = module;
-            continue;
-        }
-        if (ddappsec_module && strcmp(m->name, "ddtrace") == 0) {
-            Bucket tmp = *ddappsec_module;
-            *ddappsec_module = *module;
-            *module = tmp;
-            break;
-        }
-    }
-}
-
-static int ddappsec_startup(zend_extension *extension)
-{
-    UNUSED(extension);
-
-    zend_hash_sort_ex(&module_registry, ddappsec_sort_modules, NULL, 0);
-
-    dd_request_abort_zend_ext_startup();
-
-    return SUCCESS;
-}
-
-// GINIT/GSHUTDOWN run before/after MINIT/MSHUTDOWN
-static PHP_GINIT_FUNCTION(ddappsec)
-{
-#if defined(ZTS)
-    TSRMLS_CACHE = tsrm_get_ls_cache();
-#endif
-
+    // Don't log here; the logging subsystem is only initialized in MINIT, and
+    // then fully initialized in the first RINIT.
+    memset(globals, '\0', sizeof(*globals)); // NOLINT
+    globals->to_be_configured = true;
 #if ZTS
     atomic_fetch_add(&_thread_count, 1);
+    // GSHUTDOWN may run on another thread, which then needs this thread's
+    // storage to reach its sidecar transport.
+    globals->ts_ls_cache = tsrm_get_ls_cache();
 #endif
-
-    memset(ddappsec_globals, '\0', sizeof(*ddappsec_globals)); // NOLINT
-    ddappsec_globals->to_be_configured = true;
 }
 
-static PHP_GSHUTDOWN_FUNCTION(ddappsec)
+void dd_appsec_gshutdown(ddappsec_globals *globals)
 {
-    dd_entity_body_gshutdown();
-    dd_helper_gshutdown();
+    dd_entity_body_gshutdown(globals);
+    dd_telemetry_gshutdown(globals);
+    dd_helper_gshutdown(globals);
+
+    mlog_g(dd_log_debug, "Finished GSHUTDOWN actions (thread %" PRIxPTR ")",
+        (uintptr_t)pthread_self());
+
     // delay log shutdown until the last possible moment, so that TSRM
     // destructors can run with logging
 #if ZTS
-    int prev = atomic_fetch_add(&_thread_count, -1);
-    if (prev == 1) {
+    if (atomic_fetch_add(&_thread_count, -1) == 1) {
         dd_log_shutdown();
-        zai_config_mshutdown();
-        zai_json_shutdown_bindings();
     }
 #else
     dd_log_shutdown();
-    zai_config_mshutdown();
-    zai_json_shutdown_bindings();
 #endif
-
-    memset(ddappsec_globals, '\0', sizeof(*ddappsec_globals)); // NOLINT
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-static PHP_MINIT_FUNCTION(ddappsec)
+void dd_appsec_minit_before_config(void) { dd_log_startup_before_cfg(); }
+
+void dd_appsec_minit(int module_number)
 {
-    UNUSED(type);
-
-    zend_module_entry *mod_ptr = zend_hash_str_find_ptr(&module_registry,
-        PHP_DDAPPSEC_EXTNAME, sizeof(PHP_DDAPPSEC_EXTNAME) - 1);
-    zend_register_extension(&ddappsec_extension_entry, mod_ptr->handle);
-    mod_ptr->handle = NULL;
-
     dd_phpobj_startup(module_number);
-
-    dd_log_startup_before_cfg();
-
-    if (!dd_config_minit(module_number)) {
-        return FAILURE;
-    }
+    dd_log_startup_after_cfg();
+    dd_config_minit();
 
     dd_phpobj_reg_funcs(ext_functions);
-
 #ifdef TESTING
     _register_testing_objects();
 #endif
@@ -226,42 +110,31 @@ static PHP_MINIT_FUNCTION(ddappsec)
     dd_tags_startup();
     dd_duration_startup();
     dd_ip_extraction_startup();
+    dd_body_parser_startup();
     dd_entity_body_startup();
     dd_backtrace_startup();
     dd_msgpack_helpers_startup();
     dd_telemetry_startup();
-
-    return SUCCESS;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-static PHP_MSHUTDOWN_FUNCTION(ddappsec)
+void dd_appsec_mshutdown(void)
 {
-    UNUSED(type);
-    UNUSED(module_number);
+    // Say goodbye to the helper while the sidecar connection still exists.
+    dd_helper_mshutdown();
 
-    // no other thread is running now. reset config to global config only.
-    runtime_config_first_init = false;
-
-    dd_telemetry_mshutdown();
     dd_duration_shutdown();
     dd_tags_shutdown();
     dd_request_abort_shutdown();
-    dd_user_tracking_shutdown();
-    dd_trace_shutdown();
     dd_helper_shutdown();
 
-    dd_phpobj_shutdown();
-    dd_entity_body_shutdown();
-
-    return SUCCESS;
+    // The configuration is about to be destroyed; logging from GSHUTDOWN must
+    // not read it anymore.
+    dd_log_detach_cfg();
 }
 
-static void _rinit_once(void)
-{
-    dd_config_first_rinit();
-    _check_enabled();
-}
+void dd_appsec_zend_startup(void) { dd_request_abort_zend_ext_startup(); }
+
+static void _rinit_once(void) { _check_enabled(); }
 
 void dd_appsec_rinit_once(void)
 {
@@ -269,25 +142,19 @@ void dd_appsec_rinit_once(void)
     pthread_once(&_rinit_once_control, _rinit_once);
 }
 
-// NOLINTNEXTLINE
-static PHP_RINIT_FUNCTION(ddappsec)
+void dd_appsec_rinit(void)
 {
-    UNUSED(type);
-    UNUSED(module_number);
-
     // Safety precaution
     DDAPPSEC_G(during_request_shutdown) = false;
 
     dd_appsec_rinit_once();
-    zai_config_rinit();
     _check_enabled();
 
     if (DDAPPSEC_G(enabled) == APPSEC_FULLY_DISABLED) {
-        return SUCCESS;
+        return;
     }
     DDAPPSEC_G(skip_rshutdown) = false;
     dd_msgpack_helpers_rinit();
-    dd_trace_rinit();
 
     // Waf calls happen here. Not many rinits should go after this line.
     dd_req_lifecycle_rinit(false);
@@ -300,35 +167,20 @@ static PHP_RINIT_FUNCTION(ddappsec)
             }
         }
     }
-
-    return SUCCESS;
 }
 
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-static PHP_RSHUTDOWN_FUNCTION(ddappsec)
+void dd_appsec_rshutdown_hook(void)
 {
-    UNUSED(type);
-    UNUSED(module_number);
-
-    DDAPPSEC_G(during_request_shutdown) = true;
-
-    ZEND_RESULT_CODE result = SUCCESS;
-
     // Here now we have to disconnect from the helper in all the cases but when
     // disabled by config
-    if (DDAPPSEC_G(enabled) == APPSEC_FULLY_DISABLED) {
-        goto exit;
+    if (DDAPPSEC_G(enabled) == APPSEC_FULLY_DISABLED ||
+        DDAPPSEC_G(skip_rshutdown)) {
+        return;
     }
 
-    if (DDAPPSEC_G(skip_rshutdown)) {
-        goto exit;
-    }
-
-    result = dd_appsec_rshutdown(false);
-
-exit:
+    DDAPPSEC_G(during_request_shutdown) = true;
+    dd_appsec_rshutdown(false);
     DDAPPSEC_G(during_request_shutdown) = false;
-    return result;
 }
 
 int dd_appsec_rshutdown(bool ignore_verdict)
@@ -337,59 +189,20 @@ int dd_appsec_rshutdown(bool ignore_verdict)
     return SUCCESS;
 }
 
-#if PHP_VERSION_ID < 80000
-int _post_deactivate(void)
-#else
-zend_result _post_deactivate(void)
-#endif
+void dd_appsec_minfo(void)
 {
-    // zai config may be accessed indirectly via other modules RSHUTDOWN, so
-    // delay this until the last possible time
-    zai_config_rshutdown();
-    return SUCCESS;
-}
-
-static PHP_MINFO_FUNCTION(ddappsec)
-{
-    php_info_print_box_start(0);
-    PUTS("Datadog PHP AppSec extension");
-    PUTS(!sapi_module.phpinfo_as_text ? "<br>" : "\n");
-    PUTS("(c) Datadog 2021\n");
-    php_info_print_box_end();
-
     php_info_print_table_start();
+    php_info_print_table_header(2, "Application Security", "");
     php_info_print_table_row(2, "State managed by remote config",
         DDAPPSEC_G(enabled) == APPSEC_ENABLED_VIA_REMCFG ? "Yes" : "No");
     php_info_print_table_row(2, "Current state",
         DDAPPSEC_G(active)             ? "Enabled"
         : DDAPPSEC_G(to_be_configured) ? "Not configured"
                                        : "Disabled");
-    php_info_print_table_row(2, "Version", PHP_DDAPPSEC_VERSION);
-    const char *connected_str;
-    if (!dd_helper_mgr_cur_conn()) {
-        connected_str = "No";
-    } else {
-        switch (dd_helper_get_runtime()) {
-        case HELPER_RUNTIME_RUST:
-            connected_str = "Yes (Rust)";
-            break;
-        case HELPER_RUNTIME_CPP:
-            connected_str = "Yes (C++)";
-            break;
-        default:
-            connected_str = "Yes";
-            break;
-        }
-    }
-    php_info_print_table_row(2, "Connected to helper?", connected_str);
+    php_info_print_table_row(
+        2, "Connected to helper?", dd_helper_mgr_cur_conn() ? "Yes" : "No");
     php_info_print_table_end();
-
-    DISPLAY_INI_ENTRIES();
 }
-
-#ifdef ZTS
-__thread void *unspecnull TSRMLS_CACHE = NULL;
-#endif
 
 static void _check_enabled(void)
 {
@@ -397,7 +210,8 @@ static void _check_enabled(void)
         return;
     }
 
-    if ((!get_global_DD_APPSEC_TESTING() && !dd_trace_enabled()) ||
+    if (datadog_disable == 1 ||
+        (!get_global_DD_APPSEC_TESTING() && !dd_trace_enabled()) ||
         (strcmp(sapi_module.name, "cli") != 0 && sapi_module.phpinfo_as_text)) {
         DDAPPSEC_G(enabled) = APPSEC_FULLY_DISABLED;
         DDAPPSEC_G(active) = false;
@@ -434,6 +248,16 @@ static PHP_FUNCTION(datadog_appsec_testing_rinit)
 
     mlog(dd_log_debug, "Running rinit actions");
     dd_req_lifecycle_rinit(true);
+    RETURN_TRUE;
+}
+
+static PHP_FUNCTION(datadog_appsec_testing_req_lifecycle_rinit)
+{
+    if (zend_parse_parameters_none() == FAILURE) {
+        RETURN_FALSE;
+    }
+
+    dd_req_lifecycle_rinit(false);
     RETURN_TRUE;
 }
 
@@ -560,7 +384,11 @@ static PHP_FUNCTION(datadog_appsec_testing_send_invalid_command)
     if (res == dd_success) {
         RETURN_TRUE;
     } else {
-        dd_helper_close_conn();
+        char *error = NULL;
+        size_t error_len = spprintf(&error, 0,
+            "Failed to send invalid command: %s", dd_result_to_string(res));
+        dd_helper_close_conn(res == dd_helper_say_goobye, error, error_len);
+        efree(error);
         RETURN_FALSE;
     }
 }
@@ -573,12 +401,6 @@ PHP_FUNCTION(datadog_appsec_push_addresses)
         RETURN_FALSE;
     }
 
-    if (!dd_req_lifecycle_is_active()) {
-        mlog_g(dd_log_info,
-            "Not running inside a tracked request; skipping push_addresses");
-        RETURN_FALSE;
-    }
-
     zval *addresses;
     zend_string *rasp_rule = NULL;
     zend_string *rule_variant = NULL;
@@ -587,9 +409,19 @@ PHP_FUNCTION(datadog_appsec_push_addresses)
         RETURN_FALSE;
     }
 
-    if (rasp_rule && ZSTR_LEN(rasp_rule) > 0 &&
-        !get_global_DD_APPSEC_RASP_ENABLED()) {
+    bool is_rasp = rasp_rule != NULL && ZSTR_LEN(rasp_rule) > 0;
+
+    if (is_rasp && !get_global_DD_APPSEC_RASP_ENABLED()) {
         mlog(dd_log_debug, "RASP is not enabled; skipping push_addresses");
+        RETURN_FALSE;
+    }
+
+    if (!dd_req_lifecycle_is_active()) {
+        mlog_g(dd_log_info,
+            "Not running inside a tracked request; skipping push_addresses");
+        if (is_rasp) {
+            dd_telemetry_add_rasp_rule_skipped(rasp_rule, rule_variant);
+        }
         RETURN_FALSE;
     }
 
@@ -606,7 +438,7 @@ PHP_FUNCTION(datadog_appsec_push_addresses)
     dd_result res =
         dd_request_exec(conn, Z_ARRVAL_P(addresses), &opts, &block_params);
 
-    if (opts.rasp_rule && ZSTR_LEN(opts.rasp_rule) > 0) {
+    if (is_rasp) {
         dd_duration_rasp_ext_account(&start);
     } else {
         dd_duration_waf_ext_account(&start);
@@ -637,6 +469,7 @@ static const zend_function_entry testing_request_control_functions[] = {
 static const zend_function_entry testing_functions[] = {
     ZEND_RAW_FENTRY(DD_TESTING_NS "helper_mgr_acquire_conn", PHP_FN(datadog_appsec_testing_helper_mgr_acquire_conn), void_ret_bool_arginfo, 0, NULL, NULL)
     ZEND_RAW_FENTRY(DD_TESTING_NS "stop_for_debugger", PHP_FN(datadog_appsec_testing_stop_for_debugger), void_ret_bool_arginfo, 0, NULL, NULL)
+    ZEND_RAW_FENTRY(DD_TESTING_NS "req_lifecycle_rinit", PHP_FN(datadog_appsec_testing_req_lifecycle_rinit), void_ret_bool_arginfo, 0, NULL, NULL)
     PHP_FE_END
 };
 static const zend_function_entry testing_invalid_command_functions[] = {

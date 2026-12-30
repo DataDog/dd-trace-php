@@ -14,6 +14,7 @@ $php_versions_to_abi = [
     "8.3" => "20230831",
     "8.4" => "20240924",
     "8.5" => "20250925",
+    "8.6" => "20261112",
 ];
 
 $all_minor_major_targets = array_keys($php_versions_to_abi);
@@ -21,6 +22,10 @@ $all_minor_major_targets = array_keys($php_versions_to_abi);
 $asan_minor_major_targets = array_values(array_filter($all_minor_major_targets, function($v) { return version_compare($v, "7.4", ">="); }));
 $windows_minor_major_targets = array_values(array_filter($all_minor_major_targets, function($v) { return version_compare($v, "7.2", ">="); }));
 $profiler_minor_major_targets = array_values(array_filter($all_minor_major_targets, function($v) { return version_compare($v, "7.1", ">="); }));
+
+// Newest GA PHP release. Jobs that need a released PHP (lint, Configuration Consistency,
+// sidecar uid verify, verify debian) run on it.
+$latest_ga_minor_major = "8.6";
 
 // In GitLab CI we use k8s and have to bind to `127.0.0.1`
 $service_bind_address = "0.0.0.0";
@@ -36,6 +41,7 @@ function unset_dd_runner_env_vars() {
     - unset DD_ENV
     - unset DD_TAGS
     - unset DD_TRACE_REMOVE_INTEGRATION_SERVICE_NAMES_ENABLED
+    - unset DD_ENTITY_ID
 <?php
 }
 
@@ -61,19 +67,24 @@ function windows_git_setup() {
     }
     Pop-Location
     $remaining = Get-ChildItem -Path . -Force -ErrorAction SilentlyContinue
-    if ($remaining) { Write-Host "WARNING: could not remove: $($remaining.Name -join ', ')" }
+    # git init would reuse leftovers (a clone used to refuse them): retry instead.
+    if ($remaining) { Write-Host "ERROR: could not remove: $($remaining.Name -join ', '); exiting 75 so GitLab auto-retries."; exit 75 }
     Write-Host "Cleanup complete."
 
     # PS 5.1 ignores $PSNativeCommandUseErrorActionPreference — use $LASTEXITCODE checks instead.
     $ErrorActionPreference = 'Stop'
 
-    # Manual git clone with proper config
-    Write-Host "Cloning repository..."
+    # Fetch the pipeline commit by SHA: once the branch moves on, a --branch clone no longer contains it.
+    Write-Host "Fetching $env:CI_COMMIT_SHA..."
     git config --global core.longpaths true
     git config --global core.symlinks true
-    git clone --branch $env:CI_COMMIT_REF_NAME $env:CI_REPOSITORY_URL .
+    git init -q .
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    git remote add origin $env:CI_REPOSITORY_URL
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    git fetch --depth 50 origin $env:CI_COMMIT_SHA
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "ERROR: git clone failed (likely transient network); exiting 75 so GitLab auto-retries. Remaining workspace contents:"
+        Write-Host "ERROR: git fetch failed (likely transient network); exiting 75 so GitLab auto-retries. Remaining workspace contents:"
         Get-ChildItem -Force | Select-Object Name
         exit 75
     }
@@ -82,7 +93,7 @@ function windows_git_setup() {
 
     # Initialize submodules
     Write-Host "Initializing submodules..."
-    git submodule update --init --recursive
+    git submodule update --init --recursive -- libdatadog tests/FeatureFlags/ffe-system-test-data appsec/third_party/libddwaf-rust
     if ($LASTEXITCODE -ne 0) { exit 75 }  # transient network (submodule fetch); 75 triggers default retry
     Write-Host "Git setup complete."
 <?php
@@ -113,10 +124,14 @@ register_shutdown_function(function () use ($_libdatadog_sha) {
         return;
     }
 
+    // `|| exit $?` keeps git's 128 (retried) on the centos-7 images, where bash 4.2 turns an errexit status into 1.
+    // The job tag goes first, so it is sent even when the libdatadog fetch or the build fails:
+    // Green CI's job metrics only see job-level tags (tag-job-green-ci-excluded.sh never fails).
     $step  = <<<STEP
+    - .gitlab/tag-job-green-ci-excluded.sh
     - git config --global --add safe.directory "\${CI_PROJECT_DIR}/libdatadog"
-    - (cd libdatadog; git fetch --depth=1 origin "$_libdatadog_sha" 2>/dev/null || git fetch origin "$_libdatadog_sha" 2>&1)
-    - (cd libdatadog; git checkout FETCH_HEAD)
+    - (cd libdatadog && { git fetch --depth=1 origin "$_libdatadog_sha" 2>/dev/null || git fetch origin "$_libdatadog_sha" 2>&1; }) || exit \$?
+    - (cd libdatadog && git checkout FETCH_HEAD) || exit \$?
 STEP;
 
     // Scripts whose presence in a job block means the job compiles Rust from libdatadog.
@@ -126,6 +141,9 @@ STEP;
         'build-tracing.sh',
         'build-tracing-asan.sh',
         'build-profiler.sh',
+        'xlang-lto', // `make -s xlang-lto` and tooling/bin/build-xlang-lto (ThinLTO and SSI combined builds)
+        'build-ssi-combined-alpine.sh',
+        'build-ssi-ddtrace',
     ];
 
     // Split into top-level YAML blocks (each starts at column 0).
@@ -154,8 +172,27 @@ STEP;
         $result .= $block;
     }
 
+    // Green CI counts each child pipeline separately: tag every one, not just the root.
+    $result .= file_get_contents(__DIR__ . '/green-ci-exclude-job.yml');
+
     echo $result;
 });
+
+// The runner only exempts the aliases of a job's own services from the Fabric egress proxy;
+// tests in jobs without them would otherwise get "no healthy upstream" or 403 from it.
+preg_match('(^\.services(.*?)\n(\S|\Z))ms', file_get_contents(__FILE__), $services_block);
+if (!isset($services_block[1])) {
+    fwrite(STDERR, "generate-common.php: could not locate the .services block\n");
+    exit(1);
+}
+preg_match_all('(^ +alias: (\S+)$)m', $services_block[1], $service_aliases);
+define('SERVICE_ALIASES', implode(',', array_unique($service_aliases[1])));
+
+function service_no_proxy() {
+?>
+    - np="${no_proxy:-}${no_proxy:+${NO_PROXY:+,}}${NO_PROXY:-}"; export no_proxy="${np:+$np,}<?= SERVICE_ALIASES ?>" NO_PROXY="${np:+$np,}<?= SERVICE_ALIASES ?>"
+<?php
+}
 
 ?>
 variables:
@@ -206,10 +243,10 @@ foreach ($arch_targets as $arch_target) {
 ?>
 
 .services:
-  test-agent:
-    name: registry.ddbuild.io/images/mirror/dd-apm-test-agent/ddapm-test-agent:v1.22.1
+  test-agent: &test_agent_service
+    name: registry.ddbuild.io/images/mirror/dd-apm-test-agent/ddapm-test-agent:v1.67.0
     alias: test-agent
-    variables:
+    variables: &test_agent_variables
       LOG_LEVEL: DEBUG
       TRACE_LANGUAGE: php
       DD_TRACE_AGENT_URL: http://request-replayer:80
@@ -221,17 +258,28 @@ foreach ($arch_targets as $arch_target) {
       DD_POOL_TRACE_CHECK_FAILURES: true
       DD_DISABLE_ERROR_RESPONSES: true
       SNAPSHOT_REGEX_PLACEHOLDERS: 'path:/\S+/dd-trace-php(?=/),httpbin:(?<=//)httpbin-integration:8080'
-      KUBERNETES_SERVICE_CPU_REQUEST: 1
-      KUBERNETES_SERVICE_CPU_LIMIT: 1
-      KUBERNETES_SERVICE_MEMORY_REQUEST: 512Mi
-      KUBERNETES_SERVICE_MEMORY_LIMIT: 512Mi
+      # The runner applies KUBERNETES_SERVICE_* to every service in the pod and the last definition wins, in an
+      # order that varies between pods. Keep these identical to request-replayer's, or Elasticsearch may end up with
+      # 1 CPU / 512Mi and never start listening.
+      KUBERNETES_SERVICE_CPU_REQUEST: 2
+      KUBERNETES_SERVICE_CPU_LIMIT: 2
+      KUBERNETES_SERVICE_MEMORY_REQUEST: 1Gi
+      KUBERNETES_SERVICE_MEMORY_LIMIT: 1Gi
+
+  # For jobs without a request-replayer: the test agent forwards /info to DD_TRACE_AGENT_URL and fails it if that host is missing.
+  test-agent-standalone:
+    <<: *test_agent_service
+    variables:
+      <<: *test_agent_variables
+      DD_TRACE_AGENT_URL: ""
 
   request-replayer:
-    name: registry.ddbuild.io/images/mirror/datadog/dd-trace-ci:php-request-replayer-2.0
+    name: registry.ddbuild.io/ci/dd-trace-php/request-replayer:6.0
     alias: request-replayer
     command: ["php", "-S", "<?= $service_bind_address ?>:80", "index.php"]
     variables:
       DD_REQUEST_DUMPER_FILE: dump.json
+      PHP_CLI_SERVER_WORKERS: "16"
       KUBERNETES_SERVICE_CPU_REQUEST: 2
       KUBERNETES_SERVICE_CPU_LIMIT: 2
       KUBERNETES_SERVICE_MEMORY_REQUEST: 1Gi
@@ -259,7 +307,9 @@ foreach ($arch_targets as $arch_target) {
     name: registry.ddbuild.io/images/mirror/library/elasticsearch:7.17.23
     alias: elasticsearch7-integration
     variables:
-      ES_JAVA_OPTS: -Xms1g -Xmx1g
+      # Service containers currently share a 1Gi memory limit. Leave half of it outside the Java heap for native JVM
+      # memory; a 1Gi heap under a 1Gi cgroup limit is OOM-killed during startup before port 9200 starts listening.
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
       discovery.type: single-node
 
   zookeeper:
@@ -320,7 +370,7 @@ foreach ($arch_targets as $arch_target) {
     alias: rabbitmq-integration
 
   mongodb:
-    name: registry.ddbuild.io/images/mirror/mongo:4.2.24
+    name: registry.ddbuild.io/images/mirror/mongo:4.4.29
     alias: mongodb-integration
     variables:
       MONGO_INITDB_ROOT_USERNAME: test

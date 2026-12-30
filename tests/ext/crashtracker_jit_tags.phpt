@@ -20,7 +20,7 @@ opcache.enable_cli=1
 opcache.jit="tracing"
 opcache.jit_buffer_size=32M
 zend_extension=opcache.so
-datadog.trace.agent_test_session_token=tests/ext/crashtracker_segfault.phpt
+datadog.trace.agent_test_session_token=tests/ext/crashtracker_jit_tags.phpt
 --FILE--
 <?php
 
@@ -33,7 +33,7 @@ usleep(100000); // Let time to the sidecar to open the crashtracker socket
 posix_setrlimit(POSIX_RLIMIT_CORE, 0, 0);
 
 $php = getenv('TEST_PHP_EXECUTABLE');
-$args = getenv('TEST_PHP_ARGS')." ".getenv("TEST_PHP_EXTRA_ARGS");
+$args = getenv('TEST_PHP_EXTRA_ARGS');
 $cmd = $php." ".$args." -r 'posix_kill(posix_getpid(), 11);'";
 system($cmd);
 

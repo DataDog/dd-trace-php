@@ -18,9 +18,11 @@ typedef uint16_t zai_config_id;
 #include "config_ini.h"
 #include "config_stable_file.h"
 
-#define ZAI_CONFIG_ENTRIES_COUNT_MAX 300
+#define ZAI_CONFIG_ENTRIES_COUNT_MAX 360
 #define ZAI_CONFIG_NAMES_COUNT_MAX 4
-#define ZAI_CONFIG_NAME_BUFSIZ 72
+// Accommodate the longest supported environment name after its `DD_` prefix is
+// expanded to the `datadog.` INI prefix.
+#define ZAI_CONFIG_NAME_BUFSIZ 80
 
 #define ZAI_CONFIG_ENTRY(_id, _name, _type, default, ...)                          \
     {                                                                              \
@@ -45,6 +47,7 @@ struct zai_config_entry_s {
     zai_custom_parse parser;
     zai_custom_display displayer;
     zai_env_config_fallback env_config_fallback;
+    bool sensitive;
 };
 
 struct zai_config_name_s {
@@ -76,6 +79,7 @@ struct zai_config_memoized_entry_s {
     zai_custom_parse parser;
     zai_custom_display displayer;
     zai_env_config_fallback env_config_fallback;
+    bool sensitive;
     ZEND_INI_MH((*original_on_modify)); // when some other extension has registered that INI
 };
 

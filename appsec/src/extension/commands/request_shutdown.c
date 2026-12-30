@@ -6,14 +6,15 @@
 
 #include "request_shutdown.h"
 #include "../commands_helpers.h"
+#include "../configuration.h"
 #include "../ddappsec.h"
-#include "../ddtrace.h"
 #include "../entity_body.h"
 #include "../logging.h"
 #include "../msgpack_helpers.h"
-#include "../php_compat.h"
 #include "../string_helpers.h"
+#include "../tracer_bridge.h"
 #include <SAPI.h>
+#include <ext/compatibility.h>
 
 static dd_result _request_pack(mpack_writer_t *nonnull w, void *nonnull ctx);
 static void _pack_headers_no_cookies_llist(
@@ -28,8 +29,7 @@ static const char *nullable _header_content_type_zend_array(
 static const dd_command_spec _spec = {
     .name = "request_shutdown",
     .name_len = sizeof("request_shutdown") - 1,
-    .num_args =
-        4, // a map, api sec sampling key, sidecar queue id, input_truncated
+    .num_args = 3, // a map, api sec sampling key, input_truncated
     .outgoing_cb = _request_pack,
     .incoming_cb = dd_command_proc_resp_verd_span_data,
     .config_features_cb = dd_command_process_config_features_unexpected,
@@ -45,8 +45,8 @@ static dd_result _request_pack(mpack_writer_t *nonnull w, void *nonnull ctx)
 {
     struct req_shutdown_info *nonnull req_info = ctx;
 
-    zval resp_body;
-    ZVAL_NULL(&resp_body);
+    ddog_AppsecBodyMessagePack resp_body = {
+        .status = DDOG_APPSEC_BODY_STATUS_EMPTY};
     if (req_info->entity) {
         const char *ct;
         size_t ct_len;
@@ -62,7 +62,12 @@ static dd_result _request_pack(mpack_writer_t *nonnull w, void *nonnull ctx)
         }
     }
 
-    mpack_start_map(w, 2 + (Z_TYPE(resp_body) != IS_NULL ? 1 : 0));
+    bool send_raw_body = get_global_DD_APPSEC_RAW_RESPONSE_BODY_ENABLED() &&
+                         req_info->entity != NULL && req_info->entity->len > 0;
+
+    uint32_t num_entries = 2 + (dd_body_msgpack_has_value(resp_body) ? 1 : 0) +
+                           (send_raw_body ? 1 : 0);
+    mpack_start_map(w, num_entries);
 
     // 1.1.
     {
@@ -82,16 +87,17 @@ static dd_result _request_pack(mpack_writer_t *nonnull w, void *nonnull ctx)
     }
 
     // 1.3.?
-    if (Z_TYPE(resp_body) != IS_NULL) {
-        dd_mpack_limits limits = dd_mpack_def_limits;
-
+    if (dd_body_msgpack_has_value(resp_body)) {
         dd_mpack_write_lstr(w, "server.response.body");
-        dd_mpack_write_zval_lim(w, &resp_body, &limits);
-        zval_ptr_dtor_nogc(&resp_body);
+        dd_body_msgpack_write(w, &resp_body);
+    }
+    dd_trace_drop_body_msgpack(resp_body);
 
-        if (dd_mpack_limits_reached(&limits)) {
-            mlog(dd_log_info, "Limits reched when serializing response body");
-        }
+    // 1.4.?
+    if (send_raw_body) {
+        dd_mpack_write_lstr(w, "server.response.body.raw");
+        mpack_write_bin(w, ZSTR_VAL(req_info->entity),
+            (uint32_t)ZSTR_LEN(req_info->entity));
     }
 
     mpack_finish_map(w);
@@ -100,9 +106,6 @@ static dd_result _request_pack(mpack_writer_t *nonnull w, void *nonnull ctx)
     mpack_write(w, req_info->api_sec_samp_key);
 
     // 3.
-    mpack_write(w, dd_trace_get_sidecar_queue_id());
-
-    // 4.
     mpack_write_bool(w, dd_msgpack_helpers_is_data_truncated());
 
     return dd_success;
@@ -141,6 +144,7 @@ static void _pack_headers_no_cookies_llist(
             size_t header_name_len = pcol - header->header;
             zend_string *norm_header_name =
                 zend_string_alloc(header_name_len, 0);
+            ZEND_ASSERT(norm_header_name != NULL);
             dd_string_normalize_header2(
                 header->header, ZSTR_VAL(norm_header_name), header_name_len);
 

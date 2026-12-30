@@ -1,8 +1,11 @@
 #include "ddtrace.h"
 #include "configuration.h"
 #include "handlers_fiber.h"
+#ifdef __linux__
+#include "otel_context.h"
+#endif
 #include "span.h"
-#include <Zend/zend_extensions.h>
+#include <hook/hook.h>
 #include <Zend/zend_observer.h>
 #if PHP_VERSION_ID < 80200
 #include <interceptor/php8/interceptor.h>
@@ -130,6 +133,9 @@ static void dd_observe_fiber_switch(zend_fiber_context *from, zend_fiber_context
 
     from->reserved[dd_resource_handle] = DDTRACE_G(active_stack);
     DDTRACE_G(active_stack) = to_stack;
+#ifdef __linux__
+    ddtrace_otel_attach_stack(to_stack);
+#endif
 }
 
 static void dd_observe_fiber_init(zend_fiber_context *context) {
@@ -143,7 +149,7 @@ static void dd_observe_fiber_init(zend_fiber_context *context) {
     if (context->kind == zend_ce_fiber) {
         zend_fiber *fiber = zend_fiber_from_context(context);
         stack->fiber_entry_function = fiber->fci_cache.function_handler;
-        if (fiber->fci_cache.function_handler->common.fn_flags & ZEND_ACC_RETURN_REFERENCE) {
+        if (fiber->fci_cache.function_handler && (fiber->fci_cache.function_handler->common.fn_flags & ZEND_ACC_RETURN_REFERENCE)) {
             fiber->fci_cache.function_handler = (zend_function *)&dd_ref_fiber_wrapper;
         } else {
             fiber->fci_cache.function_handler = (zend_function *)&dd_fiber_wrapper;
@@ -158,7 +164,10 @@ static void dd_observe_fiber_destroy(zend_fiber_context *context) {
 }
 
 void ddtrace_setup_fiber_observers(void) {
-    dd_resource_handle = zend_get_resource_handle(PHP_DDTRACE_EXTNAME);
+    /* Fiber observers and zai_hook can share a Zend resource handle because
+     * fiber observers use it only with zend_fiber_context, while zai_hook
+     * uses it only with zend_op_array. */
+    dd_resource_handle = zai_hook_resource_handle;
 
     zend_observer_fiber_init_register(dd_observe_fiber_init);
     zend_observer_fiber_switch_register(dd_observe_fiber_switch);

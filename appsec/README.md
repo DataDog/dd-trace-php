@@ -56,9 +56,13 @@ The following packages are required:
 * `clang-format`
 * `curl`
 
-### Building the extension & helper
+### Building the extension and helper
 
-This project requires cmake to build both the extension and helper, so building the main components is as simple as running the following commands in the root of the repository:
+The AppSec extension is part of `ddtrace.so`, built with
+`--enable-ddtrace-appsec` (`make compile_appsec` in the repository root). The
+Rust helper is part of the repository workspace and is embedded in the
+tracer's sidecar. The CMake project in this directory runs the extension tests
+and the linters.
 
 First of all, it is required to initialize all submodules on the repository. If you haven´t done so yet, run:
 
@@ -72,18 +76,12 @@ Once you have all the submodules initialized run the following commands in the a
 mkdir build
 cd build
 cmake ..
-make -j
 ```
-This will produce the extension, `ddappsec.so` and the helper library `libddappsec-helper.so`.
 
-Alternatively, to build the extension but not the helper, you can disable the helper build on the cmake step:
-```
-cmake .. -DDD_APPSEC_BUILD_HELPER=OFF
-```
-Similarly, to build the helper but not the extension:
-```
-cmake .. DDD_APPSEC_BUILD_EXTENSION=OFF
-```
+The tests build ddtrace.so with AppSec through the root Makefile. To test an
+existing build instead, pass `-DDD_APPSEC_TEST_TRACER=/path/to/ddtrace.so`;
+`-DDD_APPSEC_DDTRACE_ALT=ON` builds ddtrace.so with CMake, which `make tidy`
+needs for its compilation database.
 
 #### Testing the extension
 
@@ -101,27 +99,12 @@ make xtest TESTS="--show-diff --show-mem -m"
 ```
 #### Testing the helper
 
-Helper tests can be located in the `dd-appsec-php/tests/helper` directory, these consist of a set of C++ unit tests written using Google Test and Mock. To build the helper tests, run the following command in the build directory:
-```
-make ddappsec_helper_test
-```
-And run the tests by executing the following command, again from the build directory:
-```
-./tests/helper/ddappsec_helper_test
-```
-To test the helper with the address and leak sanitizer, you will need to execute the cmake step with a few other options as shown below (note that it's not strictly necessary to disable the extension):
-```
-cmake .. -DCMAKE_BUILD_TYPE=Debug -DDD_APPSEC_BUILD_EXTENSION=OFF \
-         -DCMAKE_CXX_FLAGS="-fsanitize=address -fsanitize=leak -DASAN_BUILD" \
-         -DCMAKE_C_FLAGS="-fsanitize=address -fsanitize=leak -DASAN_BUILD" \
-         -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address -fsanitize=leak" \
-         -DCMAKE_MODULE_LINKER_FLAGS="-fsanitize=address -fsanitize=leak"
-```
-After this step has concluded, build and run the helper test as before, if the sanitisers detect anything of relevance, extra output will be produced.
+The helper lives in the `helper-rust/` directory. See
+`helper-rust/CLAUDE.md` for build and test instructions.
 
 ### Linting
 
-As part of our workflow, we use `clang-tidy` to lint both the extension and helper, in order to enable it add `-DDD_APPSEC_ENABLE_CLANG_TIDY=ON` to the cmake step and after building you should be able to lint by running `make tidy`.
+As part of our workflow, we use `clang-tidy` to lint the extension. To enable it, add `-DDD_APPSEC_ENABLE_CLANG_TIDY=ON` to the cmake step and after building you should be able to lint by running `make tidy`.
 
 ## Contributing
 

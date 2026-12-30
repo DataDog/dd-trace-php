@@ -6,11 +6,21 @@
 #include "auto_flush.h"
 #include "code_origins.h"
 #include "engine_hooks.h"
+#include "data_streams.h"
 #include "ffe.h"
+#include <math.h>
 #include "handlers_exception.h"
+#include "handlers_kafka.h"
 #include "memory_limit.h"
+#ifdef __linux__
+#include "otel_context.h"
+#include <components-rs/datadog.h>
+#include <components-rs/sidecar.h>
+#endif
 #include "random.h"
 #include "serializer.h"
+#include "span_tags_view.h"
+#include "trace_context.h"
 #include "weak_resources.h"
 #include <ext/startup_logging.h>
 #include "handlers_http.h"
@@ -100,53 +110,6 @@ static void dd_span_event_construct(ddtrace_span_event *event, zend_string *name
 /* DDTrace\SpanEvent */
 zend_class_entry *ddtrace_ce_span_event;
 
-PHP_METHOD(DDTrace_SpanEvent, jsonSerialize) {
-    ddtrace_span_event *event = (ddtrace_span_event*)Z_OBJ_P(ZEND_THIS);
-
-    zval array;
-    array_init(&array);
-
-    Z_TRY_ADDREF(event->property_name);
-    add_assoc_zval_ex(&array, ZEND_STRL("name"), &event->property_name);
-    Z_TRY_ADDREF(event->property_timestamp);
-    add_assoc_zval_ex(&array, ZEND_STRL("time_unix_nano"), &event->property_timestamp);
-
-    // Handle attributes dynamically
-    zval *attributes = &event->property_attributes;
-    zval combined_attributes;
-    array_init(&combined_attributes);
-
-    if (instanceof_function(event->std.ce, ddtrace_ce_exception_span_event)) {
-        // Handle exception attributes dynamically if an exception property exists
-        ddtrace_exception_span_event *exception_event = (ddtrace_exception_span_event *) event;
-        zval *exception = &exception_event->property_exception;
-        if (Z_TYPE_P(exception) == IS_OBJECT && instanceof_function(Z_OBJCE_P(exception), zend_ce_throwable)) {
-            // Get exception message, type, and stack trace directly
-            zend_string *message = zai_exception_message(Z_OBJ_P(exception));
-            if (ZSTR_LEN(message)) {
-                add_assoc_str_ex(&combined_attributes, ZEND_STRL("exception.message"), zend_string_copy(message));
-            }
-            add_assoc_str_ex(&combined_attributes, ZEND_STRL("exception.type"), zend_string_copy(Z_OBJCE_P(exception)->name));
-
-            // Get the exception stack trace using zai_get_trace_without_args_from_exception
-            zend_string *stacktrace = zai_get_trace_without_args_from_exception(Z_OBJ_P(exception));
-            add_assoc_str_ex(&combined_attributes, ZEND_STRL("exception.stacktrace"), stacktrace);
-        }
-    }
-
-    if (Z_TYPE_P(attributes) == IS_ARRAY) {
-        zend_hash_copy(Z_ARRVAL(combined_attributes), Z_ARRVAL_P(attributes), (copy_ctor_func_t)zval_add_ref);
-    }
-
-    if (zend_hash_num_elements(Z_ARRVAL(combined_attributes)) > 0) {
-        add_assoc_zval_ex(&array, ZEND_STRL("attributes"), &combined_attributes);
-    } else {
-        zval_ptr_dtor(&combined_attributes); // Clean up if no elements
-    }
-
-    RETURN_ARR(Z_ARR(array)); // Return the array
-}
-
 PHP_METHOD(DDTrace_SpanEvent, __construct)
 {
     UNUSED(return_value);
@@ -200,35 +163,22 @@ PHP_METHOD(DDTrace_ExceptionSpanEvent, __construct)
 /* DDTrace\SpanLink */
 zend_class_entry *ddtrace_ce_span_link;
 
-PHP_METHOD(DDTrace_SpanLink, jsonSerialize) {
-    ddtrace_span_link *link = (ddtrace_span_link *)Z_OBJ_P(ZEND_THIS);
+void ddtrace_build_span_link_from_result(ddtrace_distributed_tracing_result *result, ddtrace_span_link *link) {
+    ZVAL_STR(&link->property_trace_id, datadog_trace_id_as_hex_string(result->trace_id));
+    ZVAL_STR(&link->property_span_id, ddtrace_span_id_as_hex_string(result->parent_id));
 
-    zend_array *array = zend_new_array(5);
+    array_init(&link->property_attributes);
+    zend_hash_copy(Z_ARR(link->property_attributes), &result->attributes, (copy_ctor_func_t)zval_add_ref);
 
-    zend_string *trace_id = zend_string_init("trace_id", sizeof("trace_id") - 1, 0);
-    zend_string *span_id = zend_string_init("span_id", sizeof("span_id") - 1, 0);
-    zend_string *trace_state = zend_string_init("trace_state", sizeof("trace_state") - 1, 0);
-    zend_string *attributes = zend_string_init("attributes", sizeof("attributes") - 1, 0);
-    zend_string *dropped_attributes_count = zend_string_init("dropped_attributes_count", sizeof("dropped_attributes_count") - 1, 0);
-
-    Z_TRY_ADDREF(link->property_trace_id);
-    zend_hash_add(array, trace_id, &link->property_trace_id);
-    Z_TRY_ADDREF(link->property_span_id);
-    zend_hash_add(array, span_id, &link->property_span_id);
-    Z_TRY_ADDREF(link->property_trace_state);
-    zend_hash_add(array, trace_state, &link->property_trace_state);
-    Z_TRY_ADDREF(link->property_attributes);
-    zend_hash_add(array, attributes, &link->property_attributes);
-    Z_TRY_ADDREF(link->property_dropped_attributes_count);
-    zend_hash_add(array, dropped_attributes_count, &link->property_dropped_attributes_count);
-
-    zend_string_release(trace_id);
-    zend_string_release(span_id);
-    zend_string_release(trace_state);
-    zend_string_release(attributes);
-    zend_string_release(dropped_attributes_count);
-
-    RETURN_ARR(array);
+    zend_string *propagated_tags = ddtrace_format_propagated_tags(&result->propagated_tags, &result->attributes);
+    zend_string *full_tracestate = ddtrace_format_tracestate(result->tracestate, 0, result->origin, result->priority_sampling, propagated_tags, &result->tracestate_unknown_dd_keys, &result->otel_sampling);
+    full_tracestate = ddtrace_otel_sampling_limit_tracestate(full_tracestate);
+    if (propagated_tags) {
+        zend_string_release(propagated_tags);
+    }
+    if (full_tracestate) {
+        ZVAL_STR(&link->property_trace_state, full_tracestate);
+    }
 }
 
 static ddtrace_distributed_tracing_result dd_parse_distributed_tracing_headers_function(INTERNAL_FUNCTION_PARAMETERS, bool *success);
@@ -245,31 +195,24 @@ ZEND_METHOD(DDTrace_SpanLink, fromHeaders) {
         return;
     }
 
-    ZVAL_STR(&link->property_trace_id, datadog_trace_id_as_hex_string(result.trace_id));
-    ZVAL_STR(&link->property_span_id, ddtrace_span_id_as_hex_string(result.parent_id));
-    array_init(&link->property_attributes);
-    zend_hash_copy(Z_ARR(link->property_attributes), &result.meta_tags, NULL);
+    ddtrace_build_span_link_from_result(&result, link);
 
-    zend_string *propagated_tags = ddtrace_format_propagated_tags(&result.propagated_tags, &result.meta_tags);
-    zend_string *full_tracestate = ddtrace_format_tracestate(result.tracestate, 0, result.origin, result.priority_sampling, propagated_tags, &result.tracestate_unknown_dd_keys);
-    if (propagated_tags) {
-        zend_string_release(propagated_tags);
-    }
-    if (full_tracestate) {
-        ZVAL_STR(&link->property_trace_state, full_tracestate);
-    }
-
-    result.meta_tags.pDestructor = NULL; // we moved values directly
-    zend_hash_destroy(&result.meta_tags);
+    // The span link took its own references (zval_add_ref) on the copied values, so destroy
+    // attributes normally to release the references it still owns.
+    zend_hash_destroy(&result.attributes);
     zend_hash_destroy(&result.propagated_tags);
     zend_hash_destroy(&result.tracestate_unknown_dd_keys);
     zend_hash_destroy(&result.baggage);
+    ddtrace_otel_sampling_clear(&result.otel_sampling);
 
     if (result.origin) {
         zend_string_release(result.origin);
     }
     if (result.tracestate) {
         zend_string_release(result.tracestate);
+    }
+    if (result.context_headers) {
+        zend_string_release(result.context_headers);
     }
 }
 
@@ -301,6 +244,7 @@ static zend_object *dd_init_span_data_object(zend_class_entry *class_type, ddtra
     array_init(&span->property_events);
     array_init(&span->property_peer_service_sources);
     array_init(&span->property_on_close);
+    array_init(&span->property_attributes);
 #endif
     // Explicitly assign property-mapped NULLs
     span->stack = NULL;
@@ -326,6 +270,7 @@ static zend_object *ddtrace_inferred_span_data_create(zend_class_entry *class_ty
 
 static zend_object *ddtrace_root_span_data_create(zend_class_entry *class_type) {
     ddtrace_root_span_data *span = ecalloc(1, sizeof(*span));
+    span->otel_sampling = (ddtrace_otel_sampling_state)DDTRACE_OTEL_SAMPLING_STATE_INIT;
     dd_init_span_data_object(class_type, &span->span, &ddtrace_root_span_data_handlers);
 #if PHP_VERSION_ID < 80000
     // Not handled in arginfo on these old versions
@@ -417,9 +362,15 @@ static zend_object *ddtrace_span_stack_clone_obj(zend_object *old_obj) {
 }
 
 static void ddtrace_span_data_free_storage(zend_object *object) {
+    ddtrace_span_tags_views_release(OBJ_SPANDATA(object));
     zend_object_std_dtor(object);
     // Prevent use after free after zend_objects_store_free_object_storage is called (e.g. preloading) [PHP < 8.1]
-    memset(object->properties_table, 0, sizeof(ddtrace_span_data) - XtOffsetOf(ddtrace_span_data, std.properties_table));
+    memset(object->properties_table, 0, sizeof(ddtrace_span_data) - offsetof(ddtrace_span_data, std.properties_table));
+}
+
+static void ddtrace_root_span_data_free_storage(zend_object *object) {
+    ddtrace_otel_sampling_clear(&ROOTSPANDATA(object)->otel_sampling);
+    ddtrace_span_data_free_storage(object);
 }
 
 #if PHP_VERSION_ID < 80000
@@ -480,6 +431,14 @@ static zval *ddtrace_span_data_readonly(zend_object *object, zend_string *member
 #endif
     }
 
+    if (ddtrace_span_tags_view_write_property(obj, prop_name, value)) {
+#if PHP_VERSION_ID >= 70400
+        return value;
+#else
+        return;
+#endif
+    }
+
     ddtrace_span_data *span = OBJ_SPANDATA(obj);
     // As per unified service tagging spec if a span is created with a service name different from the global
     // service name it will not inherit the global version value, unless it has no ancestor traces.
@@ -501,10 +460,10 @@ static zval *ddtrace_span_data_readonly(zend_object *object, zend_string *member
             }
         }
         if (Z_TYPE_P(value) == IS_STRING && !zend_is_identical(&span->property_service, value)) {
-            zend_array *meta = ddtrace_property_array(&span->property_meta);
+            zend_array *attributes = ddtrace_property_array(&span->property_attributes);
             zval val;
             ZVAL_NEW_STR(&val, zend_string_init("m", 1, 0));
-            zend_hash_str_update(meta, ZEND_STRL("_dd.svc_src"), &val);
+            zend_hash_str_update(attributes, ZEND_STRL("_dd.svc_src"), &val);
         }
     }
 
@@ -530,7 +489,12 @@ static zval *ddtrace_root_span_data_write(zend_object *object, zend_string *memb
 #endif
     ddtrace_root_span_data *span = ROOTSPANDATA(obj);
     zval zv;
+    bool trace_id_changed = false;
+    bool trace_id_random = false;
     bool root_span_data_changed = false;
+#ifdef __linux__
+    bool sampling_priority_changed = false;
+#endif
     if (zend_string_equals_literal(prop_name, "parentId")) {
         if (Z_TYPE_P(value) == IS_LONG && Z_LVAL_P(value)) {
             span->parent_id = (uint64_t) Z_LVAL_P(value);
@@ -554,7 +518,9 @@ static zval *ddtrace_root_span_data_write(zend_object *object, zend_string *memb
                 .time = get_DD_TRACE_128_BIT_TRACEID_GENERATION_ENABLED() ? span->start / ZEND_NANO_IN_SEC : 0,
             };
             value = &span->property_id;
+            trace_id_random = true;
         }
+        trace_id_changed = true;
         cache_slot = NULL;
     } else if (zend_string_equals_literal(prop_name, "service")) {
         if (ddtrace_span_is_entrypoint_root(&span->span) && !zend_is_identical(&span->property_service, value)) {
@@ -571,8 +537,19 @@ static zval *ddtrace_root_span_data_write(zend_object *object, zend_string *memb
             root_span_data_changed = true;
         }
         cache_slot = NULL;
+    } else if (zend_string_equals_literal(prop_name, "tracestate") && Z_TYPE_P(value) == IS_STRING) {
+        ZVAL_STR(&zv, ddtrace_otel_sampling_extract_tracestate(Z_STR_P(value), &span->otel_sampling));
+        Z_TRY_DELREF(zv); // zend_std_write_property will incref non-interned strings itself
+        value = &zv;
+        cache_slot = NULL;
     } else if (zend_string_equals_literal(prop_name, "samplingPriority")) {
         span->explicit_sampling_priority = zval_get_long(value) != DDTRACE_PRIORITY_SAMPLING_UNKNOWN;
+        if (span->explicit_sampling_priority) {
+            ddtrace_otel_sampling_decide_non_probability(&span->otel_sampling);
+        }
+#ifdef __linux__
+        sampling_priority_changed = true;
+#endif
         cache_slot = NULL;
     }
 
@@ -581,7 +558,22 @@ static zval *ddtrace_root_span_data_write(zend_object *object, zend_string *memb
 #else
     ddtrace_span_data_readonly(object, member, value, cache_slot);
 #endif
+    if (trace_id_changed) {
+        span->trace_flags = (span->trace_flags & ~DDTRACE_TRACE_FLAG_RANDOM)
+            | (trace_id_random ? DDTRACE_TRACE_FLAG_RANDOM : 0);
+#ifdef __linux__
+        ddtrace_otel_update_trace_id(span);
+#endif
+    }
+#ifdef __linux__
+    if (sampling_priority_changed) {
+        ddtrace_otel_update_trace_flags(span);
+    }
+#endif
     if (root_span_data_changed) {
+#ifdef __linux__
+        ddtrace_otel_update_attribute_values(span);
+#endif
         ddtrace_sidecar_submit_root_span_data();
     }
 #if PHP_VERSION_ID >= 70400
@@ -710,17 +702,18 @@ static void dd_register_span_data_ce(void) {
     ddtrace_ce_span_data->create_object = ddtrace_span_data_create;
 
     memcpy(&ddtrace_span_data_handlers, &std_object_handlers, sizeof(zend_object_handlers));
-    ddtrace_span_data_handlers.offset = XtOffsetOf(ddtrace_span_data, std);
+    ddtrace_span_data_handlers.offset = offsetof(ddtrace_span_data, std);
     ddtrace_span_data_handlers.clone_obj = ddtrace_span_data_clone_obj;
     ddtrace_span_data_handlers.free_obj = ddtrace_span_data_free_storage;
     ddtrace_span_data_handlers.write_property = ddtrace_span_data_readonly;
     ddtrace_span_data_handlers.get_constructor = ddtrace_span_data_get_constructor;
+    ddtrace_span_tags_view_install(&ddtrace_span_data_handlers);
 
     ddtrace_ce_inferred_span_data = register_class_DDTrace_InferredSpanData(ddtrace_ce_span_data);
     ddtrace_ce_inferred_span_data->create_object = ddtrace_inferred_span_data_create;
 
     memcpy(&ddtrace_inferred_span_data_handlers, &ddtrace_span_data_handlers, sizeof(zend_object_handlers));
-    ddtrace_inferred_span_data_handlers.offset = XtOffsetOf(ddtrace_inferred_span_data, std);
+    ddtrace_inferred_span_data_handlers.offset = offsetof(ddtrace_inferred_span_data, std);
     ddtrace_inferred_span_data_handlers.clone_obj = ddtrace_inferred_span_data_clone_obj;
 
 
@@ -740,8 +733,9 @@ static void dd_register_span_data_ce(void) {
 #endif
 
     memcpy(&ddtrace_root_span_data_handlers, &ddtrace_span_data_handlers, sizeof(zend_object_handlers));
-    ddtrace_root_span_data_handlers.offset = XtOffsetOf(ddtrace_root_span_data, std);
+    ddtrace_root_span_data_handlers.offset = offsetof(ddtrace_root_span_data, std);
     ddtrace_root_span_data_handlers.clone_obj = ddtrace_root_span_data_clone_obj;
+    ddtrace_root_span_data_handlers.free_obj = ddtrace_root_span_data_free_storage;
     ddtrace_root_span_data_handlers.write_property = ddtrace_root_span_data_write;
 
     ddtrace_ce_span_stack = register_class_DDTrace_SpanStack();
@@ -768,6 +762,7 @@ static void dd_register_fatal_error_ce(void) {
 
 zend_class_entry *ddtrace_ce_integration;
 zend_class_entry *ddtrace_ce_git_metadata;
+zend_class_entry *ddtrace_ce_span_kind;
 zend_object_handlers datadog_git_metadata_handlers;
 
 static zend_object *datadog_git_metadata_create(zend_class_entry *class_type) {
@@ -785,12 +780,14 @@ void ddtrace_register_functions_and_classes(int module_number) {
     register_ddtrace_symbols(module_number);
 
     dd_register_span_data_ce();
+    ddtrace_register_span_tags_view();
     dd_register_fatal_error_ce();
     ddtrace_ce_integration = register_class_DDTrace_Integration();
     ddtrace_ce_ffe_result = register_class_DDTrace_FfeResult();
-    ddtrace_ce_span_link = register_class_DDTrace_SpanLink(php_json_serializable_ce);
-    ddtrace_ce_span_event = register_class_DDTrace_SpanEvent(php_json_serializable_ce);
+    ddtrace_ce_span_link = register_class_DDTrace_SpanLink();
+    ddtrace_ce_span_event = register_class_DDTrace_SpanEvent();
     ddtrace_ce_exception_span_event = register_class_DDTrace_ExceptionSpanEvent(ddtrace_ce_span_event);
+    ddtrace_ce_span_kind = register_class_DDTrace_SpanKind();
 
     ddtrace_ce_git_metadata = register_class_DDTrace_GitMetadata();
     ddtrace_ce_git_metadata->create_object = datadog_git_metadata_create;
@@ -853,7 +850,7 @@ PHP_FUNCTION(DDTrace_add_distributed_tag) {
 
     zend_array *target_table, *propagated;
     if (DDTRACE_G(active_stack)->root_span) {
-        target_table = ddtrace_property_array(&DDTRACE_G(active_stack)->root_span->property_meta);
+        target_table = ddtrace_property_array(&DDTRACE_G(active_stack)->root_span->property_attributes);
         propagated = ddtrace_property_array(&DDTRACE_G(active_stack)->root_span->property_propagated_tags);
     } else {
         target_table = &DDTRACE_G(root_span_tags_preset);
@@ -874,7 +871,7 @@ PHP_FUNCTION(DDTrace_add_distributed_tag) {
 static void _ddtrace_set_user(zend_string *user_id, zend_array *metadata, zend_bool propagate) {
     zend_array *target_table, *propagated;
     if (DDTRACE_G(active_stack)->root_span) {
-        target_table = ddtrace_property_array(&DDTRACE_G(active_stack)->root_span->property_meta);
+        target_table = ddtrace_property_array(&DDTRACE_G(active_stack)->root_span->property_attributes);
         propagated = ddtrace_property_array(&DDTRACE_G(active_stack)->root_span->property_propagated_tags);
     } else {
         target_table = &DDTRACE_G(root_span_tags_preset);
@@ -956,7 +953,7 @@ PHP_FUNCTION(datadog_appsec_v2_track_user_login_success) {
 
     zend_array *target_table;
     if (DDTRACE_G(active_stack)->root_span) {
-        target_table = ddtrace_property_array(&DDTRACE_G(active_stack)->root_span->property_meta);
+        target_table = ddtrace_property_array(&DDTRACE_G(active_stack)->root_span->property_attributes);
     } else {
         target_table = &DDTRACE_G(root_span_tags_preset);
     }
@@ -1069,7 +1066,7 @@ PHP_FUNCTION(datadog_appsec_v2_track_user_login_failure) {
 
     zend_array *target_table;
     if (DDTRACE_G(active_stack)->root_span) {
-        target_table = ddtrace_property_array(&DDTRACE_G(active_stack)->root_span->property_meta);
+        target_table = ddtrace_property_array(&DDTRACE_G(active_stack)->root_span->property_attributes);
     } else {
         target_table = &DDTRACE_G(root_span_tags_preset);
     }
@@ -1135,33 +1132,25 @@ PHP_FUNCTION(dd_trace_serialize_closed_spans) {
     }
 
     if (!get_DD_TRACE_ENABLED()) {
+        zval chunks;
+        array_init(&chunks);
         array_init(return_value);
+        add_assoc_zval(return_value, "chunks", &chunks);
         return;
     }
 
     ddtrace_mark_all_span_stacks_flushable();
 
-    ddog_TracesBytes *traces = ddog_get_traces();
-    ddtrace_serialize_closed_spans_with_cycle(traces, false);
+    // Introspection is a debug view: always finalize into the in-memory V1 builder (no sidecar
+    // needed) and read it back via the V1 getters, so the shape is uniform across versions/senders.
+    ddtrace_serialize_ctx serialize_ctx = {.builder = ddog_v1_new_builder(), .chunk = DD_CHUNK_NONE};
+    ddtrace_serialize_ctx *ctx = &serialize_ctx;
 
-    zval traces_zv = dd_serialize_rust_traces_to_zval(traces);
+    ddtrace_serialize_closed_spans_with_cycle(ctx, false);
 
-    if (zend_hash_num_elements(Z_ARR(traces_zv)) == 1) {
-        ZVAL_COPY(return_value, zend_hash_get_current_data(Z_ARR(traces_zv)));
-    } else {
-        array_init(return_value);
-        zval *spans;
-        ZEND_HASH_FOREACH_VAL(Z_ARR(traces_zv), spans) {
-            zval *span;
-            ZEND_HASH_FOREACH_VAL(Z_ARR_P(spans), span) {
-                Z_ADDREF_P(span);
-                zend_hash_next_index_insert_new(Z_ARR_P(return_value), span);
-            } ZEND_HASH_FOREACH_END();
-        } ZEND_HASH_FOREACH_END();
-    }
-
-    ddog_free_traces(traces);
-    zval_ptr_dtor(&traces_zv);
+    zval payload_zv = dd_serialize_rust_to_zval(ctx->builder);
+    ddog_v1_free_builder(ctx->builder);
+    ZVAL_COPY_VALUE(return_value, &payload_zv);
 
     ddtrace_free_span_stacks(false);
     ddtrace_init_span_stacks();
@@ -1189,47 +1178,6 @@ PHP_FUNCTION(dd_trace_disable_in_request) {
     }
 
     datadog_disable_tracing_in_current_request();
-
-    RETURN_BOOL(1);
-}
-
-PHP_FUNCTION(dd_trace_reset) {
-    if (zend_parse_parameters_none() == FAILURE) {
-        RETURN_THROWS();
-    }
-
-    if (datadog_disable) {
-        RETURN_BOOL(0);
-    }
-
-    // TODO ??
-    RETURN_BOOL(1);
-}
-
-/* {{{ proto string dd_trace_serialize_msgpack(array trace_array) */
-PHP_FUNCTION(dd_trace_serialize_msgpack) {
-    zval *trace_array;
-
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "a", &trace_array) == FAILURE) {
-        RETURN_THROWS();
-    }
-
-    if (!get_DD_TRACE_ENABLED()) {
-        RETURN_BOOL(0);
-    }
-
-    if (ddtrace_serialize_simple_array(trace_array, return_value) != 1) {
-        RETURN_BOOL(0);
-    }
-} /* }}} */
-
-// method used to be able to easily breakpoint the execution at specific PHP line in GDB
-PHP_FUNCTION(dd_trace_noop) {
-    UNUSED(execute_data);
-
-    if (!get_DD_TRACE_ENABLED()) {
-        RETURN_BOOL(0);
-    }
 
     RETURN_BOOL(1);
 }
@@ -1296,30 +1244,6 @@ PHP_FUNCTION(ddtrace_config_integration_enabled) {
         RETURN_TRUE;
     }
     RETVAL_BOOL(ddtrace_integrations[integration->name].is_enabled());
-}
-
-PHP_FUNCTION(DDTrace_Config_integration_analytics_enabled) {
-    zend_string *name;
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "S", &name) != SUCCESS) {
-        RETURN_NULL();
-    }
-    ddtrace_integration *integration = ddtrace_get_integration_from_string(name);
-    if (integration == NULL) {
-        RETURN_FALSE;
-    }
-    RETVAL_BOOL(integration->is_analytics_enabled());
-}
-
-PHP_FUNCTION(DDTrace_Config_integration_analytics_sample_rate) {
-    zend_string *name;
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "S", &name) != SUCCESS) {
-        RETURN_NULL();
-    }
-    ddtrace_integration *integration = ddtrace_get_integration_from_string(name);
-    if (integration == NULL) {
-        RETURN_DOUBLE(DD_INTEGRATION_ANALYTICS_SAMPLE_RATE_DEFAULT);
-    }
-    RETVAL_DOUBLE(integration->get_sample_rate());
 }
 
 /* This is only exposed to serialize the container ID into an HTTP Agent header for the userland transport
@@ -1395,6 +1319,48 @@ PHP_FUNCTION(DDTrace_Testing_normalize_tag_value) {
     } else {
         RETURN_EMPTY_STRING();
     }
+}
+
+PHP_FUNCTION(DDTrace_Testing_serialize_closed_spans_v04) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
+    zval view, payloads;
+    array_init(&payloads);
+    array_init(return_value);
+
+    if (!get_DD_TRACE_ENABLED()) {
+        zval chunks;
+        array_init(&chunks);
+        array_init(&view);
+        add_assoc_zval(&view, "chunks", &chunks);
+        add_next_index_zval(return_value, &view);
+        add_next_index_zval(return_value, &payloads);
+        return;
+    }
+
+    ddtrace_mark_all_span_stacks_flushable();
+
+    ddtrace_serialize_ctx serialize_ctx = {.builder = ddog_v1_new_builder(), .chunk = DD_CHUNK_NONE};
+    ddtrace_serialize_closed_spans_with_cycle(&serialize_ctx, false);
+
+    view = dd_serialize_rust_to_zval(serialize_ctx.builder);
+    add_next_index_zval(return_value, &view);
+
+    // The in-process sender's downgrade and per-trace framing (auto_flush.c); consumes the builder.
+    ddog_TracesBytes *v04_traces = ddog_downgrade_v1_builder_to_v04_traces(serialize_ctx.builder, ddog_agent_has_span_events());
+    size_t trace_count = ddog_get_traces_size(v04_traces);
+    for (size_t i = 0; i < trace_count; i++) {
+        ddog_CharSlice payload = ddog_serialize_trace_into_charslice(ddog_get_trace(v04_traces, i));
+        if (payload.len > 0) {
+            add_next_index_stringl(&payloads, payload.ptr, payload.len);
+        }
+        ddog_free_charslice(payload);
+    }
+    ddog_free_traces(v04_traces);
+    add_next_index_zval(return_value, &payloads);
+
+    ddtrace_free_span_stacks(false);
+    ddtrace_init_span_stacks();
 }
 
 PHP_FUNCTION(DDTrace_Internal_add_span_flag) {
@@ -1513,7 +1479,7 @@ PHP_FUNCTION(DDTrace_dogstatsd_set) {
 PHP_FUNCTION(DDTrace_are_endpoints_collected) {
     UNUSED(execute_data);
 
-    if (!DATADOG_G(sidecar) || !datadog_sidecar_instance_id || !DATADOG_G(sidecar_queue_id)) {
+    if (!DATADOG_G(sidecar) || !DATADOG_G(request_initialized)) {
         RETURN_TRUE; // Skip overhead if unnecessary
     }
 
@@ -1569,7 +1535,7 @@ PHP_FUNCTION(DDTrace_add_endpoint) {
         RETURN_FALSE;
     }
 
-    if (!DATADOG_G(sidecar) || !datadog_sidecar_instance_id || !DATADOG_G(sidecar_queue_id)) {
+    if (!DATADOG_G(sidecar) || !DATADOG_G(request_initialized)) {
         RETURN_FALSE;
     }
 
@@ -1594,7 +1560,7 @@ PHP_FUNCTION(DDTrace_flush_endpoints) {
     UNUSED(execute_data);
     UNUSED(return_value);
 
-    if (!DATADOG_G(sidecar) || !datadog_sidecar_instance_id || !DATADOG_G(sidecar_queue_id) || !DATADOG_G(telemetry_buffer)) {
+    if (!DATADOG_G(sidecar) || !DATADOG_G(request_initialized) || !DATADOG_G(telemetry_buffer)) {
         return;
     }
 
@@ -1606,7 +1572,7 @@ PHP_FUNCTION(DDTrace_flush_endpoints) {
     ddog_CharSlice env_name = dd_zend_string_to_CharSlice(DATADOG_G(last_env_name));
 
     datadog_ffi_try("Failed flushing endpoint telemetry buffer",
-        ddog_sidecar_telemetry_filter_flush(&DATADOG_G(sidecar), datadog_sidecar_instance_id, &DATADOG_G(sidecar_queue_id), datadog_telemetry_buffer(), datadog_telemetry_cache(), service_name, env_name));
+        ddog_sidecar_telemetry_filter_flush(&DATADOG_G(sidecar), datadog_telemetry_buffer(), datadog_telemetry_cache(), service_name, env_name));
 }
 
 PHP_FUNCTION(DDTrace_ffe_has_config) {
@@ -1683,6 +1649,128 @@ static void ddtrace_ffe_record_evaluation_metric_result(
     ddtrace_ffe_record_evaluation_metric(flag_key, variant, reason_name, error_name, allocation_key);
 }
 
+static const char *ddtrace_ffe_type_name(int32_t type_id) {
+    switch (type_id) {
+        case DDTRACE_FFE_TYPE_STRING:
+            return "string";
+        case DDTRACE_FFE_TYPE_INT:
+            return "integer";
+        case DDTRACE_FFE_TYPE_FLOAT:
+            return "float";
+        case DDTRACE_FFE_TYPE_BOOL:
+            return "boolean";
+        case DDTRACE_FFE_TYPE_OBJECT:
+            return "object";
+        default:
+            return "unknown";
+    }
+}
+
+static void ddtrace_ffe_add_nullable_str(zval *details, const char *key, zend_string *value) {
+    if (value) {
+        add_assoc_str(details, key, zend_string_copy(value));
+    } else {
+        add_assoc_null(details, key);
+    }
+}
+
+// Logs the attributes the evaluator uses: only scalars reach it. Skipping other
+// values also keeps JSON encoding from running userland jsonSerialize().
+static void ddtrace_ffe_add_attributes(zval *details, zval *attrs_zv) {
+    zval attributes;
+    zend_ulong num_key;
+    zend_string *key;
+    zval *value;
+
+    array_init(&attributes);
+    ZEND_HASH_FOREACH_KEY_VAL(Z_ARRVAL_P(attrs_zv), num_key, key, value) {
+        switch (Z_TYPE_P(value)) {
+            case IS_STRING:
+            case IS_LONG:
+            case IS_DOUBLE:
+            case IS_TRUE:
+            case IS_FALSE:
+                break;
+            default:
+                continue;
+        }
+        zend_string *owned_key = key ? zend_string_copy(key) : zend_long_to_str((zend_long) num_key);
+        if (Z_TYPE_P(value) == IS_DOUBLE && !isfinite(Z_DVAL_P(value))) {
+            // JSON has no non-finite numbers. Tag the raw value instead of
+            // allowing partial-output encoding to silently turn it into 0.
+            zval tagged;
+            array_init(&tagged);
+            add_assoc_string(&tagged, "nonFiniteFloat", isnan(Z_DVAL_P(value)) ? "NAN" : (Z_DVAL_P(value) < 0 ? "-INF" : "INF"));
+            zend_hash_update(Z_ARRVAL(attributes), owned_key, &tagged);
+        } else {
+            Z_TRY_ADDREF_P(value);
+            zend_hash_update(Z_ARRVAL(attributes), owned_key, value);
+        }
+        zend_string_release(owned_key);
+    } ZEND_HASH_FOREACH_END();
+
+    // Encode an empty map as {} rather than [].
+    if (zend_hash_num_elements(Z_ARRVAL(attributes)) == 0) {
+        zval_ptr_dtor(&attributes);
+        object_init(&attributes);
+    }
+    add_assoc_zval(details, "attributes", &attributes);
+}
+
+// Result views borrow Rust-owned bytes; materialize them only after Rust returns.
+static zend_string *ddtrace_ffe_result_string(ddog_CharSlice value) {
+    return value.ptr ? dd_CharSlice_to_zend_string(value) : NULL;
+}
+
+static void ddtrace_ffe_add_nullable_slice(zval *array, const char *key, ddog_CharSlice value) {
+    if (value.ptr) {
+        add_assoc_str(array, key, dd_CharSlice_to_zend_string(value));
+    } else {
+        add_assoc_null(array, key);
+    }
+}
+
+// DD_TRACE_DEBUG logs every native evaluation with its raw inputs and result,
+// so customers can explain a flag value. The PHP SDK maps this result to the
+// value it returns, and logs that outcome separately. JSON keeps control
+// characters from splitting the log line; invalid UTF-8 is substituted rather
+// than dropping the line where PHP supports it.
+static void ddtrace_ffe_log_evaluation(zend_string *flag_key, int32_t type_id, zend_string *targeting_key, zval *attrs_zv, struct ddog_FfeResultView *result) {
+    if (!ddog_shall_log(DDOG_LOG_DEBUG)) {
+        return;
+    }
+
+    const char *error_name = ddtrace_ffe_error_name(result->error_code);
+    zval details;
+    array_init(&details);
+    add_assoc_str(&details, "flagKey", zend_string_copy(flag_key));
+    add_assoc_string(&details, "valueType", (char *) ddtrace_ffe_type_name(type_id));
+    ddtrace_ffe_add_nullable_str(&details, "targetingKey", targeting_key);
+    ddtrace_ffe_add_attributes(&details, attrs_zv);
+    ddtrace_ffe_add_nullable_slice(&details, "valueJson", result->value_json);
+    ddtrace_ffe_add_nullable_slice(&details, "variant", result->variant);
+    ddtrace_ffe_add_nullable_slice(&details, "allocationKey", result->allocation_key);
+    add_assoc_string(&details, "reason", (char *) ddtrace_ffe_reason_name(ddtrace_ffe_effective_reason(result->reason, result->error_code)));
+    if (error_name) {
+        add_assoc_string(&details, "errorCode", (char *) error_name);
+    } else {
+        add_assoc_null(&details, "errorCode");
+    }
+    add_assoc_long(&details, "configVersion", (zend_long) ddog_ffe_config_version());
+    add_assoc_bool(&details, "doLog", result->do_log);
+
+    int options = PHP_JSON_UNESCAPED_SLASHES | PHP_JSON_PARTIAL_OUTPUT_ON_ERROR;
+#ifdef PHP_JSON_INVALID_UTF8_SUBSTITUTE
+    options |= PHP_JSON_INVALID_UTF8_SUBSTITUTE;
+#endif
+    smart_str buf = {0};
+    zai_json_encode(&buf, &details, options);
+    smart_str_0(&buf);
+    LOG(DEBUG, "Feature Flags: native evaluation %s", buf.s ? ZSTR_VAL(buf.s) : "{}");
+    smart_str_free(&buf);
+    zval_ptr_dtor(&details);
+}
+
 static zend_string *ddtrace_ffe_attributes_json(zval *attrs_zv) {
     smart_str buf = {0};
     zai_json_encode(&buf, attrs_zv, 0);
@@ -1735,6 +1823,222 @@ static void ddtrace_ffe_update_empty_array_property(zval *object, const char *na
     zval_ptr_dtor(&property_value);
 }
 
+// A flat JSON object of key => scalar, or NULL when the map is empty.
+static zend_string *ddtrace_ffe_features_json(HashTable *features) {
+    if (!features || zend_hash_num_elements(features) == 0) {
+        return NULL;
+    }
+    zval object;
+    ZVAL_ARR(&object, features);
+    smart_str buf = {0};
+    zai_json_encode(&buf, &object, PHP_JSON_UNESCAPED_SLASHES | PHP_JSON_FORCE_OBJECT | PHP_JSON_PRESERVE_ZERO_FRACTION);
+    if (!buf.s) {
+        return NULL;
+    }
+    smart_str_0(&buf);
+    return smart_str_extract(&buf);
+}
+
+static zend_string *ddtrace_ffe_exposure_features_json(const struct ddog_FfeFeatures *features) {
+    if (!features) {
+        return NULL;
+    }
+    zval map;
+    size_t count = ddog_ffe_features_count(features);
+    array_init(&map);
+    for (size_t i = 0; i < count; i++) {
+        struct ddog_FfeFeature feature = ddog_ffe_features_get(features, i);
+        for (size_t d = 0; d < feature.destinations_count; d++) {
+            ddog_CharSlice destination = ddog_ffe_features_destination(features, i, d);
+            if (destination.len != sizeof("EXPOSURE") - 1 || memcmp(destination.ptr, "EXPOSURE", destination.len) != 0) {
+                continue;
+            }
+            zval value;
+            switch (feature.value_type) {
+                case 1:
+                    ZVAL_DOUBLE(&value, feature.number_value);
+                    break;
+                case 2:
+                    ZVAL_BOOL(&value, feature.bool_value);
+                    break;
+                default:
+                    ZVAL_STR(&value, dd_CharSlice_to_zend_string(feature.string_value));
+                    break;
+            }
+            zend_symtable_str_update(Z_ARRVAL(map), feature.key.ptr ? feature.key.ptr : "", feature.key.len, &value);
+            break;
+        }
+    }
+    zend_string *json = ddtrace_ffe_features_json(Z_ARRVAL(map));
+    zval_ptr_dtor(&map);
+    return json;
+}
+
+// One entry per feature: key, typed value and destinations, in UFC order.
+static void ddtrace_ffe_features_value(zval *list, const struct ddog_FfeFeatures *features) {
+    size_t count = features ? ddog_ffe_features_count(features) : 0;
+
+    array_init_size(list, count);
+    for (size_t i = 0; i < count; i++) {
+        struct ddog_FfeFeature feature = ddog_ffe_features_get(features, i);
+        zval entry, value, destinations;
+
+        switch (feature.value_type) {
+            case 1:
+                ZVAL_DOUBLE(&value, feature.number_value);
+                break;
+            case 2:
+                ZVAL_BOOL(&value, feature.bool_value);
+                break;
+            default:
+                ZVAL_STR(&value, dd_CharSlice_to_zend_string(feature.string_value));
+                break;
+        }
+        array_init_size(&destinations, feature.destinations_count);
+        for (size_t d = 0; d < feature.destinations_count; d++) {
+            add_next_index_str(&destinations, dd_CharSlice_to_zend_string(ddog_ffe_features_destination(features, i, d)));
+        }
+        array_init_size(&entry, 3);
+        add_assoc_str(&entry, "key", dd_CharSlice_to_zend_string(feature.key));
+        add_assoc_zval(&entry, "value", &value);
+        add_assoc_zval(&entry, "destinations", &destinations);
+        add_next_index_zval(list, &entry);
+    }
+}
+
+static void ddtrace_ffe_update_features_property(zval *object, const struct ddog_FfeFeatures *features) {
+    zval list;
+    ddtrace_ffe_features_value(&list, features);
+    ddtrace_ffe_update_property(object, ZEND_STRL("features"), &list);
+    zval_ptr_dtor(&list);
+}
+
+static void ddtrace_ffe_add_exposure_candidate(zval *candidates, zend_string *flag_key, struct ddog_FfeResultView *result) {
+    zval candidate;
+    array_init(&candidate);
+    add_assoc_str(&candidate, "flagKey", zend_string_copy(flag_key));
+    add_assoc_str(&candidate, "variant", dd_CharSlice_to_zend_string(result->variant));
+    add_assoc_str(&candidate, "allocationKey", dd_CharSlice_to_zend_string(result->allocation_key));
+    add_assoc_long(&candidate, "serialId", result->serial_id);
+    add_assoc_bool(&candidate, "hasSerialId", result->has_serial_id);
+    zval features;
+    ddtrace_ffe_features_value(&features, result->features);
+    add_assoc_zval(&candidate, "features", &features);
+    add_next_index_zval(candidates, &candidate);
+}
+
+typedef struct {
+    zval observations;
+    zval exposures;
+    zend_string *targeting_key;
+    zval *attributes;
+    zend_string *attributes_json;
+    bool defer_exposures;
+    bool record_exposures;
+} ddtrace_ffe_dependency_context;
+
+static zend_string *ddtrace_ffe_exposure_attributes(ddtrace_ffe_dependency_context *context) {
+    if (!context->attributes_json) {
+        context->attributes_json = ddtrace_ffe_attributes_json(context->attributes);
+    }
+    return context->attributes_json;
+}
+
+static void ddtrace_ffe_record_dependency(ddtrace_ffe_dependency_context *context, struct ddog_FfeDependencyView dependency) {
+    struct ddog_FfeResultView result = dependency.result;
+    zend_string *flag_key = dd_CharSlice_to_zend_string(dependency.key);
+    zend_string *variant = ddtrace_ffe_result_string(result.variant);
+    zend_string *allocation_key = ddtrace_ffe_result_string(result.allocation_key);
+    // OpenFeature records its own root metric, but reached prerequisites have
+    // no public SDK invocation to report their native metrics separately.
+    ddtrace_ffe_record_evaluation_metric_result(flag_key, variant, allocation_key, result.reason, result.error_code);
+    if (context->record_exposures && dependency.exposure_eligible && result.do_log && variant && allocation_key) {
+        if (context->defer_exposures) {
+            ddtrace_ffe_add_exposure_candidate(&context->exposures, flag_key, &result);
+        } else {
+            zend_string *features = ddtrace_ffe_exposure_features_json(result.features);
+            ddtrace_ffe_record_exposure(flag_key, context->targeting_key, ddtrace_ffe_exposure_attributes(context), allocation_key,
+                variant, result.serial_id, result.has_serial_id, features);
+            if (features) zend_string_release(features);
+        }
+    }
+    zval observation;
+    array_init(&observation);
+    add_assoc_str(&observation, "flagKey", flag_key);
+    ddtrace_ffe_add_nullable_str(&observation, "variant", variant);
+    ddtrace_ffe_add_nullable_str(&observation, "allocationKey", allocation_key);
+    const char *error = ddtrace_ffe_error_name(result.error_code);
+    if (error) {
+        add_assoc_string(&observation, "errorCode", (char *)error);
+    } else {
+        add_assoc_null(&observation, "errorCode");
+    }
+    add_assoc_bool(&observation, "observeFullEvaluationData", result.observe_full_evaluation_data);
+    zval features;
+    ddtrace_ffe_features_value(&features, result.features);
+    add_assoc_zval(&observation, "features", &features);
+    add_next_index_zval(&context->observations, &observation);
+    if (variant) zend_string_release(variant);
+    if (allocation_key) zend_string_release(allocation_key);
+}
+
+static void ddtrace_ffe_return_evaluation(zval *return_value, const struct ddog_FfeEvaluation *evaluation,
+        zend_string *flag_key, int32_t type_id, zend_string *targeting_key, zval *attrs_zv,
+        bool record_metric, bool record_exposure, bool defer_exposures) {
+    struct ddog_FfeResultView result = ddog_ffe_evaluation_result(evaluation);
+    ddtrace_ffe_dependency_context dependencies = {
+        .targeting_key = targeting_key, .attributes = attrs_zv,
+        .defer_exposures = defer_exposures, .record_exposures = record_exposure || defer_exposures
+    };
+    array_init(&dependencies.observations);
+    array_init(&dependencies.exposures);
+    size_t count = ddog_ffe_evaluation_dependencies_count(evaluation);
+    for (size_t i = 0; i < count; i++) {
+        ddtrace_ffe_record_dependency(&dependencies, ddog_ffe_evaluation_dependency_get(evaluation, i));
+    }
+    zend_string *variant = ddtrace_ffe_result_string(result.variant);
+    zend_string *allocation_key = ddtrace_ffe_result_string(result.allocation_key);
+    if (record_metric) {
+        ddtrace_ffe_record_evaluation_metric_result(flag_key, variant, allocation_key, result.reason, result.error_code);
+    }
+    // OpenFeature records the root separately after application hooks succeed.
+    if (record_exposure && result.do_log && allocation_key && variant) {
+        if (defer_exposures) {
+            ddtrace_ffe_add_exposure_candidate(&dependencies.exposures, flag_key, &result);
+        } else {
+            zend_string *features_json = ddtrace_ffe_exposure_features_json(result.features);
+            ddtrace_ffe_record_exposure(flag_key, targeting_key, ddtrace_ffe_exposure_attributes(&dependencies),
+                allocation_key, variant, result.serial_id, result.has_serial_id, features_json);
+            if (features_json) zend_string_release(features_json);
+        }
+    } else if (record_exposure) {
+        LOG(DEBUG, "Feature Flags: exposure suppressed; %s",
+            !result.do_log ? "evaluation doLog=false (see native evaluation reason/error)" : "missing allocation key or variant");
+    }
+    if (dependencies.attributes_json) zend_string_release(dependencies.attributes_json);
+    ddtrace_ffe_log_evaluation(flag_key, type_id, targeting_key, attrs_zv, &result);
+
+    object_init_ex(return_value, ddtrace_ce_ffe_result);
+    ddtrace_ffe_update_nullable_string_property(return_value, ZEND_STRL("valueJson"), ddtrace_ffe_result_string(result.value_json));
+    ddtrace_ffe_update_nullable_string_property(return_value, ZEND_STRL("variant"), variant);
+    ddtrace_ffe_update_nullable_string_property(return_value, ZEND_STRL("allocationKey"), allocation_key);
+    ddtrace_ffe_update_long_property(return_value, ZEND_STRL("reason"), ddtrace_ffe_effective_reason(result.reason, result.error_code));
+    ddtrace_ffe_update_long_property(return_value, ZEND_STRL("errorCode"), result.error_code);
+    ddtrace_ffe_update_bool_property(return_value, ZEND_STRL("doLog"), result.do_log);
+    ddtrace_ffe_update_bool_property(return_value, ZEND_STRL("observeFullEvaluationData"), result.observe_full_evaluation_data);
+    // Zero is a valid serial ID; absence must remain distinct from it.
+    if (result.has_serial_id) {
+        ddtrace_ffe_update_long_property(return_value, ZEND_STRL("serialId"), (zend_long)result.serial_id);
+    }
+    ddtrace_ffe_update_property(return_value, ZEND_STRL("dependencyEvaluations"), &dependencies.observations);
+    ddtrace_ffe_update_property(return_value, ZEND_STRL("exposureCandidates"), &dependencies.exposures);
+    zval_ptr_dtor(&dependencies.observations);
+    zval_ptr_dtor(&dependencies.exposures);
+    ddtrace_ffe_update_empty_array_property(return_value, ZEND_STRL("providerState"));
+    // PHP 7 drops array defaults of internal class properties, so set it here.
+    ddtrace_ffe_update_features_property(return_value, result.features);
+}
+
 PHP_FUNCTION(DDTrace_ffe_evaluate) {
     zend_string *flag_key;
     zend_long type_id_zl;
@@ -1749,20 +2053,24 @@ PHP_FUNCTION(DDTrace_ffe_evaluate) {
     zend_ulong num_key;
     zend_string *key;
     zval *value;
-    struct ddog_FfeResult result;
     zend_bool record_metric = true;
-    zend_string *value_json;
-    zend_string *variant;
-    zend_string *allocation_key;
+    zend_bool record_exposure = true;
+    zend_bool defer_exposures = false;
 
-    ZEND_PARSE_PARAMETERS_START(4, 5)
+    ZEND_PARSE_PARAMETERS_START(4, 7)
         Z_PARAM_STR(flag_key)
         Z_PARAM_LONG(type_id_zl)
         Z_PARAM_STR_OR_NULL(targeting_key)
         Z_PARAM_ARRAY(attrs_zv)
         Z_PARAM_OPTIONAL
         Z_PARAM_BOOL(record_metric)
+        Z_PARAM_BOOL(record_exposure)
+        Z_PARAM_BOOL(defer_exposures)
     ZEND_PARSE_PARAMETERS_END();
+
+    if (!ddtrace_ffe_enabled()) {
+        LOG_ONCE(DEBUG, "Feature Flags: flagging provider is disabled, so no flag configuration will be received and default values are returned; check DD_FEATURE_FLAGS_ENABLED and DD_FEATURE_FLAGS_CONFIGURATION_SOURCE at startup (environment or php.ini) and restart");
+    }
 
     type_id = (int32_t) type_id_zl;
     attributes = Z_ARRVAL_P(attrs_zv);
@@ -1818,131 +2126,51 @@ PHP_FUNCTION(DDTrace_ffe_evaluate) {
         attrs_count = idx;
     }
 
-    result = ddog_ffe_evaluate(
-        dd_zend_string_to_CharSlice(flag_key),
-        type_id,
-        dd_zend_string_to_CharSlice(targeting_key),
-        c_attrs,
-        attrs_count
+    ddtrace_ffe_before_evaluate();
+    struct ddog_FfeEvaluation *evaluation = ddog_ffe_evaluate(
+        dd_zend_string_to_CharSlice(flag_key), type_id,
+        dd_zend_string_to_CharSlice(targeting_key), c_attrs, attrs_count
     );
-    if (c_attrs) {
-        efree(c_attrs);
-    }
+    if (c_attrs) efree(c_attrs);
     if (owned_attr_keys) {
         for (size_t i = 0; i < attrs_count; i++) {
-            if (owned_attr_keys[i]) {
-                zend_string_release(owned_attr_keys[i]);
-            }
+            if (owned_attr_keys[i]) zend_string_release(owned_attr_keys[i]);
         }
         efree(owned_attr_keys);
     }
-
-    if (!result.valid) {
-        if (record_metric) {
-            ddtrace_ffe_record_evaluation_metric(flag_key, NULL, "ERROR", "PROVIDER_NOT_READY", NULL);
-        }
+    if (!evaluation) {
+        LOG(DEBUG, "Feature Flags: evaluation rejected; flag key is not valid UTF-8 or the value type is unknown (valueType=%s)", ddtrace_ffe_type_name(type_id));
+        if (record_metric) ddtrace_ffe_record_evaluation_metric(flag_key, NULL, "ERROR", "PROVIDER_NOT_READY", NULL);
         RETURN_NULL();
     }
-
-    value_json = result.value_json;
-    variant = result.variant;
-    allocation_key = result.allocation_key;
-
-    if (record_metric) {
-        ddtrace_ffe_record_evaluation_metric_result(
-            flag_key,
-            variant,
-            allocation_key,
-            result.reason,
-            result.error_code);
-    }
-
-    if (result.do_log && allocation_key && variant) {
-        zend_string *subject_attributes_json = ddtrace_ffe_attributes_json(attrs_zv);
-        ddtrace_ffe_record_exposure(
-            flag_key,
-            targeting_key,
-            subject_attributes_json,
-            allocation_key,
-            variant
-        );
-        zend_string_release(subject_attributes_json);
-    }
-
-    object_init_ex(return_value, ddtrace_ce_ffe_result);
-    ddtrace_ffe_update_nullable_string_property(return_value, ZEND_STRL("valueJson"), value_json);
-    ddtrace_ffe_update_nullable_string_property(return_value, ZEND_STRL("variant"), variant);
-    ddtrace_ffe_update_nullable_string_property(return_value, ZEND_STRL("allocationKey"), allocation_key);
-    ddtrace_ffe_update_long_property(return_value, ZEND_STRL("reason"), ddtrace_ffe_effective_reason(result.reason, result.error_code));
-    ddtrace_ffe_update_long_property(return_value, ZEND_STRL("errorCode"), result.error_code);
-    ddtrace_ffe_update_bool_property(return_value, ZEND_STRL("doLog"), result.do_log);
-    ddtrace_ffe_update_empty_array_property(return_value, ZEND_STRL("providerState"));
-}
-
-PHP_FUNCTION(dd_trace_send_traces_via_thread) {
-    char *payload = NULL;
-    zend_long num_traces = 0;
-    size_t payload_len = 0;
-    zval *curl_headers = NULL;
-
-    // Agent HTTP headers are now set at the extension level so 'curl_headers' from userland is ignored
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "las", &num_traces, &curl_headers, &payload,
-                                 &payload_len) == FAILURE) {
-        RETURN_THROWS();
-    }
-#ifndef _WIN32
-    bool result = ddtrace_send_traces_via_thread(num_traces, payload, payload_len);
-    dd_prepare_for_new_trace();
-    RETURN_BOOL(result);
-#else
-    RETURN_FALSE;
-#endif
-}
-
-PHP_FUNCTION(dd_trace_buffer_span) {
-    zval *trace_array = NULL;
-
-    if (zend_parse_parameters(ZEND_NUM_ARGS(), "a", &trace_array) == FAILURE) {
-        RETURN_THROWS();
-    }
-
-#ifndef _WIN32
-    if (!get_DD_TRACE_ENABLED() || get_global_DD_TRACE_SIDECAR_TRACE_SENDER()) {
-        RETURN_BOOL(0);
-    }
-
-    char *data;
-    size_t size;
-    if (ddtrace_serialize_simple_array_into_c_string(trace_array, &data, &size)) {
-        RETVAL_BOOL(ddtrace_coms_buffer_data(DDTRACE_G(traces_group_id), data, size));
-
-        free(data);
-        return;
-    } else {
-        RETURN_FALSE;
-    }
-#else
-    RETURN_BOOL(0);
-#endif
-}
-
-PHP_FUNCTION(dd_trace_coms_trigger_writer_flush) {
-    if (zend_parse_parameters_none() == FAILURE) {
-        RETURN_THROWS();
-    }
-
-#ifndef _WIN32
-    if (!get_DD_TRACE_ENABLED() || get_global_DD_TRACE_SIDECAR_TRACE_SENDER()) {
-        RETURN_LONG(0);
-    }
-
-    RETURN_LONG(ddtrace_coms_trigger_writer_flush());
-#else
-    RETURN_BOOL(0);
-#endif
+    // Zend allocation can bail out. No Rust evaluation frame is live here,
+    // and the immutable Rust-owned batch is released before forwarding it.
+    zend_try {
+        ddtrace_ffe_return_evaluation(return_value, evaluation, flag_key, type_id, targeting_key, attrs_zv,
+            record_metric, record_exposure, defer_exposures);
+    } zend_catch {
+        ddog_ffe_evaluation_drop(evaluation);
+        zend_bailout();
+    } zend_end_try();
+    ddog_ffe_evaluation_drop(evaluation);
 }
 
 #define FUNCTION_NAME_MATCHES(function) zend_string_equals_literal(function_val, function)
+
+static bool ddtrace_otel_config_is_reportable(zend_string *name) {
+    static const char otel_prefix[] = "OTEL_";
+    static const char otlp_prefix[] = "OTEL_EXPORTER_OTLP";
+    static const char headers_suffix[] = "_HEADERS";
+    size_t name_len = ZSTR_LEN(name);
+    if (name_len < sizeof(otel_prefix) - 1
+        || memcmp(ZSTR_VAL(name), otel_prefix, sizeof(otel_prefix) - 1) != 0) {
+        return false;
+    }
+    return name_len < sizeof(otlp_prefix) + sizeof(headers_suffix) - 2
+        || memcmp(ZSTR_VAL(name), otlp_prefix, sizeof(otlp_prefix) - 1) != 0
+        || memcmp(ZSTR_VAL(name) + name_len - sizeof(headers_suffix) + 1,
+            headers_suffix, sizeof(headers_suffix) - 1) != 0;
+}
 
 PHP_FUNCTION(dd_trace_internal_fn) {
     UNUSED(execute_data);
@@ -1957,9 +2185,8 @@ PHP_FUNCTION(dd_trace_internal_fn) {
     RETVAL_FALSE;
     if (ZSTR_LEN(function_val) > 0) {
         if (FUNCTION_NAME_MATCHES("finalize_telemetry")) {
-            ddog_QueueId queueId = DATADOG_G(sidecar_queue_id);
+            // Keeps the application, for the lifecycle end to stop its telemetry
             datadog_sidecar_finalize(false);
-            DATADOG_G(sidecar_queue_id) = queueId; // usually we want to stop using it, except here
             datadog_telemetry_lifecycle_end();
             RETVAL_TRUE;
         } else if (params_count == 3 && FUNCTION_NAME_MATCHES("force_overwrite_property")) {
@@ -1978,7 +2205,7 @@ PHP_FUNCTION(dd_trace_internal_fn) {
             }
         } else if (params_count == 1 && FUNCTION_NAME_MATCHES("detect_composer_installed_json")) {
             ddog_CharSlice path = dd_zend_string_to_CharSlice(Z_STR_P(ZVAL_VARARG_PARAM(params, 0)));
-            ddtrace_detect_composer_installed_json(&DATADOG_G(sidecar), datadog_sidecar_instance_id, &DATADOG_G(sidecar_queue_id), path);
+            ddtrace_detect_composer_installed_json(&DATADOG_G(sidecar), path);
             RETVAL_TRUE;
         } else if (params_count == 2 && FUNCTION_NAME_MATCHES("mark_integration_loaded")) {
             zval *name = ZVAL_VARARG_PARAM(params, 0);
@@ -1989,7 +2216,7 @@ PHP_FUNCTION(dd_trace_internal_fn) {
         } else if (params_count == 2 && FUNCTION_NAME_MATCHES("track_otel_config")) {
             zval *config_name = ZVAL_VARARG_PARAM(params, 0);
             zval *config_value = ZVAL_VARARG_PARAM(params, 1);
-            if (Z_TYPE_P(config_name) == IS_STRING) {
+            if (Z_TYPE_P(config_name) == IS_STRING && ddtrace_otel_config_is_reportable(Z_STR_P(config_name))) {
                 // Store the config name and value in the HashTable
                 zval value_copy;
                 ZVAL_COPY(&value_copy, config_value);
@@ -2024,12 +2251,15 @@ PHP_FUNCTION(dd_trace_internal_fn) {
                 RETURN_FALSE;
             }
             ddog_sidecar_send_garbage(&DATADOG_G(sidecar));
-            datadog_force_new_instance_id();
             RETURN_TRUE;
         } else if (FUNCTION_NAME_MATCHES("reload_process_tags")) {
             if (datadog_process_tags_enabled()) {
                 datadog_process_tags_reload();
                 datadog_sidecar_update_process_tags();
+#ifdef __linux__
+                zend_string *process_tags = datadog_process_tags_get_serialized();
+                datadog_publish_otel_process_context(dd_zend_string_to_CharSlice(process_tags));
+#endif
             }
             RETVAL_TRUE;
         } else if (params_count == 1 && FUNCTION_NAME_MATCHES("set_container_tags_hash")) {
@@ -2045,6 +2275,7 @@ PHP_FUNCTION(dd_trace_internal_fn) {
             }
         } else if (FUNCTION_NAME_MATCHES("synchronous_flush")) {
             uint32_t timeout = 1000;
+            ddog_SidecarFlushOptions flush_options = {.traces_and_stats = true, .flag_evaluations = true};
             if (params_count == 1) {
                 timeout = Z_LVAL_P(ZVAL_VARARG_PARAM(params, 0));
             }
@@ -2053,42 +2284,15 @@ PHP_FUNCTION(dd_trace_internal_fn) {
                 if (dd_rinit_once_done) {
                     ddtrace_coms_synchronous_flush(timeout);
                 }
-            } else
+            }
 #endif
             if (DATADOG_G(sidecar)) {
-                datadog_ffi_try("Failed synchronously flushing traces", ddog_sidecar_flush(&DATADOG_G(sidecar), (ddog_SidecarFlushOptions){.traces_and_stats = true}));
+                datadog_ffi_try("Failed synchronously flushing traces and flag evaluations", ddog_sidecar_flush(&DATADOG_G(sidecar), flush_options));
             }
             RETVAL_TRUE;
 #ifndef _WIN32
-        } else if (FUNCTION_NAME_MATCHES("init_and_start_writer")) {
-            RETVAL_BOOL(ddtrace_coms_init_and_start_writer());
-        } else if (FUNCTION_NAME_MATCHES("ddtrace_coms_next_group_id")) {
-            RETVAL_LONG(ddtrace_coms_next_group_id());
-        } else if (params_count == 2 && FUNCTION_NAME_MATCHES("ddtrace_coms_buffer_span")) {
-            zval *group_id = ZVAL_VARARG_PARAM(params, 0);
-            zval *trace_array = ZVAL_VARARG_PARAM(params, 1);
-            char *data = NULL;
-            size_t size = 0;
-            if (ddtrace_serialize_simple_array_into_c_string(trace_array, &data, &size)) {
-                RETVAL_BOOL(ddtrace_coms_buffer_data(Z_LVAL_P(group_id), data, size));
-                free(data);
-            } else {
-                RETVAL_FALSE;
-            }
-        } else if (params_count == 2 && FUNCTION_NAME_MATCHES("ddtrace_coms_buffer_data")) {
-            zval *group_id = ZVAL_VARARG_PARAM(params, 0);
-            zval *data = ZVAL_VARARG_PARAM(params, 1);
-            RETVAL_BOOL(ddtrace_coms_buffer_data(Z_LVAL_P(group_id), Z_STRVAL_P(data), Z_STRLEN_P(data)));
-        } else if (FUNCTION_NAME_MATCHES("shutdown_writer")) {
-            RETVAL_BOOL(ddtrace_coms_flush_shutdown_writer_synchronous());
         } else if (params_count == 1 && FUNCTION_NAME_MATCHES("set_writer_send_on_flush")) {
             RETVAL_BOOL(ddtrace_coms_set_writer_send_on_flush(IS_TRUE_P(ZVAL_VARARG_PARAM(params, 0))));
-        } else if (FUNCTION_NAME_MATCHES("test_consumer")) {
-            ddtrace_coms_test_consumer();
-            RETVAL_TRUE;
-        } else if (FUNCTION_NAME_MATCHES("test_writers")) {
-            ddtrace_coms_test_writers();
-            RETVAL_TRUE;
         } else if (FUNCTION_NAME_MATCHES("test_msgpack_consumer")) {
             ddtrace_coms_test_msgpack_consumer();
             RETVAL_TRUE;
@@ -2114,6 +2318,31 @@ PHP_FUNCTION(dd_trace_internal_fn) {
                 waited += 10;
             }
             RETVAL_BOOL(ddog_is_agent_info_ready());
+        // await_ffe_config is a test/debug helper (like the other
+        // dd_trace_internal_fn helpers): it actively pumps Remote Config and can
+        // block for up to 5s, so long-running CLI test servers (the system-tests
+        // parametric app / ffe-dogfooding harness) can deterministically wait for
+        // the pushed UFC before evaluating.
+        } else if (FUNCTION_NAME_MATCHES("await_ffe_config")) {
+            // Block until the sidecar has delivered an FFE (FFE_FLAGS) Remote Config update and the
+            // worker has applied it. In long-running CLI servers (e.g. the parametric apps) the
+            // SIGVTALRM-driven remote-config refresh is starved because the process spends most of
+            // its time blocked in IO rather than burning CPU time, so an evaluation issued right
+            // after the agent ACKnowledges the config would otherwise still see no config and fall
+            // back to defaults. Actively pump remote configs here (same shape as await_agent_info)
+            // so feature-flag evaluation observes the pushed UFC. Times out after 5 seconds.
+            uint32_t timeout_ms = 5000;
+            if (params_count == 1) {
+                timeout_ms = (uint32_t)Z_LVAL_P(ZVAL_VARARG_PARAM(params, 0));
+            }
+            uint32_t waited = 0;
+            while (!ddog_ffe_has_config() && waited < timeout_ms) {
+                // Actively read the SHM so we pick up the update the sidecar wrote.
+                datadog_check_for_new_config_now();
+                usleep(10000); // 10ms
+                waited += 10;
+            }
+            RETVAL_BOOL(ddog_ffe_has_config());
         } else if (FUNCTION_NAME_MATCHES("get_loaded_remote_configs")) {
             // Returns a PHP array mapping loaded RC config IDs to their content summary.
             // e.g. ["datadog/2/LIVE_DEBUGGING/logProbe_log.../config" => ["type"=>"probe","id"=>"log..."]]
@@ -2126,6 +2355,10 @@ PHP_FUNCTION(dd_trace_internal_fn) {
             } else {
                 array_init(return_value);
             }
+        } else if (FUNCTION_NAME_MATCHES("process_remote_config")) {
+            // Test/debug helper for exercising Remote Config at precise lifecycle points.
+            datadog_check_for_new_config_now();
+            RETVAL_TRUE;
         } else if (FUNCTION_NAME_MATCHES("await_remote_config")) {
             uint32_t timeout_sec = 10;
             if (params_count == 1) {
@@ -2195,6 +2428,7 @@ PHP_FUNCTION(dd_trace_set_trace_id) {
     datadog_trace_id new_trace_id = ddtrace_parse_userland_trace_id(trace_id);
     if (new_trace_id.low || new_trace_id.high || (ZSTR_LEN(trace_id) == 1 && ZSTR_VAL(trace_id)[0] == '0')) {
         DDTRACE_G(distributed_trace_id) = new_trace_id;
+        DDTRACE_G(distributed_trace_flags) = new_trace_id.low || new_trace_id.high ? 0 : DDTRACE_TRACE_FLAG_RANDOM;
         RETURN_TRUE;
     }
 
@@ -2230,15 +2464,18 @@ PHP_FUNCTION(dd_trace_synchronous_flush) {
         RETURN_NULL();
     }
 
+    // FFE's coalescer is shared: evaluations may have come from another PHP
+    // thread even when this thread has never submitted one.
+    ddog_SidecarFlushOptions flush_options = {.traces_and_stats = true, .flag_evaluations = true};
 #ifndef _WIN32
     if (!get_global_DD_TRACE_SIDECAR_TRACE_SENDER()) {
         if (dd_rinit_once_done) {
             ddtrace_coms_synchronous_flush(timeout);
         }
-    } else
+    }
 #endif
     if (DATADOG_G(sidecar)) {
-        datadog_ffi_try("Failed synchronously flushing traces", ddog_sidecar_flush(&DATADOG_G(sidecar), (ddog_SidecarFlushOptions){.traces_and_stats = true}));
+        datadog_ffi_try("Failed synchronously flushing traces and flag evaluations", ddog_sidecar_flush(&DATADOG_G(sidecar), flush_options));
     }
     RETURN_NULL();
 }
@@ -2628,13 +2865,19 @@ PHP_FUNCTION(DDTrace_set_distributed_tracing_context) {
                 .low = root_span->span_id,
                 .time = get_DD_TRACE_128_BIT_TRACEID_GENERATION_ENABLED() ? root_span->start / ZEND_NANO_IN_SEC : 0,
             };
+            root_span->trace_flags = DDTRACE_TRACE_FLAG_RANDOM;
         } else {
             root_span->trace_id = new_trace_id;
+            root_span->trace_flags = 0;
         }
         ddtrace_update_root_id_properties(root_span);
+#ifdef __linux__
+        ddtrace_otel_update_trace_id(root_span);
+#endif
     } else {
         DDTRACE_G(distributed_trace_id) = new_trace_id;
         DDTRACE_G(distributed_parent_trace_id) = new_parent_id;
+        DDTRACE_G(distributed_trace_flags) = new_trace_id.low || new_trace_id.high ? 0 : DDTRACE_TRACE_FLAG_RANDOM;
     }
 
     if (origin) {
@@ -2651,17 +2894,17 @@ PHP_FUNCTION(DDTrace_set_distributed_tracing_context) {
     }
 
     if (tags) {
-        zend_array *root_meta = &DDTRACE_G(root_span_tags_preset);
+        zend_array *root_attributes = &DDTRACE_G(root_span_tags_preset);
         zend_array *propagated_tags = &DDTRACE_G(propagated_root_span_tags);
         if (root_span) {
-            root_meta = ddtrace_property_array(&root_span->property_meta);
+            root_attributes = ddtrace_property_array(&root_span->property_attributes);
             propagated_tags = ddtrace_property_array(&root_span->property_propagated_tags);
         }
 
         if (Z_TYPE_P(tags) == IS_STRING) {
-            ddtrace_add_tracer_tags_from_header(Z_STR_P(tags), root_meta, propagated_tags);
+            ddtrace_add_tracer_tags_from_header(Z_STR_P(tags), root_attributes, propagated_tags);
         } else if (Z_TYPE_P(tags) == IS_ARRAY) {
-            ddtrace_add_tracer_tags_from_array(Z_ARR_P(tags), root_meta, propagated_tags);
+            ddtrace_add_tracer_tags_from_array(Z_ARR_P(tags), root_attributes, propagated_tags);
         }
     }
 
@@ -2735,7 +2978,7 @@ static ddtrace_distributed_tracing_result dd_parse_distributed_tracing_headers_f
 
     *success = parse_tracing_headers_common(INTERNAL_FUNCTION_PARAM_PASSTHRU, &func, &use_server_headers, &array);
     if (!*success || !get_DD_TRACE_ENABLED()) {
-        return (ddtrace_distributed_tracing_result){0};
+        return (ddtrace_distributed_tracing_result){.otel_sampling = DDTRACE_OTEL_SAMPLING_STATE_INIT};
     }
 
     func.fci.param_count = 1;
@@ -2813,6 +3056,136 @@ PHP_FUNCTION(DDTrace_Internal_flush_ffe_evaluation_metrics) {
     ZEND_PARSE_PARAMETERS_NONE();
 
     RETURN_BOOL(ddtrace_ffe_flush_evaluation_metrics());
+}
+
+PHP_FUNCTION(DDTrace_Internal_ffe_provider_state) {
+    ZEND_PARSE_PARAMETERS_NONE();
+    ddtrace_ffe_provider_state(return_value);
+}
+
+PHP_FUNCTION(DDTrace_Internal_record_ffe_flag_evaluation) {
+    zend_string *flag_key, *variant = NULL, *allocation_key = NULL, *targeting_key = NULL, *error_type = NULL;
+    HashTable *attributes;
+    zend_bool runtime_default_used, observe_full_evaluation_data;
+    zend_long evaluation_timestamp_ms;
+    zend_bool targeting_key_invalid = false;
+    HashTable *features = NULL;
+    ZEND_PARSE_PARAMETERS_START(9, 11)
+        Z_PARAM_STR(flag_key)
+        Z_PARAM_STR_OR_NULL(variant)
+        Z_PARAM_STR_OR_NULL(allocation_key)
+        Z_PARAM_STR_OR_NULL(targeting_key)
+        Z_PARAM_ARRAY_HT(attributes)
+        Z_PARAM_STR_OR_NULL(error_type)
+        Z_PARAM_BOOL(runtime_default_used)
+        Z_PARAM_BOOL(observe_full_evaluation_data)
+        Z_PARAM_LONG(evaluation_timestamp_ms)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_BOOL(targeting_key_invalid)
+        Z_PARAM_ARRAY_HT(features)
+    ZEND_PARSE_PARAMETERS_END();
+    zend_string *features_json = ddtrace_ffe_features_json(features);
+    bool recorded = ddtrace_ffe_record_flag_evaluation(flag_key, variant, allocation_key,
+        targeting_key, attributes, error_type, runtime_default_used, observe_full_evaluation_data,
+        evaluation_timestamp_ms, targeting_key_invalid, features_json);
+    if (features_json) {
+        zend_string_release(features_json);
+    }
+    RETURN_BOOL(recorded);
+}
+
+PHP_FUNCTION(DDTrace_Internal_record_ffe_exposure) {
+    zend_string *flag_key, *targeting_key = NULL, *allocation_key, *variant;
+    zval *attributes;
+    zend_long serial_id = 0;
+    zend_bool serial_id_is_null = true;
+    HashTable *features = NULL;
+    ZEND_PARSE_PARAMETERS_START(5, 7)
+        Z_PARAM_STR(flag_key)
+        Z_PARAM_STR_OR_NULL(targeting_key)
+        Z_PARAM_ARRAY(attributes)
+        Z_PARAM_STR(allocation_key)
+        Z_PARAM_STR(variant)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_LONG_EX(serial_id, serial_id_is_null, 1, 0)
+        Z_PARAM_ARRAY_HT(features)
+    ZEND_PARSE_PARAMETERS_END();
+
+    zend_string *subject_attributes_json = ddtrace_ffe_attributes_json(attributes);
+    zend_string *features_json = ddtrace_ffe_features_json(features);
+    ddtrace_ffe_record_exposure(flag_key, targeting_key, subject_attributes_json,
+        allocation_key, variant, (int32_t) serial_id, !serial_id_is_null, features_json);
+    zend_string_release(subject_attributes_json);
+    if (features_json) {
+        zend_string_release(features_json);
+    }
+}
+
+PHP_FUNCTION(DDTrace_Internal_dsm_set_checkpoint) {
+    zend_array *edge_tags;
+    zend_string *context = NULL;
+    zend_long payload_size = 0;
+
+    ZEND_PARSE_PARAMETERS_START(1, 3)
+        Z_PARAM_ARRAY_HT(edge_tags)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_STR_OR_NULL(context)
+        Z_PARAM_LONG(payload_size)
+    ZEND_PARSE_PARAMETERS_END();
+
+    zend_string *next_context = ddtrace_dsm_set_checkpoint(edge_tags, context, payload_size);
+    if (next_context) {
+        RETURN_STR(next_context);
+    }
+    RETURN_NULL();
+}
+
+PHP_FUNCTION(DDTrace_Internal_dsm_track_backlog) {
+    zend_array *tags;
+    zend_long offset;
+
+    ZEND_PARSE_PARAMETERS_START(2, 2)
+        Z_PARAM_ARRAY_HT(tags)
+        Z_PARAM_LONG(offset)
+    ZEND_PARSE_PARAMETERS_END();
+
+    ddtrace_dsm_track_backlog(tags, offset);
+}
+
+PHP_FUNCTION(DDTrace_Internal_dsm_push_pathway) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
+    ddtrace_dsm_push_pathway();
+}
+
+PHP_FUNCTION(DDTrace_Internal_dsm_pop_pathway) {
+    ZEND_PARSE_PARAMETERS_NONE();
+
+    ddtrace_dsm_pop_pathway();
+}
+
+PHP_FUNCTION(DDTrace_Internal_kafka_cluster_id) {
+    zend_object *kafka;
+    zend_string *bootstrap_servers = NULL;
+    zend_long wait_ms = 0;
+
+    ZEND_PARSE_PARAMETERS_START(1, 3)
+        Z_PARAM_OBJ(kafka)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_STR_OR_NULL(bootstrap_servers)
+        Z_PARAM_LONG(wait_ms)
+    ZEND_PARSE_PARAMETERS_END();
+
+    if (!ddtrace_kafka_is_client(kafka)) {
+        zend_argument_type_error(1, "must be of type RdKafka\\KafkaConsumer|RdKafka, %s given", ZSTR_VAL(kafka->ce->name));
+        RETURN_THROWS();
+    }
+
+    zend_string *cluster_id = ddtrace_kafka_cluster_id(kafka, bootstrap_servers, wait_ms);
+    if (cluster_id) {
+        RETURN_STR(cluster_id);
+    }
+    RETURN_NULL();
 }
 
 /* {{{ proto array generate_distributed_tracing_headers() */
@@ -2950,6 +3323,9 @@ PHP_FUNCTION(DDTrace_startup_logs) {
 
     smart_str buf = {0};
     datadog_startup_logging_json(&buf, 0);
+    if (!buf.s) {
+        RETURN_EMPTY_STRING();
+    }
     ZVAL_NEW_STR(return_value, buf.s);
 }
 
@@ -3002,6 +3378,11 @@ PHP_FUNCTION(DDTrace_curl_multi_exec_get_request_spans) {
         ZVAL_NEW_EMPTY_REF(return_value);
         ZVAL_EMPTY_ARRAY(Z_REFVAL_P(return_value));
     }
+
+#if PHP_VERSION_ID >= 80600
+    // By-reference internal functions must unwrap the reference when the call result is a TMP
+    zend_return_unwrap_ref(execute_data, return_value);
+#endif
 }
 
 PHP_FUNCTION(DDTrace_resource_weak_store) {

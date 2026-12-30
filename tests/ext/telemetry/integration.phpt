@@ -11,6 +11,8 @@ require __DIR__ . '/../includes/clear_skipif_telemetry.inc'
 DD_TRACE_GENERATE_ROOT_SPAN=0
 _DD_LOAD_TEST_INTEGRATIONS=1
 DD_INSTRUMENTATION_TELEMETRY_ENABLED=1
+DD_TRACE_AGENT_TIMEOUT=200
+DD_TRACE_RETRY_INTERVAL=1
 --INI--
 datadog.trace.agent_url="file://{PWD}/integration-telemetry.out"
 --FILE--
@@ -22,7 +24,7 @@ namespace DDTrace\Test
     {
         static function init(): int
         {
-            dd_trace_method("Test", "public_static_method", function() {
+            \DDTrace\trace_method("Test", "public_static_method", function() {
                 echo "test_access hook" . PHP_EOL;
             });
             return self::LOADED;
@@ -32,6 +34,7 @@ namespace DDTrace\Test
 
 namespace
 {
+    require __DIR__ . '/../includes/telemetry_file.inc';
     class Test
     {
         public static function public_static_method()
@@ -46,22 +49,14 @@ namespace
 
     for ($i = 0; $i < 300; ++$i) {
         ("us" . "leep")(100000);
-        if (file_exists(__DIR__ . '/integration-telemetry.out')) {
-            foreach (file(__DIR__ . '/integration-telemetry.out') as $l) {
-                if ($l) {
-                    $json = json_decode($l, true);
-                    $batch = $json["request_type"] == "message-batch" ? $json["payload"] : [$json];
-                    foreach ($batch as $json) {
-                        if ($json["request_type"] == "app-started" && !empty($json["payload"]["integrations"])) {
-                            var_dump(["integrations" => $json["payload"]["integrations"]]);
-                            break 3;
-                        }
-                        if ($json["request_type"] == "app-integrations-change") {
-                            var_dump($json["payload"]);
-                            break 3;
-                        }
-                    }
-                }
+        foreach (read_telemetry_file(__DIR__ . '/integration-telemetry.out') as $json) {
+            if ($json["request_type"] == "app-started" && !empty($json["payload"]["integrations"])) {
+                var_dump(["integrations" => $json["payload"]["integrations"]]);
+                break 2;
+            }
+            if ($json["request_type"] == "app-integrations-change") {
+                var_dump($json["payload"]);
+                break 2;
             }
         }
     }
@@ -78,7 +73,7 @@ array(1) {
   ["integrations"]=>
   array(1) {
     [0]=>
-    array(5) {
+    array(6) {
       ["name"]=>
       string(37) "ddtrace\test\testsandboxedintegration"
       ["enabled"]=>
@@ -88,6 +83,8 @@ array(1) {
       ["compatible"]=>
       NULL
       ["auto_enabled"]=>
+      NULL
+      ["error"]=>
       NULL
     }
   }

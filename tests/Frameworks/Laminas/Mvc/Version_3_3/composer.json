@@ -17,18 +17,19 @@
         "laminas/laminas-mvc": "3.3.*",
         "laminas/laminas-authentication": "^2.9",
         "laminas/laminas-db": "^2.13",
-        "laminas/laminas-session": "^2.10"
+        "laminas/laminas-session": "^2.10",
+        "laminas/laminas-i18n": "^2.12"
     },
     "autoload": {
         "psr-4": {
             "Application\\": "module/Application/src/"
-        },
-        "files": ["../../../../Appsec/Mock.php"]
+        }
     },
     "autoload-dev": {
         "psr-4": {
             "ApplicationTest\\": "module/Application/test/"
-        }
+        },
+        "files": ["../../../../Appsec/Mock.php"]
     },
     "scripts": {
         "clear-config-cache": "php bin/clear-config-cache.php",

@@ -1,16 +1,16 @@
 //! This module has code related to generating wall-time profiles. Due to
 //! implementation reasons, it has cpu-time code as well.
 
-use crate::bindings::{zend_execute_data, zend_interrupt_function, VmInterruptFn};
-use crate::{profiling::Profiler, RefCellExt, REQUEST_LOCALS};
+use crate::profiling::bindings::{zend_execute_data, zend_interrupt_function, VmInterruptFn};
+use crate::profiling::module_globals;
+use crate::profiling::profiler::Profiler;
 use core::ptr;
-use log::debug;
-use std::sync::atomic::Ordering;
+use core::sync::atomic::Ordering;
 
 #[cfg(not(php_frameless))]
 mod execute_internal {
     use super::*;
-    use crate::zend;
+    use crate::profiling::zend;
     use std::mem::MaybeUninit;
     use zend::{zend_execute_internal, zval, ZEND_ACC_CALL_VIA_TRAMPOLINE};
 
@@ -79,7 +79,7 @@ mod execute_internal {
         unsafe { prev_execute_internal(execute_data, return_value) };
 
         // See safety section of `execute_data_func_is_trampoline` docs for why
-        // the leaf frame is used  instead of the execute_data ptr.
+        // the leaf frame is used instead of the execute_data ptr.
         ddog_php_prof_interrupt_function(leaf_frame);
     }
 
@@ -109,31 +109,40 @@ static mut PREV_INTERRUPT_FUNCTION: Option<VmInterruptFn> = None;
 #[no_mangle]
 #[inline(never)]
 pub extern "C" fn ddog_php_prof_interrupt_function(execute_data: *mut zend_execute_data) {
-    let result = REQUEST_LOCALS.try_with_borrow(|locals| {
-        if !locals.system_settings().profiling_enabled {
-            return;
-        }
+    // SAFETY: interrupt callbacks run while the current PHP thread's module globals are valid.
+    let atomic_count = unsafe { &(*module_globals::get_profiler_globals()).interrupt_count };
 
-        /* Other extensions/modules or the engine itself may trigger an
-         * interrupt, but given how expensive it is to gather a stack trace,
-         * it should only be done if we triggered it ourselves. So
-         * interrupt_count serves dual purposes:
-         *  1. Track how many interrupts there were.
-         *  2. Ensure we don't collect on someone else's interrupt.
-         */
-        let interrupt_count = locals.interrupt_count.swap(0, Ordering::SeqCst);
-        if interrupt_count == 0 {
-            return;
-        }
+    /* Other extensions/modules or the engine itself may trigger an
+     * interrupt, but given how expensive it is to gather a stack trace,
+     * it should only be done if we triggered it ourselves. So
+     * interrupt_count serves dual purposes:
+     *  1. Track how many interrupts there were.
+     *  2. Ensure we don't collect on someone else's interrupt.
+     *
+     * Through the zend_execute_internal hook, this runs on every internal
+     * call, even with profiling disabled. Check with a plain load before
+     * swapping: on x86 the swap is a locked xchg, a full barrier, which
+     * made each internal call several nanoseconds slower. Only our own
+     * interrupts make the count non-zero, and one raised right after the
+     * load is collected at the next check, at the latest by the VM
+     * interrupt itself.
+     */
+    if atomic_count.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let interrupt_count = atomic_count.swap(0, Ordering::Relaxed);
+    if interrupt_count == 0 {
+        return;
+    }
+    collect_time_if_enabled(execute_data, interrupt_count);
+}
 
-        if let Some(profiler) = Profiler::get() {
-            // Safety: execute_data was provided by the engine, and the profiler doesn't mutate it.
-            profiler.collect_time(execute_data, interrupt_count);
-        }
-    });
-
-    if let Err(err) = result {
-        debug!("ddog_php_prof_interrupt_function failed to borrow request locals: {err}");
+#[inline(never)]
+#[export_name = "ddog_php_prof_collect_time_if_enabled"]
+extern "C" fn collect_time_if_enabled(execute_data: *mut zend_execute_data, interrupt_count: u32) {
+    if let Some(profiler) = Profiler::get() {
+        // SAFETY: execute_data was provided by the engine, and the profiler doesn't mutate it.
+        profiler.collect_time(execute_data, interrupt_count);
     }
 }
 
@@ -141,12 +150,15 @@ pub extern "C" fn ddog_php_prof_interrupt_function(execute_data: *mut zend_execu
 mod frameless {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     mod trampoline {
-        use crate::bindings::{
-            zend_flf_functions, zend_flf_handlers, zend_frameless_function_info,
+        use crate::profiling::bindings::{
+            ddog_php_prof_has_disabled_functions, zend_flf_functions, zend_flf_handlers,
+            zend_frameless_function_info,
         };
-        use crate::{profiling::Profiler, zend, RefCellExt, REQUEST_LOCALS};
+        use crate::profiling::module_globals;
+        use crate::profiling::wall_time::collect_time_if_enabled;
+        use crate::profiling::zend;
         use dynasmrt::{dynasm, DynasmApi, ExecutableBuffer};
-        use log::error;
+        use log::{error, warn};
         use std::ffi::c_void;
         use std::sync::atomic::Ordering;
 
@@ -163,6 +175,12 @@ mod frameless {
         static mut BUFFER: Option<ExecutableBuffer> = None;
 
         pub unsafe fn install() {
+            if ddog_php_prof_has_disabled_functions() {
+                warn!(
+                    "`disable_functions` is set. Disabling a PHP frameless function will crash due to an upstream PHP bug. If you experience a crash, please open an issue at https://github.com/DataDog/dd-trace-php/issues"
+                );
+            }
+
             // Collect frameless functions ahead of time to batch-process them.
             // Otherwise we get a new memory page per function.
             let mut originals = Vec::new();
@@ -232,10 +250,10 @@ mod frameless {
             for (i, offset) in offsets.iter().enumerate() {
                 let wrapper = buffer.as_ptr().add(offset.0) as *mut c_void;
                 *zend_flf_handlers.add(i) = wrapper;
-                let func = &mut **zend_flf_functions.add(i);
+                let func = &mut (**zend_flf_functions.add(i)).internal_function;
 
                 // We need to do copies of frameless_function_infos as they may be readonly memory
-                let original_info = func.internal_function.frameless_function_infos;
+                let original_info = func.frameless_function_infos;
                 if original_info != last_infos {
                     let info_size = infos.len();
                     let mut ptr = original_info;
@@ -248,7 +266,7 @@ mod frameless {
                         ptr = ptr.add(1);
                     }
                     last_infos = infos.as_ptr().add(info_size) as *mut _;
-                    func.internal_function.frameless_function_infos = last_infos;
+                    func.frameless_function_infos = last_infos;
                 }
                 let mut ptr = last_infos;
                 loop {
@@ -270,24 +288,22 @@ mod frameless {
         #[no_mangle]
         #[inline(never)]
         pub extern "C" fn ddog_php_prof_icall_trampoline_target() {
-            let interrupt_count = REQUEST_LOCALS
-                .try_with_borrow(|locals| {
-                    if !locals.system_settings().profiling_enabled {
-                        return 0;
-                    }
-                    locals.interrupt_count.swap(0, Ordering::SeqCst)
-                })
-                .unwrap_or(0);
+            // SAFETY: frameless handlers run while the current PHP thread's module globals are
+            // valid. Retain the pointer so the authoritative swap reuses the same TSRM lookup.
+            let atomic_count =
+                unsafe { &(*module_globals::get_profiler_globals()).interrupt_count };
 
+            if atomic_count.load(Ordering::Relaxed) == 0 {
+                return;
+            }
+            let interrupt_count = atomic_count.swap(0, Ordering::Relaxed);
             if interrupt_count == 0 {
                 return;
             }
 
-            if let Some(profiler) = Profiler::get() {
-                // SAFETY: profiler doesn't mutate execute_data
-                let execute_data = unsafe { zend::ddog_php_prof_get_current_execute_data() };
-                profiler.collect_time(execute_data, interrupt_count);
-            }
+            // Fetching execute data is intentionally delayed until a profiler interrupt is pending.
+            let execute_data = unsafe { zend::ddog_php_prof_get_current_execute_data() };
+            collect_time_if_enabled(execute_data, interrupt_count);
         }
     }
 
@@ -295,14 +311,6 @@ mod frameless {
     pub unsafe extern "C" fn ddog_php_prof_post_startup() {
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         trampoline::install();
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use crate::bindings::zend_function;
-
-        #[no_mangle]
-        pub static mut zend_flf_functions: *mut *mut zend_function = std::ptr::null_mut();
     }
 }
 

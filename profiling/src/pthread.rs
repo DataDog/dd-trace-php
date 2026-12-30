@@ -1,5 +1,5 @@
-use crate::allocation::alloc_prof_rshutdown;
-use crate::{config, Profiler};
+use crate::profiling::allocation;
+use crate::profiling::{config, Profiler};
 use log::trace;
 
 pub(crate) fn startup() {
@@ -15,6 +15,8 @@ extern "C" fn prepare() {
     if let Some(profiler) = Profiler::get() {
         trace!("Preparing profiler for upcomming fork call.");
         let _ = profiler.fork_prepare();
+        #[cfg(target_os = "linux")]
+        crate::profiling::process_context::invalidate_before_fork();
     }
 }
 
@@ -37,7 +39,8 @@ unsafe extern "C" fn child() {
     // And then leak the old profiler. Its drop method is not safe to run in these situations.
     Profiler::kill();
 
-    alloc_prof_rshutdown();
+    // SAFETY: The child retains the forking PHP thread's live globals and heap.
+    unsafe { allocation::deactivate() };
 
     // Reset some global state to prevent further profiling and to not handle
     // any pending interrupts.

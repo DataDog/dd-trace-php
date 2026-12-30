@@ -12,10 +12,13 @@ DD_TRACE_GENERATE_ROOT_SPAN=0
 _DD_LOAD_TEST_INTEGRATIONS=1
 DD_INSTRUMENTATION_TELEMETRY_ENABLED=1
 DD_EXPERIMENTAL_PROPAGATE_PROCESS_TAGS_ENABLED=1
+DD_TRACE_AGENT_TIMEOUT=200
+DD_TRACE_RETRY_INTERVAL=1
 --INI--
 datadog.trace.agent_url="file://{PWD}/process-tags-telemetry.out"
 --FILE--
 <?php
+require __DIR__ . '/../includes/telemetry_file.inc';
 
 DDTrace\start_span();
 
@@ -29,14 +32,9 @@ dd_trace_internal_fn("finalize_telemetry");
 
 for ($i = 0; $i < 300; ++$i) {
     ("us" . "leep")(100000);
-    if (file_exists(__DIR__ . '/process-tags-telemetry.out')) {
-        foreach (file(__DIR__ . '/process-tags-telemetry.out') as $l) {
-            if ($l) {
-                $json = json_decode($l, true);
-                var_dump($json["application"]["process_tags"]);
-                break 2;
-            }
-        }
+    foreach (read_telemetry_file(__DIR__ . '/process-tags-telemetry.out') as $json) {
+        var_dump($json["application"]["process_tags"]);
+        break 2;
     }
 }
 if ($i == 300) {

@@ -1,5 +1,13 @@
 #include "php_ffi.h"
 
+#ifdef PROFILING
+#include <ext/configuration.h>
+#ifdef TRACER
+#include <ext/process_tags.h>
+#include <tracer/profiling.h>
+#endif
+#endif
+
 #include <assert.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -7,38 +15,27 @@
 #include <string.h>
 #include "SAPI.h"
 
-#if CFG_STACK_WALKING_TESTS
-#include <dlfcn.h> // for dlsym
-#endif
-
 const char *datadog_extension_build_id(void) { return ZEND_EXTENSION_BUILD_ID; }
 const char *datadog_module_build_id(void) { return ZEND_MODULE_BUILD_ID; }
 
-uint8_t *datadog_runtime_id = NULL;
+#ifdef __linux__
+// Standard OTel context providers export this TLS symbol globally. Cache its
+// address per thread because dynamic TLS addresses differ between threads.
+static void *datadog_php_profiling_inactive_otel_thread_context = NULL;
+static __thread void **datadog_php_profiling_otel_thread_context_slot = NULL;
 
-static void locate_datadog_runtime_id(const zend_extension *extension) {
-    datadog_runtime_id = DL_FETCH_SYMBOL(extension->handle, "datadog_runtime_id");
-}
-
-static void locate_ddtrace_get_profiling_context(const zend_extension *extension) {
-    ddtrace_profiling_context (*get_profiling)(void) =
-        DL_FETCH_SYMBOL(extension->handle, "ddtrace_get_profiling_context");
-    if (EXPECTED(get_profiling)) {
-        datadog_php_profiling_get_profiling_context = get_profiling;
+const void *datadog_php_profiling_get_otel_thread_context(void) {
+    if (!datadog_php_profiling_otel_thread_context_slot) {
+        datadog_php_profiling_otel_thread_context_slot =
+            DL_FETCH_SYMBOL(NULL, "otel_thread_ctx_v1");
+        if (!datadog_php_profiling_otel_thread_context_slot) {
+            datadog_php_profiling_otel_thread_context_slot =
+                &datadog_php_profiling_inactive_otel_thread_context;
+        }
     }
+    return *datadog_php_profiling_otel_thread_context_slot;
 }
-
-static void locate_datadog_process_tags_get_serialized(const zend_extension *extension) {
-    zend_string *(*get_process_tags)(void) =
-        DL_FETCH_SYMBOL(extension->handle, "datadog_process_tags_get_serialized");
-    if (EXPECTED(get_process_tags)) {
-        datadog_php_profiling_get_process_tags_serialized = get_process_tags;
-    }
-}
-
-static bool is_ddtrace_extension(const zend_extension *ext) {
-    return ext && ext->name && strcmp(ext->name, "ddtrace") == 0;
-}
+#endif
 
 static ddtrace_profiling_context noop_get_profiling_context(void) {
     return (ddtrace_profiling_context){0, 0};
@@ -150,28 +147,23 @@ static post_startup_cb_result ddog_php_prof_post_startup_cb(void) {
 static bool _ignore_run_time_cache = false;
 #endif
 
+#if defined(TRACER) && defined(PROFILING)
+static ddtrace_profiling_context combined_get_profiling_context(void) {
+    struct ddtrace_profiling_context context = ddtrace_get_profiling_context();
+    return (ddtrace_profiling_context){context.local_root_span_id, context.span_id};
+}
+#endif
+
 void datadog_php_profiling_startup(zend_extension *extension) {
 #if CFG_RUN_TIME_CACHE  // defined by build.rs
     _ignore_run_time_cache = strcmp(sapi_module.name, "cli") == 0;
 #endif
 
-    datadog_php_profiling_get_profiling_context = noop_get_profiling_context;
-    datadog_php_profiling_get_process_tags_serialized = noop_get_process_tags_serialized;
-
-    /* Due to the optional dependency on ddtrace, the profiling module will be
-     * loaded after ddtrace if it's present, so ddtrace should always be found
-     * on startup and not need a message handler.
-     */
-    const zend_llist *list = &zend_extensions;
-    for (const zend_llist_element *item = list->head; item; item = item->next) {
-        const zend_extension *maybe_ddtrace = (zend_extension *)item->data;
-        if (maybe_ddtrace != extension && is_ddtrace_extension(maybe_ddtrace)) {
-            locate_ddtrace_get_profiling_context(maybe_ddtrace);
-            locate_datadog_runtime_id(maybe_ddtrace);
-            locate_datadog_process_tags_get_serialized(maybe_ddtrace);
-            break;
-        }
-    }
+    (void)extension;
+#if defined(TRACER) && defined(PROFILING)
+    datadog_php_profiling_get_profiling_context = combined_get_profiling_context;
+    datadog_php_profiling_get_process_tags_serialized = datadog_process_tags_get_serialized;
+#endif
 
 #if CFG_POST_STARTUP_CB // defined by build.rs
     _is_post_startup = false;
@@ -187,6 +179,39 @@ zend_module_entry *datadog_get_module_entry(const char *str, uintptr_t len) {
     return zend_hash_str_find_ptr(&module_registry, str, len);
 }
 
+void datadog_php_profiling_config_count_error(uint16_t c_count, uintptr_t rust_count) {
+    php_error_docref(NULL, E_CORE_WARNING,
+                     "generated configuration table mismatch (C=%u, Rust=%zu)",
+                     (unsigned)c_count, (size_t)rust_count);
+}
+
+bool ddog_php_prof_config_visit_map(uint16_t config_id, bool memoized,
+                                    void *context,
+                                    ddog_php_prof_config_map_visitor visitor) {
+    zval *map = memoized
+        ? &zai_config_memoized_entries[config_id].decoded_value
+        : zai_config_get_value(config_id);
+    if (!map || Z_TYPE_P(map) != IS_ARRAY || !visitor) {
+        return false;
+    }
+
+    zend_string *key;
+    zval *value;
+    ZEND_HASH_FOREACH_STR_KEY_VAL(Z_ARRVAL_P(map), key, value) {
+        if (!key || Z_TYPE_P(value) != IS_STRING ||
+            !visitor(context, ZSTR_VAL(key), ZSTR_LEN(key),
+                     Z_STRVAL_P(value), Z_STRLEN_P(value))) {
+            return false;
+        }
+    } ZEND_HASH_FOREACH_END();
+
+    return true;
+}
+
+#ifdef PROFILING
+uint16_t ddog_php_prof_config_count(void) { return DATADOG_CONFIG_COUNT; }
+#endif
+
 ddtrace_profiling_context (*datadog_php_profiling_get_profiling_context)(void) =
     noop_get_profiling_context;
 
@@ -201,29 +226,6 @@ void datadog_php_profiling_install_internal_function_handler(
         *handler.old_handler = old_handler->internal_function.handler;
         old_handler->internal_function.handler = handler.new_handler;
     }
-}
-
-void datadog_php_profiling_copy_string_view_into_zval(zval *dest, zai_str view,
-                                                      bool persistent) {
-    ZEND_ASSERT(dest);
-
-#ifdef CFG_TEST
-    (void)dest;
-    (void)view;
-    (void)persistent;
-    ZEND_ASSERT(0);
-#else
-    if (view.len == 0) {
-        if (persistent) {
-            ZVAL_EMPTY_PSTRING(dest);
-        } else {
-            ZVAL_EMPTY_STRING(dest);
-        }
-    } else {
-        ZEND_ASSERT(view.ptr);
-        ZVAL_STR(dest, zend_string_init(view.ptr, view.len, persistent));
-    }
-#endif
 }
 
 void ddog_php_prof_copy_long_into_zval(zval *dest, long num) {
@@ -244,6 +246,13 @@ void ddog_php_prof_zend_mm_set_custom_handlers(zend_mm_heap *heap,
 #endif
 }
 
+#if CFG_FRAMELESS
+bool ddog_php_prof_has_disabled_functions(void) {
+    const char *disabled = zend_ini_string("disable_functions", sizeof("disable_functions") - 1, 0);
+    return disabled && *disabled != '\0';
+}
+#endif
+
 zend_execute_data* ddog_php_prof_get_current_execute_data() {
     return EG(current_execute_data);
 }
@@ -252,11 +261,6 @@ zend_execute_data* ddog_php_prof_get_current_execute_data() {
 zend_fiber* ddog_php_prof_get_active_fiber()
 {
     return EG(active_fiber);
-}
-
-zend_fiber* ddog_php_prof_get_active_fiber_test()
-{
-    return NULL;
 }
 #endif
 
@@ -305,7 +309,7 @@ void ddog_php_prof_function_run_time_cache_init(const char *module_name) {
 }
 
 // defined by build.rs
-#if CFG_RUN_TIME_CACHE && !CFG_STACK_WALKING_TESTS
+#if CFG_RUN_TIME_CACHE
 static bool has_invalid_run_time_cache(zend_function const *func) {
     bool ignore_cache = _ignore_run_time_cache;
     bool inv_user_handle = _user_run_time_cache_handle < 0;
@@ -350,7 +354,7 @@ static bool has_invalid_run_time_cache(zend_function const *func) {
 #endif
 
 uintptr_t *ddog_php_prof_function_run_time_cache(zend_function const *func) {
-#if CFG_RUN_TIME_CACHE && !CFG_STACK_WALKING_TESTS
+#if CFG_RUN_TIME_CACHE
     if (UNEXPECTED(has_invalid_run_time_cache(func))) return NULL;
 
 #if PHP_VERSION_ID < 80200
@@ -369,7 +373,7 @@ uintptr_t *ddog_php_prof_function_run_time_cache(zend_function const *func) {
 #if PHP_VERSION_ID < 80400
     int handle_offset = _user_run_time_cache_handle;
 #else
-    int handle_offset = func->type == ZEND_USER_FUNCTION
+    int handle_offset = ZEND_USER_CODE(func->type)
         ? _user_run_time_cache_handle
         : _internal_run_time_cache_handle;
 #endif
@@ -386,189 +390,13 @@ uintptr_t *ddog_php_prof_function_run_time_cache(zend_function const *func) {
 #endif
 }
 
-#if CFG_STACK_WALKING_TESTS
-zend_execute_data *ddog_test_zend_generator_check_placeholder_frame(zend_execute_data *ptr) {
-    // Tests do not construct real generator placeholder frames; pass through.
-    return ptr;
-}
-
-uintptr_t *ddog_test_php_prof_function_run_time_cache(zend_function const *func) {
-#if CFG_RUN_TIME_CACHE
-    if (_ignore_run_time_cache) return NULL;
-    zend_function *non_const_func = (zend_function *)func;
-#if PHP_VERSION_ID < 80200
-    if (non_const_func->op_array.run_time_cache__ptr == NULL) {
-        non_const_func->op_array.run_time_cache__ptr = calloc(1, sizeof(uintptr_t));
-        *non_const_func->op_array.run_time_cache__ptr = calloc(2, sizeof(uintptr_t));
-    }
-    return (uintptr_t *)*non_const_func->op_array.run_time_cache__ptr;
-#else
-    if (non_const_func->common.run_time_cache__ptr == NULL) {
-        non_const_func->common.run_time_cache__ptr = calloc(1, sizeof(uintptr_t));
-        *non_const_func->common.run_time_cache__ptr = calloc(2, sizeof(uintptr_t));
-    }
-    return (uintptr_t *)*non_const_func->common.run_time_cache__ptr;
-#endif
-#else
-    (void)func;
-    return NULL;
-#endif
-}
-#endif
-
-#if CFG_STACK_WALKING_TESTS || defined(CFG_TEST)
-static int (*og_snprintf)(char *, size_t, const char *, ...);
-
-static ZEND_COLD ZEND_NORETURN void out_of_memory(void) {
-    fprintf(stderr, "Out of memory\n");
-    exit(1);
-}
-
-static zend_string *test_zend_string_alloc(size_t len) {
-    // We don't need to handle large strings.
-    if (len > INT32_MAX) {
-        out_of_memory();
-    }
-
-    // zend_string logically has a flexible array member val, but it uses the
-    // so-called "struct hack" instead. So we calculate the number of bytes
-    // needed to get to `val`, then add the `len` plus 1 (for a null byte).
-    uint32_t alloc_len = offsetof(zend_string, val) + len + 1;
-
-    // Need to round up to 8 bytes on 64-bit platforms, won't overflow because
-    // of above large string check.
-    uint32_t rounded = (alloc_len + UINT32_C(7)) & ~UINT32_C(7);
-    zend_string *zs = calloc(rounded, 1);
-    if (!zs) {
-        out_of_memory();
-    }
-
-    // Initialize the refcounted header
-#if PHP_VERSION_ID < 70299
-    GC_REFCOUNT(zs) = 1;
-#else
-    GC_SET_REFCOUNT(zs, 1);
-#endif
-
-#if PHP_VERSION_ID < 70200
-#undef GC_FLAGS_SHIFT
-#define GC_FLAGS_SHIFT 8
-#endif
-
-#if PHP_VERSION_ID < 80000
-#undef GC_STRING
-#define GC_STRING IS_STRING
-#endif
-
-    // IS_STR_PERSISTENT means it's allocated with malloc, not emalloc.
-    GC_TYPE_INFO(zs) = GC_STRING | (IS_STR_PERSISTENT << GC_FLAGS_SHIFT);
-
-    zs->h = 0;
-    zs->len = len;
-    ZSTR_VAL(zs)[len] = '\0';
-
-    return zs;
-}
-
-// Manually create a zend_string without using zend_string_init(), since we
-// do not link against PHP at test time
-static zend_string *test_zend_string_create(const char *str, size_t len) {
-    zend_string *zstr = test_zend_string_alloc(len);
-    memcpy(ZSTR_VAL(zstr), str, len);
-    return zstr;
-}
-
-static zend_execute_data *create_fake_frame(int depth) {
-    zend_execute_data *execute_data = calloc(1, sizeof(zend_execute_data));
-    zend_op_array *op_array = calloc(1, sizeof(zend_function));
-    op_array->type = ZEND_USER_FUNCTION;
-    execute_data->func = (zend_function *)op_array;
-
-    char buffer[64] = {0};
-    int len = og_snprintf(buffer, sizeof buffer, "function name %03d", depth) + 1;
-    ZEND_ASSERT(len >= 0 && sizeof buffer > (size_t)len);
-    op_array->function_name = test_zend_string_create(buffer, len - 1);
-
-    len = og_snprintf(buffer, sizeof buffer, "filename-%03d.php", depth) + 1;
-    ZEND_ASSERT(len >= 0 && sizeof buffer > (size_t)len);
-    op_array->filename = test_zend_string_create(buffer, len - 1);
-
-    return execute_data;
-}
-
-static zend_execute_data *create_fake_zend_execute_data(int depth) {
-    if (depth <= 0) return NULL;
-    zend_execute_data *execute_data = create_fake_frame(depth);
-    execute_data->prev_execute_data = create_fake_zend_execute_data(depth - 1);
-    return execute_data;
-}
-
-zend_execute_data *ddog_php_test_create_fake_zend_execute_data(int depth) {
-    if (!og_snprintf) {
-        og_snprintf = dlsym(RTLD_NEXT, "snprintf");
-        if (!og_snprintf) {
-            fprintf(stderr, "Failed to locate symbol: %s", dlerror());
-            exit(1);
-        }
-    }
-
-    return create_fake_zend_execute_data(depth);
-}
-
-void ddog_php_test_free_fake_zend_execute_data(zend_execute_data *execute_data) {
-    if (!execute_data) return;
-
-    ddog_php_test_free_fake_zend_execute_data(execute_data->prev_execute_data);
-
-    if (execute_data->func) {
-        // free function name
-        if (execute_data->func->common.function_name) {
-            free(execute_data->func->common.function_name);
-            execute_data->func->common.function_name = NULL;
-        }
-        // free filename
-        if (execute_data->func->op_array.filename) {
-            free(execute_data->func->op_array.filename);
-            execute_data->func->op_array.filename = NULL;
-        }
-        // free zend_op_array
-        free(execute_data->func);
-        execute_data->func = NULL;
-    }
-
-    free(execute_data);
-}
-
-zend_function *ddog_php_test_create_fake_zend_function_with_name_len(size_t len) {
-    zend_op_array *op_array = calloc(1, sizeof(zend_function));
-    if (!op_array) return NULL;
-
-    op_array->type = ZEND_USER_FUNCTION;
-
-    if (len > 0) {
-        zend_string *zstr = test_zend_string_alloc(len);
-        memset(ZSTR_VAL(zstr), 'x', len);
-        op_array->function_name = zstr;
-    }
-
-    return (zend_function *)op_array;
-}
-
-void ddog_php_test_free_fake_zend_function(zend_function *func) {
-    if (!func) return;
-
-    free(func->common.function_name);
-    free(func);
-}
-
-#endif // CFG_STACK_WALKING_TESTS || CFG_TEST
-
 void *opcache_handle = NULL;
 
 // OPcache NULLs its handle, so this function will only get the handle during
 // MINIT phase. You as the caller has to make sure to only call this function
 // during MINIT and not later.
 void ddog_php_opcache_init_handle() {
+#if PHP_VERSION_ID < 80500 // 8.5+ has OPcache built in, without a handle: see ddog_php_jit_enabled()
     const zend_llist *list = &zend_extensions;
     zend_extension *maybe_opcache = NULL;
     for (const zend_llist_element *item = list->head; item; item = item->next) {
@@ -578,6 +406,7 @@ void ddog_php_opcache_init_handle() {
             break;
         }
     }
+#endif
 }
 
 // Detects if JIT is enabled by checking OPcache settings.
@@ -599,10 +428,15 @@ bool ddog_php_jit_enabled() {
     // JIT was introduced in PHP 8.0
     return false;
 #else
+#if PHP_VERSION_ID >= 80500
+    void *symbol_handle = RTLD_DEFAULT;
+#else
     // No OPcache -> no JIT
     if (!opcache_handle) {
         return false;
     }
+    void *symbol_handle = opcache_handle;
+#endif
 
     // Check if we can safely use zend_jit_status() based on PHP version
     bool can_use_zend_jit_status = false; // Upstream PR has not yet been merged
@@ -614,9 +448,9 @@ bool ddog_php_jit_enabled() {
 
     if (can_use_zend_jit_status) {
         // Safe to use zend_jit_status() on these versions
-        void (*zend_jit_status)(zval *ret) = DL_FETCH_SYMBOL(opcache_handle, "zend_jit_status");
+        void (*zend_jit_status)(zval *ret) = DL_FETCH_SYMBOL(symbol_handle, "zend_jit_status");
         if (zend_jit_status == NULL) {
-            zend_jit_status = DL_FETCH_SYMBOL(opcache_handle, "_zend_jit_status");
+            zend_jit_status = DL_FETCH_SYMBOL(symbol_handle, "_zend_jit_status");
         }
         if (zend_jit_status) {
             zval jit_stats_arr;
@@ -630,8 +464,8 @@ bool ddog_php_jit_enabled() {
             zval_ptr_dtor(&jit_stats_arr);
             return jit;
         }
-        // zend_jit_status() symbol not found despite having an OPcache handle, this is weird, but
-        // let's fallback to INI based detection
+        // zend_jit_status() symbol not found, this is weird, but let's fallback to INI based
+        // detection
     }
 
     // For versions with the bug, use INI-based detection
@@ -654,7 +488,7 @@ bool ddog_php_jit_enabled() {
     }
 
     // Check opcache.jit_buffer_size, no buffer -> no JIT
-    char *buffer_size_str = zend_ini_string("opcache.jit_buffer_size", sizeof("opcache.jit_buffer_size") - 1, 0);
+    const char *buffer_size_str = zend_ini_string("opcache.jit_buffer_size", sizeof("opcache.jit_buffer_size") - 1, 0);
     if (!buffer_size_str || strlen(buffer_size_str) == 0 || strcmp(buffer_size_str, "0") == 0) {
         return false;
     }
@@ -666,7 +500,7 @@ bool ddog_php_jit_enabled() {
     }
 
     // Finally check the opcache.jit setting
-    char *jit_str = zend_ini_string("opcache.jit", sizeof("opcache.jit") - 1, 0);
+    const char *jit_str = zend_ini_string("opcache.jit", sizeof("opcache.jit") - 1, 0);
     if (!jit_str || strlen(jit_str) == 0 ||
         strcmp(jit_str, "disable") == 0 ||
         strcmp(jit_str, "off") == 0 ||
@@ -685,6 +519,8 @@ bool ddog_php_jit_enabled() {
 #if PHP_VERSION_ID < 70200
 #define zend_parse_parameters_none_throw() \
     (EXPECTED(ZEND_NUM_ARGS() == 0) ? SUCCESS : zend_parse_parameters_throw(ZEND_NUM_ARGS(), ""))
+#elif PHP_VERSION_ID >= 80600
+#define zend_parse_parameters_none_throw() zend_parse_parameters_none()
 #endif
 
 #if CFG_TRIGGER_TIME_SAMPLE
@@ -704,38 +540,37 @@ ZEND_END_ARG_INFO()
 #if CFG_TEST && !defined(ZTS)
 #include <pthread.h>
 
-static void* native_thread_alloc_func(void* arg) {
-    (void)arg;
+typedef struct {
+    zend_fcall_info fci;
+    zend_fcall_info_cache fcc;
+} native_thread_call;
 
-    // Allocate 2x default sampling distance to make sure we trigger the
-    // allocation profiler
-    void* ptr = emalloc(8 * 1024 * 1024);
-    if (ptr) {
-        efree(ptr);
-    }
-
+static void* native_thread_call_func(void* arg) {
+    native_thread_call *call = arg;
+    zend_call_function(&call->fci, &call->fcc);
     return NULL;
 }
 
-// Test function to simulate what ext-grpc does: create a native thread (not a
-// PHP thread) and trigger memory allocation on it. This tests that the
-// allocation profiler correctly handles allocations from non-PHP threads in NTS
-// builds. This not something anyone should do, but ext-grpc does it anyway.
-static ZEND_FUNCTION(Datadog_Profiling_run_alloc_on_native_thread) {
-    zend_parse_parameters_none();
+// Simulate ext-grpc executing PHP on a native thread in NTS. The main thread
+// must wait for the callback: both threads share the same PHP globals.
+static ZEND_FUNCTION(Datadog_Profiling_run_on_native_thread) {
+    native_thread_call call = {0};
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "f", &call.fci, &call.fcc) == FAILURE) {
+        return;
+    }
+    call.fci.retval = return_value;
 
     pthread_t thread;
-    if (pthread_create(&thread, NULL, native_thread_alloc_func, NULL) != 0) {
+    if (pthread_create(&thread, NULL, native_thread_call_func, &call) != 0) {
         php_error_docref(NULL, E_WARNING, "Failed to create native thread");
         RETURN_FALSE;
     }
 
     pthread_join(thread, NULL);
-
-    RETURN_TRUE;
 }
 
-ZEND_BEGIN_ARG_INFO_EX(arginfo_Datadog_Profiling_run_alloc_on_native_thread, 0, 0, 0)
+ZEND_BEGIN_ARG_INFO_EX(arginfo_Datadog_Profiling_run_on_native_thread, 0, 0, 1)
+    ZEND_ARG_CALLABLE_INFO(0, callback, 0)
 ZEND_END_ARG_INFO()
 #endif
 
@@ -751,9 +586,9 @@ static const zend_function_entry functions[] = {
 #if CFG_TEST && !defined(ZTS)
     ZEND_NS_NAMED_FE(
         "Datadog\\Profiling",
-        run_alloc_on_native_thread,
-        ZEND_FN(Datadog_Profiling_run_alloc_on_native_thread),
-        arginfo_Datadog_Profiling_run_alloc_on_native_thread
+        run_on_native_thread,
+        ZEND_FN(Datadog_Profiling_run_on_native_thread),
+        arginfo_Datadog_Profiling_run_on_native_thread
     )
 #endif
     ZEND_FE_END
@@ -768,11 +603,6 @@ bool ddog_php_prof_config_is_set_by_user(uint16_t config_id) {
     return zai_config_memoized_entries[config_id].name_index != ZAI_CONFIG_ORIGIN_DEFAULT;
 }
 
-#if defined(__aarch64__) && defined(CFG_TEST)
-// dummy symbol for tests, so that they can be run without being linked into PHP
-__attribute__((weak)) zend_write_func_t zend_write;
-#endif
-
 /**
  * Returns true if the thread was spawned by the parallel extension, false otherwise.
  *
@@ -783,10 +613,6 @@ __attribute__((weak)) zend_write_func_t zend_write;
  * cache the result in a thread local.
  */
 bool ddog_php_prof_is_parallel_thread() {
-#if defined(CFG_TEST)
-    // In test mode, we don't have a real module_registry, so just return false
-    return false;
-#else
     // Check if parallel extension is loaded to retrieve it's dl handle
     zend_module_entry *parallel_module = zend_hash_str_find_ptr(&module_registry, ZEND_STRL("parallel"));
 
@@ -855,5 +681,4 @@ bool ddog_php_prof_is_parallel_thread() {
     // This inits the `php_parallel_scheduler_context` TLS to point to a `php_parallel_runtime_t`
     // struct right before triggering `GINIT`.
     return (*tls_ptr != NULL);
-#endif // CFG_TEST
 }

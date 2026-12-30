@@ -29,7 +29,6 @@
 #include <sys/syscall.h>
 #endif
 
-#include "auto_flush.h"
 #include <ext/compatibility.h>
 #include "configuration.h"
 #include "ddtrace.h"
@@ -38,7 +37,6 @@
 #include <ext/endpoints.h>
 #include <ext/ffi_utils.h>
 #include "tracer_telemetry.h"
-#include "mpack/mpack.h"
 #include <ext/sidecar.h>
 #include "zend_smart_str.h"
 
@@ -67,6 +65,7 @@ static char *ddtrace_env_https_proxy = NULL;   /* https_proxy / HTTPS_PROXY */
 static char *ddtrace_env_all_proxy = NULL;     /* all_proxy / ALL_PROXY */
 
 ddtrace_coms_state_t ddtrace_coms_globals = {.stacks = NULL};
+static bool dd_coms_initialized = false;
 static struct ddog_AgentRemoteConfigWriter_ShmHandle *dd_agent_config_writer;
 struct ddog_ShmHandle *ddtrace_coms_agent_config_handle;
 
@@ -130,32 +129,24 @@ void ddtrace_coms_mshutdown_proxy_env(void) {
     ddtrace_env_all_proxy = NULL;
 }
 
-static bool dd_is_memory_pressure_high(void) {
-    ddtrace_coms_stack_t *stack = atomic_load(&ddtrace_coms_globals.current_stack);
-    if (stack) {
-        int64_t used = (((double)atomic_load(&stack->position) / (double)stack->size) * 100);
-        return used > get_global_DD_TRACE_BETA_HIGH_MEMORY_PRESSURE_PERCENT();
-    } else {
-        return false;
-    }
-}
+static ddtrace_coms_stack_t *dd_pin_current_stack(void);
 
 /* Is called internally in the context of the PHP thread and actually attempts at storing the payload to send. If
  * there is not enough memory left in the currently active stack, it does not attempt to generate a new stack, instead
  * it returns a `ENOMEM` code that should be read by the invoker that can manually decide to ask for a larger stack.
  */
-static uint32_t dd_store_data(group_id_t group_id, const char *src, size_t size) {
-    ddtrace_coms_stack_t *stack = atomic_load(&ddtrace_coms_globals.current_stack);
+static uint32_t dd_store_data(group_id_t group_id, const char *src, size_t size, bool *memory_pressure_high) {
+    *memory_pressure_high = false;
+    ddtrace_coms_stack_t *stack = dd_pin_current_stack();
     if (stack == NULL) {
         // no stack to save data to
         return ENOMEM;
     }
 
     size_t size_to_alloc = size + sizeof(size_t) + sizeof(group_id_t);
-
-    atomic_fetch_add(&stack->refcount, 1);
-
     size_t position = atomic_fetch_add(&stack->position, size_to_alloc);
+    int64_t used = (((double)atomic_load(&stack->position) / (double)stack->size) * 100);
+    *memory_pressure_high = used > get_global_DD_TRACE_BETA_HIGH_MEMORY_PRESSURE_PERCENT();
     if ((position + size_to_alloc) > stack->size) {
         // allocation failed
         atomic_fetch_sub(&stack->refcount, 1);
@@ -231,6 +222,11 @@ static void dd_at_exit_hook() {
 }
 
 bool ddtrace_coms_minit(size_t initial_stack_size, size_t max_stack_size, size_t max_backlog_size) {
+    dd_coms_initialized = false;
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
+        return false;
+    }
+
     ddtrace_coms_globals.initial_stack_size = initial_stack_size;
     ddtrace_coms_globals.max_payload_size = max_stack_size;
     ddtrace_coms_globals.max_backlog_size = max_backlog_size;
@@ -250,14 +246,14 @@ bool ddtrace_coms_minit(size_t initial_stack_size, size_t max_stack_size, size_t
     dd_ptr_at_exit_callback = dd_at_exit_callback;
     atexit(dd_at_exit_hook);
 
-    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
-        return false;
-    }
-
+    dd_coms_initialized = true;
     return true;
 }
 
-void ddtrace_coms_mshutdown(void) { dd_ptr_at_exit_callback = NULL; }
+void ddtrace_coms_mshutdown(void) {
+    dd_ptr_at_exit_callback = NULL;
+    dd_coms_initialized = false;
+}
 
 static void dd_coms_stack_shutdown(void) {
     ddtrace_coms_stack_t *current_stack = atomic_load(&ddtrace_coms_globals.current_stack);
@@ -400,12 +396,22 @@ static bool dd_coms_unsafe_rotate_stack(bool attempt_allocate_new, size_t min_si
     return false;
 }
 
+enum dd_writer_state {
+    DD_WRITER_NOT_YET_STARTED = 0,  // thread variables are calloc'ed
+    DD_WRITER_START_FAILED,
+    DD_WRITER_RUNNING,
+    DD_WRITER_SHUT_DOWN,
+};
+
 struct _writer_thread_variables_t {
     pthread_t self;
-    pthread_mutex_t interval_flush_mutex, finished_flush_mutex, stack_rotation_mutex;
-    pthread_mutex_t writer_shutdown_signal_mutex;
-    pthread_cond_t writer_shutdown_signal_condition;
-    pthread_cond_t interval_flush_condition, finished_flush_condition;
+    pthread_mutex_t stack_rotation_mutex;
+    // Guards the fields below. state_condition is broadcast on flush requests, finished cycles and state changes.
+    pthread_mutex_t state_mutex;
+    pthread_cond_t state_condition;
+    enum dd_writer_state state;
+    uint32_t cycle_seq;  // incremented when a cycle starts and when it finishes: odd while one runs
+    bool flush_requested;
 };
 
 struct _writer_loop_data_t {
@@ -417,16 +423,13 @@ struct _writer_loop_data_t {
 
     bool set_secbit;
 
-    _Atomic(bool) running, starting_up;
     _Atomic(pid_t) current_pid;
     _Atomic(bool) shutdown_when_idle, suspended, sending, allocate_new_stacks;
-    _Atomic(uint32_t) flush_interval, request_counter, flush_processed_stacks_total, writer_cycle,
-        requests_since_last_flush;
+    _Atomic(uint32_t) flush_interval, request_counter, requests_since_last_flush;
 };
 
 static struct _writer_loop_data_t global_writer = {.thread = NULL,
                                                    .set_secbit = 0,
-                                                   .running = ATOMIC_VAR_INIT(0),
                                                    .current_pid = ATOMIC_VAR_INIT(0),
                                                    .shutdown_when_idle = ATOMIC_VAR_INIT(0),
                                                    .suspended = ATOMIC_VAR_INIT(0),
@@ -435,14 +438,37 @@ static struct _writer_loop_data_t global_writer = {.thread = NULL,
 
 static struct _writer_loop_data_t *dd_get_writer() { return &global_writer; }
 
-static bool ddtrace_coms_threadsafe_rotate_stack(bool attempt_allocate_new, size_t min_size) {
-    struct _writer_loop_data_t *writer = dd_get_writer();
-    bool rv = false;
-    if (writer->thread) {
-        pthread_mutex_lock(&writer->thread->stack_rotation_mutex);
-        rv = dd_coms_unsafe_rotate_stack(attempt_allocate_new, min_size);
-        pthread_mutex_unlock(&writer->thread->stack_rotation_mutex);
+static struct _writer_thread_variables_t *dd_lock_stack_rotation(void) {
+    struct _writer_thread_variables_t *thread = dd_get_writer()->thread;
+    if (thread) {
+        pthread_mutex_lock(&thread->stack_rotation_mutex);
     }
+    return thread;
+}
+
+static void dd_unlock_stack_rotation(struct _writer_thread_variables_t *thread) {
+    if (thread) {
+        pthread_mutex_unlock(&thread->stack_rotation_mutex);
+    }
+}
+
+static ddtrace_coms_stack_t *dd_pin_current_stack(void) {
+    struct _writer_thread_variables_t *thread = dd_lock_stack_rotation();
+    ddtrace_coms_stack_t *stack = atomic_load(&ddtrace_coms_globals.current_stack);
+    if (stack) {
+        atomic_fetch_add(&stack->refcount, 1);
+    }
+    dd_unlock_stack_rotation(thread);
+    return stack;
+}
+
+static bool ddtrace_coms_threadsafe_rotate_stack(bool attempt_allocate_new, size_t min_size) {
+    struct _writer_thread_variables_t *thread = dd_lock_stack_rotation();
+    bool rv = false;
+    if (thread) {
+        rv = dd_coms_unsafe_rotate_stack(attempt_allocate_new, min_size);
+    }
+    dd_unlock_stack_rotation(thread);
     return rv;
 }
 
@@ -458,9 +484,10 @@ bool ddtrace_coms_buffer_data(uint32_t group_id, const char *data, size_t size) 
         }
     }
 
-    uint32_t store_result = dd_store_data(group_id, data, size);
+    bool memory_pressure_high = false;
+    uint32_t store_result = dd_store_data(group_id, data, size, &memory_pressure_high);
 
-    if (dd_is_memory_pressure_high()) {
+    if (memory_pressure_high) {
         ddtrace_coms_trigger_writer_flush();
     }
 
@@ -468,7 +495,7 @@ bool ddtrace_coms_buffer_data(uint32_t group_id, const char *data, size_t size) 
         size_t padding = 2;
         ddtrace_coms_threadsafe_rotate_stack(true, size + padding);
         ddtrace_coms_trigger_writer_flush();
-        store_result = dd_store_data(group_id, data, size);
+        store_result = dd_store_data(group_id, data, size, &memory_pressure_high);
     }
 
     return store_result == 0;
@@ -487,21 +514,26 @@ struct _grouped_stack_t {
 static size_t dd_write_array_header(char *buffer, size_t buffer_size, size_t position, uint32_t array_size) {
     size_t free_space = buffer_size - position;
     char *data = buffer + position;
+    // msgpack fixarray, array 16 and array 32 headers; the sizes are big-endian.
     if (array_size < 16) {
         if (free_space >= 1) {
-            mpack_store_u8(data, (uint8_t)(0x90u | array_size));
+            data[0] = (char)(0x90u | array_size);
             return 1;
         }
     } else if (array_size < UINT16_MAX) {
         if (free_space >= 3) {
-            mpack_store_u8(data, 0xdc);
-            mpack_store_u16(data + 1, array_size);
+            data[0] = (char)0xdc;
+            data[1] = (char)(array_size >> 8);
+            data[2] = (char)array_size;
             return 3;
         }
     } else {
         if (free_space >= 5) {
-            mpack_store_u8(data, 0xdd);
-            mpack_store_u32(data + 1, array_size);
+            data[0] = (char)0xdd;
+            data[1] = (char)(array_size >> 24);
+            data[2] = (char)(array_size >> 16);
+            data[3] = (char)(array_size >> 8);
+            data[4] = (char)array_size;
             return 5;
         }
     }
@@ -731,21 +763,21 @@ static void dd_deinit_read_userdata(void *userdata) {
 }
 
 static ddtrace_coms_stack_t *dd_coms_attempt_acquire_stack(void) {
+    struct _writer_thread_variables_t *thread = dd_lock_stack_rotation();
     ddtrace_coms_stack_t *stack = NULL;
 
-    if (!ddtrace_coms_globals.stacks) {
-        return NULL;
-    }
-
-    for (size_t i = 0; i < ddtrace_coms_globals.max_backlog_size; i++) {
-        ddtrace_coms_stack_t *stack_tmp = ddtrace_coms_globals.stacks[i];
-        if (stack_tmp && atomic_load(&stack_tmp->refcount) == 0 && atomic_load(&stack_tmp->bytes_written) > 0) {
-            stack = stack_tmp;
-            ddtrace_coms_globals.stacks[i] = NULL;
-            break;
+    if (ddtrace_coms_globals.stacks) {
+        for (size_t i = 0; i < ddtrace_coms_globals.max_backlog_size; i++) {
+            ddtrace_coms_stack_t *stack_tmp = ddtrace_coms_globals.stacks[i];
+            if (stack_tmp && atomic_load(&stack_tmp->refcount) == 0 && atomic_load(&stack_tmp->bytes_written) > 0) {
+                stack = stack_tmp;
+                ddtrace_coms_globals.stacks[i] = NULL;
+                break;
+            }
         }
     }
 
+    dd_unlock_stack_rotation(thread);
     return stack;
 }
 
@@ -797,17 +829,22 @@ static void dd_agent_headers_free(struct curl_slist *list) {
 
 void ddtrace_coms_curl_shutdown(void) {
     dd_agent_headers_free(dd_agent_curl_headers);
+    dd_agent_curl_headers = NULL;
 
     if (dd_agent_config_writer) {
         ddog_agent_remote_config_writer_drop(dd_agent_config_writer);
         ddog_drop_anon_shm_handle(ddtrace_coms_agent_config_handle);
+        dd_agent_config_writer = NULL;
+        ddtrace_coms_agent_config_handle = NULL;
     }
 }
 
 static long dd_max_long(long a, long b) { return a >= b ? a : b; }
 
+// Shorter time for in-process timeout
 void ddtrace_curl_set_timeout(CURL *curl) {
-    long timeout = dd_max_long(get_global_DD_TRACE_BGS_TIMEOUT(), get_global_DD_TRACE_AGENT_TIMEOUT());
+    long agent_timeout = zai_config_memoized_entries[DATADOG_CONFIG_DD_TRACE_AGENT_TIMEOUT].name_index == ZAI_CONFIG_ORIGIN_DEFAULT ? 500 : get_global_DD_TRACE_AGENT_TIMEOUT();
+    long timeout = dd_max_long(get_global_DD_TRACE_BGS_TIMEOUT(), agent_timeout);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout);
 }
 
@@ -934,11 +971,9 @@ static void dd_curl_set_headers(struct _writer_loop_data_t *writer, size_t trace
     for (struct curl_slist *current = dd_agent_curl_headers; current; current = current->next) {
         headers = curl_slist_append(headers, current->data);
     }
-    if (!get_global_DD_APM_TRACING_ENABLED() || (get_global_DD_TRACE_STATS_COMPUTATION_ENABLED() && ddog_agent_has_stats_computation())) {
+    // The background sender leaves stats computation to the agent, except for the APM opt-out.
+    if (!get_global_DD_APM_TRACING_ENABLED()) {
         headers = curl_slist_append(headers, "Datadog-Client-Computed-Stats: true");
-    }
-    if (get_global_DD_TRACE_STATS_COMPUTATION_ENABLED()) {
-        headers = curl_slist_append(headers, "Datadog-Client-Computed-Top-Level: true");
     }
     headers = curl_slist_append(headers, "Transfer-Encoding: chunked");
     headers = curl_slist_append(headers, "Content-Type: application/msgpack");
@@ -1066,41 +1101,63 @@ static void dd_curl_send_stack(struct _writer_loop_data_t *writer, ddtrace_coms_
     dd_curl_reset_headers(writer);
 }
 
-static void dd_signal_writer_started(struct _writer_loop_data_t *writer) {
-    if (writer->thread) {
-        // at the moment no actual signal is sent but we will set a threadsafe state variable
-        // ordering is important to correctly state that writer is either running or stil is starting up
-        atomic_store(&writer->running, true);
-        atomic_store(&writer->starting_up, false);
-    }
+static bool dd_writer_may_run_cycles(enum dd_writer_state state) {
+    return state == DD_WRITER_NOT_YET_STARTED || state == DD_WRITER_RUNNING;
 }
 
-static void dd_signal_writer_finished(struct _writer_loop_data_t *writer) {
-    if (writer->thread) {
-        pthread_mutex_lock(&writer->thread->writer_shutdown_signal_mutex);
-        atomic_store(&writer->running, false);
+static bool dd_cycle_before(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0; }
 
-        pthread_cond_signal(&writer->thread->writer_shutdown_signal_condition);
-        pthread_mutex_unlock(&writer->thread->writer_shutdown_signal_mutex);
-    }
+static void dd_writer_set_state(struct _writer_thread_variables_t *thread, enum dd_writer_state state) {
+    pthread_mutex_lock(&thread->state_mutex);
+    thread->state = state;
+    pthread_cond_broadcast(&thread->state_condition);
+    pthread_mutex_unlock(&thread->state_mutex);
 }
 
-static void dd_signal_data_processed(struct _writer_loop_data_t *writer) {
-    if (writer->thread) {
-        pthread_mutex_lock(&writer->thread->finished_flush_mutex);
-        pthread_cond_signal(&writer->thread->finished_flush_condition);
-        pthread_mutex_unlock(&writer->thread->finished_flush_mutex);
-    }
+static void dd_request_flush_locked(struct _writer_thread_variables_t *thread) {
+    thread->flush_requested = true;
+    pthread_cond_broadcast(&thread->state_condition);
 }
 
-#ifdef __CYGWIN__
-#define TIMEOUT_SIG SIGALRM
-#else
-#define TIMEOUT_SIG SIGPROF
-#endif
+// Sleeps until the flush interval elapses or a flush is requested.
+static void dd_writer_begin_cycle(struct _writer_loop_data_t *writer, struct _writer_thread_variables_t *thread) {
+    // pthread_cond_timedwait is a cancellation point and would be cancelled with the mutex held.
+    // Cancellation only follows a shutdown, which requests a flush, so the writer does not sleep then anyway.
+    int cancel_state;
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
+    pthread_mutex_lock(&thread->state_mutex);
+    uint32_t interval = atomic_load(&writer->flush_interval);
+    if (interval > 0) {
+        struct timespec deadline = dd_deadline_in_ms(interval);
+        while (!thread->flush_requested &&
+               pthread_cond_timedwait(&thread->state_condition, &thread->state_mutex, &deadline) == 0) {
+        }
+    }
+    thread->flush_requested = false;
+    ++thread->cycle_seq;
+    pthread_mutex_unlock(&thread->state_mutex);
+    pthread_setcancelstate(cancel_state, NULL);
+}
+
+// Returns the state in which the writer stopped running cycles, or its current state on timeout.
+static enum dd_writer_state dd_wait_for_writer_stop_locked(struct _writer_thread_variables_t *thread,
+                                                           uint32_t timeout) {
+    struct timespec deadline = dd_deadline_in_ms(timeout);
+    while (dd_writer_may_run_cycles(thread->state) &&
+           pthread_cond_timedwait(&thread->state_condition, &thread->state_mutex, &deadline) == 0) {
+    }
+    return thread->state;
+}
+
+static void dd_writer_finish_cycle(struct _writer_thread_variables_t *thread) {
+    pthread_mutex_lock(&thread->state_mutex);
+    ++thread->cycle_seq;
+    pthread_cond_broadcast(&thread->state_condition);
+    pthread_mutex_unlock(&thread->state_mutex);
+}
 
 static void dd_writer_loop_cleanup(void *ctx) {
-    dd_signal_writer_finished((struct _writer_loop_data_t *)ctx);
+    dd_writer_set_state((struct _writer_thread_variables_t *)ctx, DD_WRITER_SHUT_DOWN);
 #ifdef CXA_THREAD_ATEXIT_WRAPPER
     dd_run_rust_thread_destructors(NULL);
 #endif
@@ -1108,21 +1165,23 @@ static void dd_writer_loop_cleanup(void *ctx) {
 
 static void *dd_writer_loop(void *_) {
     UNUSED(_);
-    /* This thread must not handle signals intended for the PHP threads.
-     * See Zend/zend_signal.c for which signals it registers.
+    /* This helper thread has no valid PHP/TSRM context, so it must not
+     * handle any asynchronous signal that a PHP script can register through
+     * pcntl_signal(). Keep synchronous fault signals unblocked so genuine
+     * faults in the writer are still reported.
      */
     sigset_t sigset;
-    sigemptyset(&sigset);
-    sigaddset(&sigset, TIMEOUT_SIG);
-    sigaddset(&sigset, SIGHUP);
-    sigaddset(&sigset, SIGINT);
-    sigaddset(&sigset, SIGQUIT);
-    sigaddset(&sigset, SIGTERM);
-    sigaddset(&sigset, SIGUSR1);
-    sigaddset(&sigset, SIGUSR2);
+    sigfillset(&sigset);
+    sigdelset(&sigset, SIGSEGV);
+    sigdelset(&sigset, SIGBUS);
+    sigdelset(&sigset, SIGFPE);
+    sigdelset(&sigset, SIGILL);
+    sigdelset(&sigset, SIGABRT);
+    sigdelset(&sigset, SIGTRAP);
     pthread_sigmask(SIG_BLOCK, &sigset, NULL);
 
     struct _writer_loop_data_t *volatile writer = dd_get_writer();
+    struct _writer_thread_variables_t *thread = writer->thread;
 
 #if HAVE_LINUX_SECUREBITS_H
     if (writer->set_secbit) {
@@ -1151,27 +1210,17 @@ static void *dd_writer_loop(void *_) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunknown-warning-option"
 #pragma GCC diagnostic ignored "-Wclobbered"
-    pthread_cleanup_push(dd_writer_loop_cleanup, writer);
+    pthread_cleanup_push(dd_writer_loop_cleanup, thread);
 #pragma GCC diagnostic pop
 
     bool running = true;
-    dd_signal_writer_started(writer);
+    dd_writer_set_state(thread, DD_WRITER_RUNNING);
 
     do {
-        atomic_fetch_add(&writer->writer_cycle, 1);
-        uint32_t interval = atomic_load(&writer->flush_interval);
-        // fprintf(stderr, "interval %lu\n", interval);
-        if (interval > 0) {
-            struct timespec wait_deadline = dd_deadline_in_ms(interval);
-            if (writer->thread) {
-                pthread_mutex_lock(&writer->thread->interval_flush_mutex);
-                pthread_cond_timedwait(&writer->thread->interval_flush_condition, &writer->thread->interval_flush_mutex,
-                                       &wait_deadline);
-                pthread_mutex_unlock(&writer->thread->interval_flush_mutex);
-            }
-        }
+        dd_writer_begin_cycle(writer, thread);
 
         if (atomic_load(&writer->suspended)) {
+            dd_writer_finish_cycle(thread);
             continue;
         }
 
@@ -1215,14 +1264,12 @@ static void *dd_writer_loop(void *_) {
         writer->curl = NULL;
         curl_easy_cleanup(curl);
 
-        if (processed_stacks > 0) {
-            atomic_fetch_add(&writer->flush_processed_stacks_total, processed_stacks);
-        } else if (atomic_load(&writer->shutdown_when_idle)) {
+        if (processed_stacks == 0 && atomic_load(&writer->shutdown_when_idle)) {
             running = false;
         }
 
         ddtrace_telemetry_send_trace_api_metrics(metrics);
-        dd_signal_data_processed(writer);
+        dd_writer_finish_cycle(thread);
     } while (running);
 
     dd_curl_reset_headers(writer);
@@ -1260,15 +1307,9 @@ static void dd_writer_set_operational_state(struct _writer_loop_data_t *writer) 
 
 static struct _writer_thread_variables_t *dd_create_thread_variables() {
     struct _writer_thread_variables_t *thread = calloc(1, sizeof(struct _writer_thread_variables_t));
-    pthread_mutex_init(&thread->interval_flush_mutex, NULL);
-    pthread_mutex_init(&thread->finished_flush_mutex, NULL);
     pthread_mutex_init(&thread->stack_rotation_mutex, NULL);
-
-    pthread_mutex_init(&thread->writer_shutdown_signal_mutex, NULL);
-    pthread_cond_init(&thread->writer_shutdown_signal_condition, NULL);
-
-    pthread_cond_init(&thread->interval_flush_condition, NULL);
-    pthread_cond_init(&thread->finished_flush_condition, NULL);
+    pthread_mutex_init(&thread->state_mutex, NULL);
+    pthread_cond_init(&thread->state_condition, NULL);
 
     return thread;
 }
@@ -1279,17 +1320,27 @@ static bool dd_coms_start_writer(void) {
     struct _writer_thread_variables_t *thread = dd_create_thread_variables();
     writer->thread = thread;
     writer->set_secbit = get_global_DD_TRACE_RETAIN_THREAD_CAPABILITIES();
-    atomic_store(&writer->starting_up, true);
-    return pthread_create(&thread->self, NULL, &dd_writer_loop, NULL) == 0;
+    if (pthread_create(&thread->self, NULL, &dd_writer_loop, NULL) != 0) {
+        dd_writer_set_state(thread, DD_WRITER_START_FAILED);
+        return false;
+    }
+    return true;
 }
 
 bool ddtrace_coms_restart_writer(void) {
-    ddtrace_coms_minit(ddtrace_coms_globals.initial_stack_size, ddtrace_coms_globals.max_payload_size, ddtrace_coms_globals.max_backlog_size);
-    return dd_coms_start_writer();
+    if (!dd_coms_initialized) {
+        return false;
+    }
+    return ddtrace_coms_minit(ddtrace_coms_globals.initial_stack_size, ddtrace_coms_globals.max_payload_size,
+                             ddtrace_coms_globals.max_backlog_size) && dd_coms_start_writer();
 }
 
 
 bool ddtrace_coms_init_and_start_writer(void) {
+    if (!dd_coms_initialized) {
+        return false;
+    }
+
     struct _writer_loop_data_t *writer = dd_get_writer();
     atomic_store(&writer->current_pid, getpid());
 
@@ -1319,6 +1370,10 @@ void ddtrace_coms_kill_background_sender(void) {
 }
 
 void ddtrace_coms_clean_background_sender_after_fork(void) {
+    if (!dd_coms_initialized) {
+        return;
+    }
+
     struct _writer_loop_data_t *writer = dd_get_writer();
     ddtrace_coms_kill_background_sender();
     dd_curl_reset_headers(writer);
@@ -1356,9 +1411,9 @@ bool ddtrace_coms_on_pid_change(void) {
 bool ddtrace_coms_trigger_writer_flush(void) {
     struct _writer_loop_data_t *writer = dd_get_writer();
     if (writer->thread) {
-        pthread_mutex_lock(&writer->thread->interval_flush_mutex);
-        pthread_cond_signal(&writer->thread->interval_flush_condition);
-        pthread_mutex_unlock(&writer->thread->interval_flush_mutex);
+        pthread_mutex_lock(&writer->thread->state_mutex);
+        dd_request_flush_locked(writer->thread);
+        pthread_mutex_unlock(&writer->thread->state_mutex);
     }
 
     return true;
@@ -1387,109 +1442,65 @@ bool ddtrace_coms_flush_shutdown_writer_synchronous(void) {
     if (!writer->thread) {
         return true;
     }
-
-    dd_writer_set_shutdown_state(writer);
-
-    // wait for writer cycle to to complete before exiting
-    pthread_mutex_lock(&writer->thread->writer_shutdown_signal_mutex);
-    ddtrace_coms_trigger_writer_flush();
-
-    bool should_join = false;
-    // see _dd_signal_writer_started
-    if (atomic_load(&writer->starting_up) || atomic_load(&writer->running)) {
-        struct timespec deadline = dd_deadline_in_ms(get_global_DD_TRACE_SHUTDOWN_TIMEOUT());
-
-        int rv = pthread_cond_timedwait(&writer->thread->writer_shutdown_signal_condition,
-                                        &writer->thread->writer_shutdown_signal_mutex, &deadline);
-        if (rv == SUCCESS || rv == ETIMEDOUT) {
-            if (rv == SUCCESS) {
-                /* signalled, the writer thread finished */
-                should_join = true;
-            } else if (rv == ETIMEDOUT) {
-                /* if this is not a fork, and timeout has been reached,
-                    the thread needs to be cancelled and joined as this
-                    is the last opportunity to join */
-                if (!dd_has_pid_changed()) {
-                    pthread_cancel(writer->thread->self);
-
-                    should_join = true;
-                }
-            }
-        }
-    } else {
-        should_join = true;
-    }
-    pthread_mutex_unlock(&writer->thread->writer_shutdown_signal_mutex);
-
-    if (should_join && !dd_has_pid_changed()) {
-        // After pthread_cancel (if timeout was reached), verify the thread has actually
-        // stopped before calling pthread_join. pthread_cancel may fail to take effect if
-        // the thread is blocked in a non-cancellable operation (e.g. certain curl states
-        // or platform-specific pthread_cancel limitations). An unbounded pthread_join in
-        // that case causes the CLI/cron process to hang indefinitely (see #2629).
-        if (atomic_load(&writer->running) || atomic_load(&writer->starting_up)) {
-            // Thread hasn't stopped yet; wait a bounded grace period for the cleanup
-            // handler to signal that the thread is terminating.
-            pthread_mutex_lock(&writer->thread->writer_shutdown_signal_mutex);
-            if (atomic_load(&writer->running) || atomic_load(&writer->starting_up)) {
-                struct timespec grace_deadline = dd_deadline_in_ms(get_global_DD_TRACE_SHUTDOWN_TIMEOUT());
-                pthread_cond_timedwait(&writer->thread->writer_shutdown_signal_condition,
-                                      &writer->thread->writer_shutdown_signal_mutex, &grace_deadline);
-            }
-            pthread_mutex_unlock(&writer->thread->writer_shutdown_signal_mutex);
-        }
-
-        if (!atomic_load(&writer->running) && !atomic_load(&writer->starting_up)) {
-            // Thread has stopped; pthread_join will return immediately.
-            pthread_join(writer->thread->self, NULL);
-        } else {
-            // Thread failed to respond to cancellation within the grace period.
-            // Detach the thread so that its resources are cleaned up automatically
-            // when it eventually terminates, instead of hanging here forever.
-            pthread_detach(writer->thread->self);
-        }
-        free(writer->thread);
-        writer->thread = NULL;
-        return true;
-    }
-    return false;
-}
-
-bool ddtrace_coms_synchronous_flush(uint32_t timeout) {
-    struct _writer_loop_data_t *writer = dd_get_writer();
-
-    if (!writer->thread) {
+    // A previous call could not join this thread and may have detached it.
+    if (atomic_load(&writer->shutdown_when_idle)) {
         return false;
     }
 
-    uint32_t previous_writer_cycle = atomic_load(&writer->writer_cycle);
-    uint32_t previous_processed_stacks_total = atomic_load(&writer->flush_processed_stacks_total);
-    int64_t old_flush_interval = atomic_load(&writer->flush_interval);
+    dd_writer_set_shutdown_state(writer);
 
-    // ensure we immediately flush all data
-    atomic_store(&writer->flush_interval, 0);
+    struct _writer_thread_variables_t *thread = writer->thread;
+    uint32_t timeout = get_global_DD_TRACE_SHUTDOWN_TIMEOUT();
+    pthread_mutex_lock(&thread->state_mutex);
+    dd_request_flush_locked(thread);
+    enum dd_writer_state state = dd_wait_for_writer_stop_locked(thread, timeout);
+    pthread_mutex_unlock(&thread->state_mutex);
 
-    pthread_mutex_lock(&writer->thread->finished_flush_mutex);
-    ddtrace_coms_trigger_writer_flush();
-
-    while (previous_writer_cycle == atomic_load(&writer->writer_cycle)) {
-        if (!atomic_load(&writer->running) || !writer->thread) {
-            // writer stopped there is no way the counter will be increaseed
-            break;
-        }
-        struct timespec deadline = dd_deadline_in_ms(timeout);
-        pthread_cond_timedwait(&writer->thread->finished_flush_condition, &writer->thread->finished_flush_mutex,
-                               &deadline);
+    // A forked child has no writer thread to cancel or join.
+    if (dd_has_pid_changed()) {
+        return false;
     }
-    pthread_mutex_unlock(&writer->thread->finished_flush_mutex);
 
-    // restore the flush interval
-    atomic_store(&writer->flush_interval, old_flush_interval);
+    if (dd_writer_may_run_cycles(state)) {
+        pthread_cancel(thread->self);
+        // pthread_cancel may not take effect (e.g. in some curl states), so never join unboundedly (see #2629).
+        pthread_mutex_lock(&thread->state_mutex);
+        state = dd_wait_for_writer_stop_locked(thread, timeout);
+        pthread_mutex_unlock(&thread->state_mutex);
+        if (dd_writer_may_run_cycles(state)) {
+            pthread_detach(thread->self);
+            // The detached thread still uses writer->thread and the coms globals, so none of them may be freed.
+            return false;
+        }
+    }
 
-    uint32_t processed_stacks_total =
-        atomic_load(&writer->flush_processed_stacks_total) - previous_processed_stacks_total;
+    if (state == DD_WRITER_SHUT_DOWN) {
+        pthread_join(thread->self, NULL);
+    }
+    free(thread);
+    writer->thread = NULL;
+    return true;
+}
 
-    return processed_stacks_total > 0;
+// Returns whether a writer cycle starting after this call finished within timeout milliseconds.
+bool ddtrace_coms_synchronous_flush(uint32_t timeout) {
+    struct _writer_thread_variables_t *thread = dd_get_writer()->thread;
+    if (!thread) {
+        return false;
+    }
+
+    struct timespec deadline = dd_deadline_in_ms(timeout);
+    pthread_mutex_lock(&thread->state_mutex);
+    // Only a cycle starting after this point is sure to rotate the stack holding the data buffered so far:
+    // wait for the end of the next cycle if the writer is idle (even), or of the one after if it is busy (odd).
+    uint32_t target_seq = (thread->cycle_seq + 3) & ~1u;
+    dd_request_flush_locked(thread);
+    while (dd_cycle_before(thread->cycle_seq, target_seq) && dd_writer_may_run_cycles(thread->state) &&
+           pthread_cond_timedwait(&thread->state_condition, &thread->state_mutex, &deadline) == 0) {
+    }
+    bool flushed = !dd_cycle_before(thread->cycle_seq, target_seq);
+    pthread_mutex_unlock(&thread->state_mutex);
+    return flushed;
 }
 
 bool ddtrace_in_writer_thread(void) {
@@ -1512,79 +1523,6 @@ void ddtrace_coms_set_test_session_token(const char *token, size_t token_len) {
 }
 
 /* for testing {{{ */
-#define DDTRACE_NUMBER_OF_DATA_TO_WRITE 2000
-#define DDTRACE_DATA_TO_WRITE "0123456789"
-
-static void *dd_test_writer_function(void *_) {
-    (void)_;
-    for (int i = 0; i < DDTRACE_NUMBER_OF_DATA_TO_WRITE; i++) {
-        ddtrace_coms_buffer_data(0, DDTRACE_DATA_TO_WRITE, sizeof(DDTRACE_DATA_TO_WRITE) - 1);
-    }
-    pthread_exit(NULL);
-    return NULL;
-}
-
-uint32_t ddtrace_coms_test_writers(void) {
-    int threads = 100;
-
-    pthread_t *thread = malloc(sizeof(pthread_t) * threads);
-
-    for (int i = 0; i < threads; i++) {
-        int ret = pthread_create(&thread[i], NULL, &dd_test_writer_function, NULL);
-
-        if (ret != 0) {
-            printf("Create pthread error!\n");
-        }
-    }
-
-    for (int i = 0; i < threads; i++) {
-        void *ptr;
-        pthread_join(thread[i], &ptr);
-    }
-    printf("written %lu\n",
-           DDTRACE_NUMBER_OF_DATA_TO_WRITE * threads * (sizeof(DDTRACE_DATA_TO_WRITE) - 1 + sizeof(size_t)));
-    fflush(stdout);
-    free(thread);
-
-    return 1;
-}
-
-uint32_t ddtrace_coms_test_consumer(void) {
-    if (!dd_coms_unsafe_rotate_stack(true, atomic_load(&ddtrace_coms_globals.stack_size))) {
-        printf("error rotating stacks");
-    }
-
-    for (size_t i = 0; i < ddtrace_coms_globals.max_backlog_size; i++) {
-        ddtrace_coms_stack_t *stack = ddtrace_coms_globals.stacks[i];
-        if (!stack) continue;
-
-        if (!ddtrace_coms_is_stack_unused(stack)) {
-            continue;
-        }
-
-        size_t bytes_written = atomic_load(&stack->bytes_written);
-
-        size_t position = 0;
-
-        while (position < bytes_written) {
-            size_t size = 0;
-            memcpy(&size, stack->data + position, sizeof(size_t));
-
-            position += sizeof(size_t) + sizeof(uint32_t);
-            if (size == 0) {
-            }
-            char *data = stack->data + position;
-            position += size;
-            if (strncmp(data, "0123456789", sizeof("0123456789") - 1) != 0) {
-                printf("%.*s\n", (int)size, data);
-            }
-        }
-        printf("bytes_written %lu\n", bytes_written);
-    }
-
-    return 1;
-}
-
 #define PRINT_PRINTABLE(with_prefix, previous_ch, ch)           \
     do {                                                        \
         if (ch >= 0x20 && ch < 0x7f) {                          \

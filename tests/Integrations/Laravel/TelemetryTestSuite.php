@@ -56,11 +56,12 @@ class TelemetryTestSuite extends WebFrameworkTestCase
 
         $endpointsPayload = $endpointsPayloads[0];
         $endpoints = $endpointsPayload["payload"]["endpoints"];
-        $this->assertGreaterThan(0, $endpoints);
+        $this->assertNotEmpty($endpoints);
         foreach ($endpoints as $endpoint) {
             $this->assertNotEmpty($endpoint["path"]);
             $this->assertNotEmpty($endpoint["method"]);
             $this->assertEquals("http.request", $endpoint["operation_name"]);
+            $this->assertEquals("REST", $endpoint["type"]);
             $this->assertEquals($endpoint["method"] . " " . $endpoint["path"], $endpoint["resource_name"]);
         }
     }

@@ -301,14 +301,14 @@ namespace DDTrace\OpenTelemetry\API\Trace {
 }
 namespace DDTrace\Processing {
     /**
-     * A span processor in charge of adding the trace analytics client config metric when appropriate.
-     *
-     * NOTE: this may be transformer into a filter for consistency with other tracers, but for now we did not implement
-     * any filtering functionality so giving it such name as of now might be misleading.
+     * @deprecated App Analytics is deprecated and no longer has any effect.
      */
     final class TraceAnalyticsProcessor
     {
         /**
+         * @deprecated App Analytics is deprecated. This is now a no-op and does not
+         *             modify $metrics or emit the _dd1.sr.eausr metric.
+         *
          * @param array $metrics
          * @param bool|float $value
          */
@@ -732,8 +732,8 @@ namespace DDTrace\Data {
      * @property string $type
      * @property int $startTime
      * @property int $duration
-     * @property array $tags
-     * @property array $metrics
+     * @property \DDTrace\SpanTagsView $tags Cast to array to take a snapshot.
+     * @property \DDTrace\SpanTagsView $metrics Cast to array to take a snapshot.
      * @property array $baggage
      */
     abstract class Span implements \DDTrace\Contracts\Span
@@ -1677,6 +1677,9 @@ namespace DDTrace {
          */
         const HTTP_HEADERS = 'http_headers';
     }
+    /**
+     * @deprecated This class is deprecated, you should use the OpenTelemetry or the extension API instead.
+     */
     final class GlobalTracer
     {
         /**
@@ -2241,6 +2244,7 @@ namespace DDTrace {
         const TARGET_HOST = 'out.host';
         const TARGET_PORT = 'out.port';
         const BYTES_OUT = 'net.out.bytes';
+        /** @deprecated App Analytics is deprecated; setting this metric no longer has any effect. */
         const ANALYTICS_KEY = '_dd1.sr.eausr';
         const HOSTNAME = '_dd.hostname';
         const ORIGIN = '_dd.origin';
@@ -2263,6 +2267,7 @@ namespace DDTrace {
         const DB_USER = 'db.user';
         // Kafka
         const KAFKA_CLIENT_ID = 'messaging.kafka.client_id';
+        const KAFKA_CLUSTER_ID = 'messaging.kafka.cluster_id';
         const KAFKA_GROUP_ID = 'messaging.kafka.group_id';
         const KAFKA_HOST_LIST = 'messaging.kafka.bootstrap.servers';
         const KAFKA_MESSAGE_KEY = 'messaging.kafka.message_key';

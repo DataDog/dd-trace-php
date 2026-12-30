@@ -7,7 +7,7 @@
 # Target format: {libc}-{arch}-{php_version}-{thread_safety}
 #   libc:          musl | gnu/glibc
 #   arch:          arm | arm64 | aarch | aarch64 | x86 | x64 | x86_64
-#   php_version:   7.0 through 8.5
+#   php_version:   7.0 through 8.6
 #   thread_safety: nts | zts
 #
 # Examples:
@@ -34,12 +34,12 @@ Usage: build-debug-artifact <target> [output-dir] [--profiler] [--appsec]
 Target format: {libc}-{arch}-{php_version}-{thread_safety}
   libc:          musl (alpine) | gnu or glibc (bookworm)
   arch:          arm | arm64 | aarch | aarch64 | x86 | x64 | x86_64
-  php_version:   7.0 | 7.1 | 7.2 | 7.3 | 7.4 | 8.0 | 8.1 | 8.2 | 8.3 | 8.4 | 8.5
+  php_version:   7.0 | 7.1 | 7.2 | 7.3 | 7.4 | 8.0 | 8.1 | 8.2 | 8.3 | 8.4 | 8.5 | 8.6
   thread_safety: nts | zts
 
 Options:
-  --profiler    Also build the profiling extension
-  --appsec      Also build the AppSec extension
+  --profiler    Build profiling into the combined ddtrace extension
+  --appsec      Build AppSec into the combined ddtrace extension
 
 If the current directory contains a Dockerfile, it will be patched to COPY the
 artifact and add --file to any datadog-setup.php invocations.
@@ -111,18 +111,19 @@ case "$php_version" in
     8.3) php_api="20230831" ;;
     8.4) php_api="20240924" ;;
     8.5) php_api="20250925" ;;
-    *)   echo "Error: unknown PHP version '$php_version'. Supported: 7.0–8.5." >&2; exit 1 ;;
+    8.6) php_api="20261112" ;;
+    *)   echo "Error: unknown PHP version '$php_version'. Supported: 7.0–8.6." >&2; exit 1 ;;
 esac
 
 # ─── Docker image selection ───────────────────────────────────────────────────
-BOOKWORM_VERSION=9
+BOOKWORM_VERSION=19
 if [[ "$libc" == "musl" ]]; then
-    DOCKER_IMAGE="datadog/dd-trace-ci:php-compile-extension-alpine-${php_version}"
+    DOCKER_IMAGE="registry.datadoghq.com/dd-trace-ci:php-compile-extension-alpine-${php_version}-5"
 else
     # centos-7 targets GLIBC 2.17 — compatible with all weblog base images.
     # bookworm (GLIBC 2.36) produces .so files that fail to load on Bullseye
     # weblogs with "GLIBC_2.32 not found".
-    DOCKER_IMAGE="datadog/dd-trace-ci:php-${php_version}_centos-7"
+    DOCKER_IMAGE="registry.datadoghq.com/dd-trace-ci:php-${php_version}_centos-7-8"
 fi
 
 if [[ "$arch" == "aarch64" ]]; then
@@ -136,7 +137,10 @@ CACHE_VOLUME="ddtrace-build-cache"
 # The persistent build cache contains copied source files under tmp/build_extension.
 # Keep sibling worktrees from reusing stale copied headers for the same PHP target.
 CACHE_SOURCE_KEY="$(printf '%s' "$REPO_ROOT" | cksum | awk '{print $1}')"
-CACHE_TAG="${libc}-${arch}-${php_version}-${thread_safety}-${CACHE_SOURCE_KEY}"
+# The cached build directory is not reconfigured when --profiler/--appsec or the
+# CI image tag (and Alpine's patch-specific PHP prefix) change.
+CACHE_IMAGE_KEY="$(printf '%s' "$DOCKER_IMAGE" | cksum | awk '{print $1}')"
+CACHE_TAG="${libc}-${arch}-${php_version}-${thread_safety}-p${BUILD_PROFILER}a${BUILD_APPSEC}-${CACHE_SOURCE_KEY}-${CACHE_IMAGE_KEY}"
 CACHE_TAG_LABEL="ddtrace.build.target"
 
 if docker volume inspect "$CACHE_VOLUME" &>/dev/null; then
@@ -194,7 +198,7 @@ if [[ "$_should_generate" == "1" ]]; then
     docker run --rm \
         -v "${REPO_ROOT}:/home/circleci/app" \
         -w "/home/circleci/app" \
-        "datadog/dd-trace-ci:php-8.3_bookworm-${BOOKWORM_VERSION}" \
+        "registry.datadoghq.com/dd-trace-ci:php-8.3_bookworm-${BOOKWORM_VERSION}" \
         bash -c "make generate"
 else
     echo "src/bridge/_generated*.php is up to date, skipping generation."
@@ -242,49 +246,19 @@ _preamble() {  # $1 = shell commands to run as the host user
     fi
 }
 
-TRACE_SCRIPT="$(_preamble "DD_TRACE_DOCKER_DEBUG=1 CFLAGS='-std=gnu11 -O0 -g' make
-cp tmp/build_extension/modules/ddtrace.so /output/ddtrace.so")"
-
+TRACE_PRODUCTS=""
 if [[ "$BUILD_PROFILER" == "1" ]]; then
-    PROFILER_SCRIPT="$(_preamble "if [ -f /sbin/apk ] && [ \$(uname -m) = 'aarch64' ]; then
-    ln -sf ../lib/llvm20/bin/clang /usr/bin/clang
+    TRACE_PRODUCTS="${TRACE_PRODUCTS} --enable-ddtrace-profiling"
 fi
-(cd profiling && CARGO_TARGET_DIR=${HOME_DIR}/tmp/build_profiler cargo build --profile dev)
-cp ${HOME_DIR}/tmp/build_profiler/debug/libdatadog_php_profiling.so /output/datadog-profiling${EXT_SUFFIX}.so")"
-fi
-
 if [[ "$BUILD_APPSEC" == "1" ]]; then
-    # Resolve libddwaf commit on the host (avoids git inside the container,
-    # which fails in worktrees where the .git pointer doesn't resolve).
-    LIBDDWAF_COMMIT=$(git -C "${REPO_ROOT}/appsec/third_party/libddwaf" rev-parse HEAD 2>/dev/null || echo "")
-
-    # Use a per-variant cmake build dir in the cache volume (nts and zts need separate builds).
-    APPSEC_SCRIPT="$(_preamble "git config --global --add safe.directory '*' 2>/dev/null || true
-mkdir -p tmp/build_appsec${EXT_SUFFIX}
-(cd tmp/build_appsec${EXT_SUFFIX} && cmake ${HOME_DIR}/appsec -DCMAKE_BUILD_TYPE=Debug -DDD_APPSEC_BUILD_HELPER=OFF -DDD_APPSEC_TESTING=OFF -DDD_APPSEC_EXTENSION_STATIC_LIBSTDCXX=ON -DGIT_COMMIT=${LIBDDWAF_COMMIT} && make -j \$(nproc) && cp ddappsec.so /output/ddappsec${EXT_SUFFIX}.so)")"
-
-    # C++ helper — musl-statically-linked, works on both gnu and musl systems.
-    HELPER_IMAGE="registry.ddbuild.io/images/mirror/b1o7r7e0/nginx_musl_toolchain"
-    HELPER_CPP_SCRIPT="set -e
-mkdir -p /repo/tmp/build_helper
-cd /repo/tmp/build_helper
-cmake /repo/appsec -DCMAKE_BUILD_TYPE=Debug -DDD_APPSEC_BUILD_EXTENSION=OFF -DDD_APPSEC_ENABLE_PATCHELF_LIBC=ON -DGIT_COMMIT=${LIBDDWAF_COMMIT} -DCMAKE_TOOLCHAIN_FILE=/sysroot/\$(uname -m)-none-linux-musl/Toolchain.cmake
-make -j \$(nproc)
-cp libddappsec-helper.so /output/libddappsec-helper.so"
-
-    # Rust helper — debug build (no --release)
-    HELPER_RUST_SCRIPT='set -e
-cd appsec/helper-rust
-export CARGO_TARGET_DIR=/repo/tmp/cargo-target-helper-rust
-RUST_TARGET=$(uname -m)-unknown-linux-musl
-cargo +nightly-$RUST_TARGET build \
-    -Zhost-config -Ztarget-applies-to-host --target $RUST_TARGET
-BINARY_PATH="/repo/tmp/cargo-target-helper-rust/$RUST_TARGET/debug/libddappsec_helper_rust.so"
-ARCH=$(uname -m)
-[ "$ARCH" = x86_64 ] && patchelf --remove-needed libc.musl-x86_64.so.1 "$BINARY_PATH" 2>/dev/null || true
-[ "$ARCH" = aarch64 ] && patchelf --remove-needed libc.musl-aarch64.so.1 "$BINARY_PATH" 2>/dev/null || true
-cp -v "$BINARY_PATH" /output/libddappsec-helper-rust.so'
+    TRACE_PRODUCTS="${TRACE_PRODUCTS} --enable-ddtrace-appsec"
 fi
+TRACE_MAKE_ARGS=""
+if [[ -n "$TRACE_PRODUCTS" ]]; then
+    TRACE_MAKE_ARGS="EXTRA_CONFIGURE_OPTIONS='${TRACE_PRODUCTS# }'"
+fi
+TRACE_SCRIPT="$(_preamble "DD_TRACE_DOCKER_DEBUG=1 CFLAGS='-std=gnu11 -O0 -g' make ${TRACE_MAKE_ARGS}
+cp tmp/build_extension/modules/ddtrace.so /output/ddtrace.so")"
 
 # ─── Launch all builds in parallel ────────────────────────────────────────────
 _PIDS=()
@@ -311,39 +285,11 @@ if [[ "$_should_generate" == "1" ]]; then
     _launch "generate" docker run --rm \
         -v "${REPO_ROOT}:/home/circleci/app" \
         -w "/home/circleci/app" \
-        "datadog/dd-trace-ci:php-8.3_bookworm-${BOOKWORM_VERSION}" \
+        "registry.datadoghq.com/dd-trace-ci:php-8.3_bookworm-${BOOKWORM_VERSION}" \
         bash -c "make generate"
 fi
 
 _launch "trace"   docker run -w "${HOME_DIR}" --rm "${_common_volumes[@]}" "$DOCKER_IMAGE" "$DOCKER_SHELL" -c "$TRACE_SCRIPT"
-
-[[ "$BUILD_PROFILER" == "1" ]] && \
-    _launch "profiler" docker run -w "${HOME_DIR}" --rm "${_common_volumes[@]}" "$DOCKER_IMAGE" "$DOCKER_SHELL" -c "$PROFILER_SCRIPT"
-
-if [[ "$BUILD_APPSEC" == "1" ]]; then
-    _launch "appsec" docker run -w "${HOME_DIR}" --rm "${_common_volumes[@]}" "$DOCKER_IMAGE" "$DOCKER_SHELL" -c "$APPSEC_SCRIPT"
-
-    # C++ helper — musl-statically-linked, works on both gnu and musl systems.
-    _launch "helper-cpp" docker run --rm \
-        --platform "$DOCKER_PLATFORM" \
-        -v "${REPO_ROOT}:/repo" \
-        -w "/repo" \
-        -v "${CACHE_VOLUME}:/repo/tmp" \
-        -v "${TMP_OUT}:/output" \
-        "$HELPER_IMAGE" \
-        sh -c "$HELPER_CPP_SCRIPT"
-
-    # Rust helper
-    RUST_HELPER_IMAGE="datadog/dd-appsec-php-ci:nginx-fpm-php-8.5-release-musl"
-    _launch "helper-rust" docker run --rm \
-        --platform "$DOCKER_PLATFORM" \
-        -v "${REPO_ROOT}:/repo" \
-        -w "/repo" \
-        -v "${CACHE_VOLUME}:/repo/tmp" \
-        -v "${TMP_OUT}:/output" \
-        "$RUST_HELPER_IMAGE" \
-        bash -c "$HELPER_RUST_SCRIPT"
-fi
 
 # ─── Wait for all builds ──────────────────────────────────────────────────────
 _FAILED=0
@@ -368,23 +314,16 @@ cp -r "${REPO_ROOT}/src" "${TRACE_BASE}/src"
 echo "$VERSION" > "${TMP_PKG}/dd-library-php/VERSION"
 
 if [[ "$BUILD_PROFILER" == "1" ]]; then
-    PROFILING_BASE="${TMP_PKG}/dd-library-php/profiling"
-    mkdir -p "${PROFILING_BASE}/ext/${php_api}"
-    cp "${TMP_OUT}/datadog-profiling${EXT_SUFFIX}.so" "${PROFILING_BASE}/ext/${php_api}/datadog-profiling${EXT_SUFFIX}.so"
-    cp "${REPO_ROOT}/profiling/LICENSE"* "${PROFILING_BASE}/" 2>/dev/null || true
-    cp "${REPO_ROOT}/profiling/NOTICE" "${PROFILING_BASE}/" 2>/dev/null || true
+    touch "${TRACE_BASE}/ext/${php_api}/.ddtrace${EXT_SUFFIX}.profiling"
+    mkdir -p "${TRACE_BASE}/profiling-licenses"
+    cp "${REPO_ROOT}/profiling/LICENSE"* "${TRACE_BASE}/profiling-licenses/" 2>/dev/null || true
+    cp "${REPO_ROOT}/profiling/NOTICE" "${TRACE_BASE}/profiling-licenses/" 2>/dev/null || true
 fi
 
 if [[ "$BUILD_APPSEC" == "1" ]]; then
+    touch "${TRACE_BASE}/ext/${php_api}/.ddtrace${EXT_SUFFIX}.appsec"
     APPSEC_BASE="${TMP_PKG}/dd-library-php/appsec"
-    mkdir -p "${APPSEC_BASE}/ext/${php_api}" "${APPSEC_BASE}/lib" "${APPSEC_BASE}/etc"
-    cp "${TMP_OUT}/ddappsec${EXT_SUFFIX}.so" "${APPSEC_BASE}/ext/${php_api}/ddappsec${EXT_SUFFIX}.so"
-    if [[ -f "${TMP_OUT}/libddappsec-helper.so" ]]; then
-        cp "${TMP_OUT}/libddappsec-helper.so" "${APPSEC_BASE}/lib/libddappsec-helper.so"
-    fi
-    if [[ -f "${TMP_OUT}/libddappsec-helper-rust.so" ]]; then
-        cp "${TMP_OUT}/libddappsec-helper-rust.so" "${APPSEC_BASE}/lib/libddappsec-helper-rust.so"
-    fi
+    mkdir -p "${APPSEC_BASE}/etc"
     if [[ -f "${REPO_ROOT}/appsec/recommended.json" ]]; then
         cp "${REPO_ROOT}/appsec/recommended.json" "${APPSEC_BASE}/etc/recommended.json"
     fi

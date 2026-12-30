@@ -18,10 +18,13 @@ copy(__DIR__.'/local_config.yaml', '/tmp/test_c_local_config.yaml');
 _DD_TEST_LIBRARY_CONFIG_FLEET_FILE=/foo
 _DD_TEST_LIBRARY_CONFIG_LOCAL_FILE=/tmp/test_c_local_config.yaml
 DD_TRACE_SPANS_LIMIT=42
+DD_TRACE_AGENT_TIMEOUT=200
+DD_TRACE_RETRY_INTERVAL=1
 --INI--
 datadog.trace.agent_url="file://{PWD}/local-config-telemetry.out"
 --FILE--
 <?php
+require __DIR__ . '/../includes/telemetry_file.inc';
 
 function to_str($val)
 {
@@ -41,29 +44,28 @@ dd_trace_internal_fn("finalize_telemetry");
 for ($i = 0; $i < 100; ++$i) {
     ("us" . "leep")(100000);
     if (file_exists(__DIR__ . '/local-config-telemetry.out')) {
-        foreach (file(__DIR__ . '/local-config-telemetry.out') as $l) {
-            if ($l) {
-                $json = json_decode($l, true);
-                $batch = $json["request_type"] == "message-batch" ? $json["payload"] : [$json];
-                foreach ($batch as $json) {
-                    if ($json["request_type"] == "app-client-configuration-change") {
-                        $cfg = $json["payload"]["configuration"];
-
-                        // Hack: On PHP <= 7.3, another PHP process is sending telemetry data
-                        // before the stable config file is taken into account.
-                        if (PHP_MAJOR_VERSION == 7 && PHP_MINOR_VERSION <= 3) {
-                            if (strpos($l, '42_local_config') === false) {
-                                continue;
-                            }
-                        }
-
-                        var_dump(array_values(array_filter($cfg, function ($c) {
-                            return in_array($c["name"], ['DD_SERVICE', 'DD_ENV', 'DD_DYNAMIC_INSTRUMENTATION_ENABLED', 'DD_TRACE_SPANS_LIMIT', 'DD_TRACE_GENERATE_ROOT_SPAN']);
-                        })));
-                        break 3;
-                    }
+        $configurations = [];
+        foreach (read_telemetry_file(__DIR__ . '/local-config-telemetry.out') as $json) {
+            if ($json["request_type"] == "app-started" || $json["request_type"] == "app-client-configuration-change") {
+                $config = $json["payload"]["configuration"];
+                // PHP <= 7.3 can send telemetry before the local file is applied.
+                if (PHP_MAJOR_VERSION == 7 && PHP_MINOR_VERSION <= 3 && !array_filter($config, function ($c) {
+                    return ($c["config_id"] ?? null) === '42_local_config';
+                })) {
+                    continue;
+                }
+                foreach ($config as $configuration) {
+                    $configurations[$configuration["name"]] = $configuration;
                 }
             }
+        }
+
+        $expectedNames = ['DD_ENV', 'DD_SERVICE', 'DD_TRACE_GENERATE_ROOT_SPAN', 'DD_TRACE_SPANS_LIMIT', 'DD_DYNAMIC_INSTRUMENTATION_ENABLED'];
+        if (count(array_intersect($expectedNames, array_keys($configurations))) == count($expectedNames)) {
+            var_dump(array_map(function ($name) use ($configurations) {
+                return $configurations[$name];
+            }, $expectedNames));
+            break;
         }
     }
 }

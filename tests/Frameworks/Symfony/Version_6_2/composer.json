@@ -23,7 +23,8 @@
         "symfony/security-bundle": "6.2.*",
         "symfony/twig-bundle": "6.2.*",
         "symfony/validator": "6.2.*",
-        "symfony/yaml": "6.2.*"
+        "symfony/yaml": "6.2.*",
+        "twig/twig": "^3.0.4 <3.29"
     },
     "config": {
         "optimize-autoloader": true,
@@ -42,13 +43,13 @@
     "autoload": {
         "psr-4": {
             "App\\": "src/"
-        },
-        "files": ["../../../Appsec/Mock.php"]
+        }
     },
     "autoload-dev": {
         "psr-4": {
             "App\\Tests\\": "tests/"
-        }
+        },
+        "files": ["../../../Appsec/Mock.php"]
     },
     "replace": {
         "symfony/polyfill-ctype": "*",

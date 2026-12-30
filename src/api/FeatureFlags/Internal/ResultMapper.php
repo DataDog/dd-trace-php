@@ -27,9 +27,11 @@ final class ResultMapper
      * @param array<string, mixed>|object|null $rawResult
      * @param string $expectedType One of EvaluationType::*.
      * @param mixed $defaultValue
+     * @param bool $spanEnrichmentEnabled Include the selected split's serial ID (including 0),
+     *                                   clearing stale serial metadata when the split has none.
      * @return EvaluationDetails
      */
-    public function map($rawResult, $expectedType, $defaultValue)
+    public function map($rawResult, $expectedType, $defaultValue, $spanEnrichmentEnabled = false)
     {
         if (!EvaluationType::isValid($expectedType)) {
             throw new \InvalidArgumentException('Unknown feature flag value type: ' . (string) $expectedType);
@@ -82,7 +84,8 @@ final class ResultMapper
                 $decodeError === EvaluationErrorCode::PARSE_ERROR
                     ? 'FFE evaluator returned invalid JSON'
                     : 'FFE evaluator returned a value with the wrong type',
-                $this->readArray($rawResult, array('provider_state', 'providerState'))
+                $this->readArray($rawResult, array('provider_state', 'providerState')),
+                $this->flagMetadata($rawResult, $spanEnrichmentEnabled)
             );
         }
 
@@ -93,7 +96,7 @@ final class ResultMapper
             $this->read($rawResult, array('variant'), null),
             null,
             null,
-            $this->readArray($rawResult, array('flag_metadata', 'flagMetadata', 'metadata')),
+            $this->flagMetadata($rawResult, $spanEnrichmentEnabled),
             $this->exposureData($rawResult),
             $this->providerState($rawResult)
         );
@@ -119,7 +122,8 @@ final class ResultMapper
         $expectedType,
         $errorCode,
         $errorMessage = null,
-        array $providerState = array()
+        array $providerState = array(),
+        array $flagMetadata = array()
     ) {
         return new EvaluationDetails(
             $defaultValue,
@@ -128,7 +132,7 @@ final class ResultMapper
             null,
             $errorCode,
             $errorMessage,
-            array(),
+            $flagMetadata,
             array(),
             $providerState
         );
@@ -274,7 +278,48 @@ final class ResultMapper
             $exposureData['doLog'] = (bool) $this->read($rawResult, array('do_log', 'doLog'), false);
         }
 
+        // serialId is the selected split's serial id, surfaced from the native
+        // bridge for APM span enrichment. It is only present when the native
+        // result actually carried one; a null/absent value must be left out
+        // entirely rather than defaulted to 0/false. Absence alone does NOT
+        // mean a runtime default was used -- a waterfall-assigned variant can
+        // also have no serial id. SpanEnrichmentRegistry::record() only
+        // treats an evaluation as a runtime default when BOTH serialId AND the
+        // variant are absent.
+        $serialId = $this->read($rawResult, array('serial_id', 'serialId'), null);
+        if ($serialId !== null) {
+            $exposureData['serialId'] = (int) $serialId;
+        }
+
         return $exposureData;
+    }
+
+    private function flagMetadata($rawResult, $spanEnrichmentEnabled)
+    {
+        $metadata = $this->readArray($rawResult, array('flag_metadata', 'flagMetadata', 'metadata'));
+        foreach (SplitFeatures::toMetadata($this->read($rawResult, array('features'), null)) as $key => $value) {
+            $metadata[$key] = $value;
+        }
+
+        if ((bool) $this->read($rawResult, array('do_log', 'doLog'), false)) {
+            $metadata[SplitFeatures::DO_LOG_KEY] = true;
+            $serialId = $this->read($rawResult, array('serial_id', 'serialId'), null);
+            if ($serialId !== null) {
+                $metadata[SplitFeatures::SERIAL_ID_KEY] = (int) $serialId;
+            }
+        }
+
+        if (!$spanEnrichmentEnabled) {
+            return $metadata;
+        }
+
+        unset($metadata[SplitFeatures::SERIAL_ID_KEY]);
+        $serialId = $this->read($rawResult, array('serial_id', 'serialId'), null);
+        if ($serialId !== null) {
+            $metadata[SplitFeatures::SERIAL_ID_KEY] = (int) $serialId;
+        }
+
+        return $metadata;
     }
 
     private function providerState($rawResult)

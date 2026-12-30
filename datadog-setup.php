@@ -30,6 +30,13 @@ const OPT_INI_SETTING = 'd';
 // Release version is set while generating the final release files
 const RELEASE_VERSION = '@release_version@';
 
+// Modes set explicitly, so that the install does not depend on the caller's umask
+const MODE_FILE = 0644;
+const MODE_DIR = 0755;
+
+// The INI file the installer creates in the INI scan directory
+const DEFAULT_INI_FILE_NAME = '98-ddtrace.ini';
+
 // phpcs:disable Generic.Files.LineLength.TooLong
 // For testing purposes, we need an alternate repo where we can push bundles that includes changes that we are
 // trying to test, as the previously released versions would not have those changes.
@@ -48,12 +55,17 @@ putenv("DD_INSTRUMENT_SERVICE_WITH_APM=false");
 /**
  * The number of items to shift off `get_ini_settings` for config commands.
  */
-const CMD_CONFIG_NUM_SHIFT = 3;
+const CMD_CONFIG_NUM_SHIFT = 1;
 
 function main()
 {
     if (is_truthy(getenv('DD_TEST_EXECUTION'))) {
         return;
+    }
+
+    if (stripos(PHP_OS, 'Darwin') !== false) {
+        echo "Running the datadog-setup under macOS is not supported.\nPlease either install the tracer via `pecl install datadog_trace` or download the sources and install these directly via `phpize`, `./configure` and ultimately `make install`.\n";
+        exit(1);
     }
 
     $arguments = parse_validate_user_options();
@@ -101,8 +113,8 @@ Options:
     --file <path to .tar.gz>    Path to a dd-library-php-*.tar.gz file. Can be used for offline installation.
     --extension-dir <path>      Specify the extension directory. Default: PHP's extension directory.
     --ini <path>                Specify the INI file to use. Default: <ini-dir>/98-ddtrace.ini
-    --enable-appsec             Enable the application security monitoring module.
-    --enable-profiling          Enable the profiling module.
+    --enable-appsec             Enable application security monitoring in the ddtrace module.
+    --enable-profiling          Enable profiling in the ddtrace module.
     -d setting[=value]          Used in conjunction with `config <set|get>`
                                 command to specify the INI setting to get or set.
 
@@ -142,9 +154,9 @@ class IniRecord
  */
 function config_list(array $options)
 {
-    $iniSettings = get_ini_settings('', '', '');
+    $iniSettings = get_ini_settings('', '');
 
-    // The first 3 are 'extension' type of settings.
+    // The first ones are 'extension' type of settings.
     $iniSettings = array_slice($iniSettings, CMD_CONFIG_NUM_SHIFT);
 
     // Build an index by unique names for filtering.
@@ -184,7 +196,7 @@ function config_list(array $options)
  *
  * $ php datadog-setup.php config list --php-bin all
  * Searching for available php binaries, this operation might take a while.
- * datadog.profiling.enabled = On; default: 1, binary: /opt/php/8.2/bin/php, INI file: /opt/php/etc/conf.d/98-ddtrace.ini
+ * datadog.profiling.enabled = On; default: Off, binary: /opt/php/8.2/bin/php, INI file: /opt/php/etc/conf.d/98-ddtrace.ini
  * datadog.profiling.experimental_allocation_enabled = On; default: 1, binary: /opt/php/8.2/bin/php, INI file: /opt/php/etc/conf.d/98-ddtrace.ini
  *
  * @see get_ini_settings
@@ -351,6 +363,7 @@ function cmd_config_set(array $options)
                         }
                         continue;
                     } else {
+                        set_mode($iniFile, MODE_FILE);
                         echo "Success.\n";
                     }
                 }
@@ -522,10 +535,9 @@ function install($options)
     } while (file_exists($tmpDir));
     $tmpArchiveRoot = $tmpDir . '/dd-library-php';
     $tmpArchiveTraceRoot = $tmpDir . '/dd-library-php/trace';
-    $tmpArchiveAppsecRoot = $tmpDir . '/dd-library-php/appsec';
-    $tmpArchiveAppsecLib = "{$tmpArchiveAppsecRoot}/lib";
-    $tmpArchiveAppsecEtc = "{$tmpArchiveAppsecRoot}/etc";
     $tmpArchiveProfilingRoot = $tmpDir . '/dd-library-php/profiling';
+    $tmpArchiveAppsecRoot = $tmpDir . '/dd-library-php/appsec';
+    $tmpArchiveAppsecEtc = "{$tmpArchiveAppsecRoot}/etc";
     $tmpSrcDir = $tmpArchiveTraceRoot . '/src';
 
     execute_or_exit("Cannot create directory '$tmpDir'. Try setting a different temporary directory by setting the sys_temp_dir INI variable. This directory must exist. E.g. php -d sys_temp_dir=" . (IS_WINDOWS ? 'C:\path\to\temp\dir' : "/path/to/temp/dir") . (isset($_SERVER["argv"][0]) ? " {$_SERVER["argv"][0]}" : ""), "mkdir " . (IS_WINDOWS ? "" : "-m 700 ") . escapeshellarg($tmpDir));
@@ -573,28 +585,25 @@ function install($options)
     $installDirSourcesDir = $installDir . '/dd-trace-sources';
     $installDirSrcDir = $installDirSourcesDir . '/src';
     // copying sources to the final destination
-    if (!file_exists($installDirSourcesDir)) {
-        execute_or_exit(
-            "Cannot create directory '$installDirSourcesDir'",
-            "mkdir " . (IS_WINDOWS ? "" : "-p ") . escapeshellarg($installDirSourcesDir)
-        );
-    }
+    create_directory_or_exit("Cannot create directory '$installDirSourcesDir'", $installDirSourcesDir);
     execute_or_exit(
         "Cannot copy files from '$tmpSrcDir' to '$installDirSourcesDir'",
         (IS_WINDOWS ? "echo d | xcopy /s /e /y /g /b /o /h " : "cp -r ") . escapeshellarg("$tmpSrcDir") . ' ' . escapeshellarg($installDirSrcDir)
     );
+    // These two are ours whether we created them or not, so repair a bad umask
+    set_mode($options[OPT_INSTALL_DIR], MODE_DIR);
+    set_mode($installDir, MODE_DIR);
+    set_mode_recursive($installDirSourcesDir);
+    warn_if_not_traversable($installDir);
     echo "Installed required source files to '$installDir'\n";
 
-    // Appsec helper and rules
+    // Appsec rules
     if (file_exists($tmpArchiveAppsecRoot)) {
-        execute_or_exit(
-            "Cannot copy files from '$tmpArchiveAppsecLib' to '$installDir'",
-            (IS_WINDOWS ? "xcopy /s /e /y /g /b /o /h " : "cp -rf ") . escapeshellarg("$tmpArchiveAppsecLib") . ' ' . escapeshellarg($installDir)
-        );
         execute_or_exit(
             "Cannot copy files from '$tmpArchiveAppsecEtc' to '$installDir'",
             (IS_WINDOWS ? "xcopy /s /e /y /g /b /o /h " : "cp -r ") . escapeshellarg("$tmpArchiveAppsecEtc") . ' ' . escapeshellarg($installDir)
         );
+        set_mode_recursive($installDir . '/etc');
     }
     $appSecRulesPath = $installDir . '/etc/recommended.json';
 
@@ -633,6 +642,7 @@ function install($options)
 
         $extDir = isset($options[OPT_EXTENSION_DIR]) ? $options[OPT_EXTENSION_DIR] : $phpProperties[EXTENSION_DIR];
         echo "Installing extension to $extDir\n";
+        warn_if_not_traversable($extDir);
 
         // Trace
         $extensionRealPath = "$tmpArchiveTraceRoot/ext/$extensionVersion/"
@@ -646,28 +656,45 @@ function install($options)
         $extensionDestination = $extDir . '/' . EXTENSION_PREFIX . 'ddtrace.' . EXTENSION_SUFFIX;
         safe_copy_extension($extensionRealPath, $extensionDestination);
 
-        // Profiling
+        // Current packages compile profiling into ddtrace and identify those
+        // artifacts with a marker. Released packages may contain the legacy
+        // standalone profiler instead, which remains supported for upgrades.
+        $profilingMarker = "$tmpArchiveTraceRoot/ext/$extensionVersion/.ddtrace$extensionSuffix.profiling";
+        $hasCombinedProfiling = file_exists($profilingMarker);
         $profilingExtensionRealPath = "$tmpArchiveProfilingRoot/ext/$extensionVersion/"
             . EXTENSION_PREFIX . "datadog-profiling$extensionSuffix." . EXTENSION_SUFFIX;
-        $shouldInstallProfiling = file_exists($profilingExtensionRealPath);
+        $hasStandaloneProfiling = file_exists($profilingExtensionRealPath);
+        $shouldInstallProfiling = $hasCombinedProfiling || $hasStandaloneProfiling;
 
-        if ($shouldInstallProfiling) {
+        if ($hasStandaloneProfiling) {
             $profilingExtensionDestination = $extDir . '/' . EXTENSION_PREFIX . 'datadog-profiling.' . EXTENSION_SUFFIX;
             safe_copy_extension($profilingExtensionRealPath, $profilingExtensionDestination);
         }
 
-        // Appsec
+        // Current packages compile AppSec into ddtrace as well, again identified
+        // by a marker. Released packages may contain the legacy ddappsec
+        // extension instead, which remains supported.
+        $appsecMarker = "$tmpArchiveTraceRoot/ext/$extensionVersion/.ddtrace$extensionSuffix.appsec";
+        $hasCombinedAppsec = file_exists($appsecMarker);
         $appsecExtensionRealPath = "{$tmpArchiveAppsecRoot}/ext/{$extensionVersion}/"
             . EXTENSION_PREFIX . "ddappsec{$extensionSuffix}." . EXTENSION_SUFFIX;
-        $shouldInstallAppsec = file_exists($appsecExtensionRealPath);
+        $hasLegacyAppsec = !$hasCombinedAppsec && file_exists($appsecExtensionRealPath);
+        $shouldInstallAppsec = $hasCombinedAppsec || $hasLegacyAppsec;
 
-        if ($shouldInstallAppsec) {
-            $appsecExtensionDestination = $extDir . '/' . EXTENSION_PREFIX . 'ddappsec.' . EXTENSION_SUFFIX;
+        $appsecExtensionDestination = $extDir . '/' . EXTENSION_PREFIX . 'ddappsec.' . EXTENSION_SUFFIX;
+        if ($hasLegacyAppsec) {
             safe_copy_extension($appsecExtensionRealPath, $appsecExtensionDestination);
+        } elseif ($hasCombinedAppsec && file_exists($appsecExtensionDestination)) {
+            // Loading ddappsec next to a ddtrace which includes AppSec is a fatal
+            // startup error, also from INI files the installer does not manage.
+            if (unlink($appsecExtensionDestination)) {
+                echo "Removed '$appsecExtensionDestination', AppSec is now part of ddtrace\n";
+            } else {
+                print_warning("Error while removing $appsecExtensionDestination. It must be removed manually.");
+            }
         }
-        $appSecHelperPath = $installDir . '/lib/libddappsec-helper.so';
-
-        if (isset($options[OPT_PHP_INI])) {
+        $iniPathsFromUser = isset($options[OPT_PHP_INI]);
+        if ($iniPathsFromUser) {
             $iniFilePaths = $options[OPT_PHP_INI];
         } else {
             $iniFilePaths = find_main_ini_files($phpProperties);
@@ -678,24 +705,29 @@ function install($options)
 
             if (!file_exists($iniFilePath)) {
                 $iniDir = dirname($iniFilePath);
-                if (!file_exists($iniDir)) {
-                    execute_or_exit(
-                        "Cannot create directory '$iniDir'",
-                        "mkdir " . (IS_WINDOWS ? "" : "-p ") . escapeshellarg($iniDir)
-                    );
-                }
+                create_directory_or_exit("Cannot create directory '$iniDir'", $iniDir);
 
                 if (false === file_put_contents($iniFilePath, '')) {
                     print_error_and_exit("Cannot create INI file $iniFilePath");
                 }
+                // Unconditional: we just created it, so there is no user mode to preserve
+                set_mode($iniFilePath, MODE_FILE);
                 echo "Created INI file '$iniFilePath'\n";
             } else {
                 echo "Updating existing INI file '$iniFilePath'";
                 if (is_link($iniFilePath)) {
-                    $iniFilePath = readlink($iniFilePath);
+                    // realpath(), not readlink(): the target may be relative
+                    $iniFilePath = realpath($iniFilePath);
                     echo " which is a symlink to '$iniFilePath'";
                 }
                 echo "\n";
+
+                // A previous run may have created it with a restrictive umask
+                if (is_managed_ini_file($iniFilePath, $phpProperties, $iniPathsFromUser)) {
+                    set_mode($iniFilePath, MODE_FILE);
+                } else {
+                    warn_if_not_world_readable($iniFilePath);
+                }
 
                 $replacements += [
                     // Old name is deprecated
@@ -703,6 +735,19 @@ function install($options)
                     '(datadog\.trace\.request_init_hook)' => 'datadog.trace.sources_path',
                     '((datadog\.trace\.sources_path)\s*=\s*.*)' => "$1 = $installDirSrcDir",
                 ];
+            }
+
+            $migrateLegacyProfiling = $hasCombinedProfiling
+                && legacy_profiler_needs_enabling(file_get_contents($iniFilePath));
+            $profilingExtensionPattern = '(^\s*;?\s*(zend_)?extension\s*=\s*.*datadog-profiling.*)m';
+            if ($hasCombinedProfiling) {
+                // The standalone profiler cannot coexist with combined ddtrace.
+                $replacements[$profilingExtensionPattern] = '; $0';
+            } elseif ($hasStandaloneProfiling && is_truthy($options[OPT_ENABLE_PROFILING])) {
+                $iniProfilingExtension = isset($options[OPT_EXTENSION_DIR])
+                    ? $profilingExtensionDestination
+                    : 'datadog-profiling' . (IS_WINDOWS ? '' : '.' . EXTENSION_SUFFIX);
+                $replacements[$profilingExtensionPattern] = "extension = $iniProfilingExtension";
             }
 
             if (isset($options[OPT_EXTENSION_DIR])) {
@@ -716,63 +761,52 @@ function install($options)
                      * `;`, hence not automatically re-activating the extension if the user had commented it out.
                      */
                     '(^\s*;?\s*extension\s*=\s*.*ddtrace.*)m' => "extension = ddtrace" . (IS_WINDOWS ? "" : "." . EXTENSION_SUFFIX),
-                    // Support upgrading from the C based zend_extension.
-                    '(zend_extension\s*=\s*.*datadog-profiling.*)' => "extension = datadog-profiling" . (IS_WINDOWS ? "" : "." . EXTENSION_SUFFIX),
                 ];
             }
 
-            // Enabling profiling
-            if (is_truthy($options[OPT_ENABLE_PROFILING])) {
-                // phpcs:disable Generic.Files.LineLength.TooLong
-                if ($shouldInstallProfiling) {
-                    if (isset($options[OPT_EXTENSION_DIR])) {
-                        $replacements['(zend_extension\s*=\s*.*datadog-profiling.*)'] = "extension = $profilingExtensionDestination";
-                        $replacements['(^\s*;?\s*extension\s*=\s*.*datadog-profiling.*)m'] = "extension = $profilingExtensionDestination";
-                    } else {
-                        $replacements['(^\s*;?\s*extension\s*=\s*.*datadog-profiling.*)m'] = "extension = datadog-profiling" . (IS_WINDOWS ? "" : "." . EXTENSION_SUFFIX);
-                    }
-                } else {
+            // New installations are opt-in; preserve profiling enabled by a
+            // legacy extension line before commenting that line for combined builds.
+            if (is_truthy($options[OPT_ENABLE_PROFILING]) || $migrateLegacyProfiling) {
+                if (!$shouldInstallProfiling) {
                     $enableProfiling = OPT_ENABLE_PROFILING;
                     print_error_and_exit(
                         "Option --{$enableProfiling} was provided, but it is not supported on this PHP build or version.\n"
                     );
                 }
-                // phpcs:enable Generic.Files.LineLength.TooLong
+                $replacements['(^[\s;]*datadog\.profiling\.enabled\s*=.*)m'] = 'datadog.profiling.enabled = On';
             }
 
             // Load AppSec and enable/disable as required
 
             // phpcs:disable Generic.Files.LineLength.TooLong
-            if ($shouldInstallAppsec) {
-                $rulesPathRegex = preg_quote($options[OPT_INSTALL_DIR]) . "/[0-9\.]*/etc/recommended.json";
+            if ($hasLegacyAppsec) {
                 $iniAppsecExtension = isset($options[OPT_EXTENSION_DIR])
                     ? $appsecExtensionDestination
                     : ("ddappsec" . (IS_WINDOWS ? "" : "." . EXTENSION_SUFFIX));
-                $replacements += [
-                    '(^\s*;?\s*extension\s*=\s*.*ddappsec.*)m' => "extension = $iniAppsecExtension",
-                    // Update helper path
-                    '(datadog.appsec.helper_path\s*=.*)' => "datadog.appsec.helper_path = $appSecHelperPath",
-                    // Update and comment rules path
-                    '(^[\s;]*datadog.appsec.rules\s*=\s*' . $rulesPathRegex . ')m' => "; datadog.appsec.rules = " . $appSecRulesPath,
-                ];
-                if (is_truthy($options[OPT_ENABLE_APPSEC])) {
-                    $replacements += ['(^[\s;]*datadog.appsec.enabled\s*=.*)m' => 'datadog.appsec.enabled = On'];
-                }
+                $replacements['(^\s*;?\s*extension\s*=\s*.*ddappsec.*)m'] = "extension = $iniAppsecExtension";
             } else {
-                // Ensure AppSec isn't loaded if not compatible
+                // Ensure the legacy extension isn't loaded: it is either not
+                // compatible, or AppSec is already part of ddtrace.
                 $replacements['(^[\s;]*extension\s*=\s*.*ddappsec.*)m'] = "; extension = ddappsec" . (IS_WINDOWS ? "" : "." . EXTENSION_SUFFIX);
+            }
 
+            if ($shouldInstallAppsec) {
+                $rulesPathRegex = preg_quote($options[OPT_INSTALL_DIR]) . "/[0-9\.]*/etc/recommended.json";
+                // Update and comment rules path
+                $replacements['(^[\s;]*datadog.appsec.rules\s*=\s*' . $rulesPathRegex . ')m'] = "; datadog.appsec.rules = " . $appSecRulesPath;
                 if (is_truthy($options[OPT_ENABLE_APPSEC])) {
-                    $enableAppsec = OPT_ENABLE_APPSEC;
-                    print_error_and_exit(
-                        "Option --{$enableAppsec} was provided, but it is not supported on this PHP build or version.\n"
-                    );
+                    $replacements['(^[\s;]*datadog.appsec.enabled\s*=.*)m'] = 'datadog.appsec.enabled = On';
                 }
+            } elseif (is_truthy($options[OPT_ENABLE_APPSEC])) {
+                $enableAppsec = OPT_ENABLE_APPSEC;
+                print_error_and_exit(
+                    "Option --{$enableAppsec} was provided, but it is not supported on this PHP build or version.\n"
+                );
             }
 
             add_missing_ini_settings(
                 $iniFilePath,
-                get_ini_settings($installDirSrcDir, $appSecHelperPath, $appSecRulesPath),
+                get_ini_settings($installDirSrcDir, $appSecRulesPath, $hasStandaloneProfiling, $hasLegacyAppsec),
                 $replacements
             );
 
@@ -831,7 +865,7 @@ function find_all_ini_files(array $phpProperties)
                 continue;
             }
             $iniFile = $path . '/' . $ini;
-            if (strpos($ini, '98-ddtrace.ini') !== false) {
+            if (strpos($ini, DEFAULT_INI_FILE_NAME) !== false) {
                 array_unshift($iniFilePaths, $iniFile);
             } else {
                 $iniFilePaths[] = $iniFile;
@@ -887,19 +921,14 @@ function find_main_ini_files(array $phpProperties)
             $phpProperties[INI_SCANDIR] = current(array_filter(explode(\PATH_SEPARATOR, $phpProperties[INI_SCANDIR])));
         }
 
-        $iniFileName = '98-ddtrace.ini';
+        $iniFileName = DEFAULT_INI_FILE_NAME;
         // Search for pre-existing files with extension = ddtrace.so to avoid conflicts
         // See issue https://github.com/DataDog/dd-trace-php/issues/1833
         if (is_dir($phpProperties[INI_SCANDIR])) {
             foreach (scandir($phpProperties[INI_SCANDIR]) as $ini) {
                 $path = "{$phpProperties[INI_SCANDIR]}/$ini";
-                if (is_file($path)) {
-                    // match /path/to/ddtrace.so, plain extension = ddtrace or future extensions like ddtrace.dll
-                    if (preg_match("(^\s*extension\s*=\s*(\S*ddtrace)\b)m", file_get_contents($path), $res)) {
-                        if (basename($res[1]) == "ddtrace") {
-                            $iniFileName = $ini;
-                        }
-                    }
+                if (is_file($path) && loads_ddtrace_extension(file_get_contents($path))) {
+                    $iniFileName = $ini;
                 }
             }
         }
@@ -926,6 +955,258 @@ function find_main_ini_files(array $phpProperties)
 }
 
 /**
+ * Legacy standalone profiling defaults to enabled when its extension is loaded.
+ * Preserve that implicit state, but leave any active enabled/disabled setting alone.
+ *
+ * @param string $contents
+ * @return bool
+ */
+function legacy_profiler_needs_enabling($contents)
+{
+    if (preg_match('(^[ \t]*datadog\.profiling\.enabled[ \t]*=)m', $contents)) {
+        return false;
+    }
+
+    // Horizontal whitespace prevents a commented line being matched via a newline;
+    // exclude trailing comments so mentioning the profiler there cannot enable it.
+    return 1 === preg_match(
+        '(^[ \t]*(zend_)?extension[ \t]*=[ \t]*[^;#\r\n]*datadog-profiling)m',
+        $contents
+    );
+}
+
+/**
+ * Whether `$contents` enables our extension, which is what makes an INI file the
+ * one loading ddtrace. Shared with `is_managed_ini_file()` so that the file we
+ * adopt is exactly the file we consider ours.
+ *
+ * @param string $contents
+ * @return bool
+ */
+function loads_ddtrace_extension($contents)
+{
+    // match /path/to/ddtrace.so, plain extension = ddtrace or future extensions like ddtrace.dll
+    if (!preg_match("(^\s*extension\s*=\s*(\S*ddtrace)\b)m", $contents, $res)) {
+        return false;
+    }
+
+    return basename($res[1]) == "ddtrace";
+}
+
+/**
+ * Whether the installer owns `$iniFilePath` and may therefore set its mode.
+ *
+ * A file qualifies only if it sits in an INI scan directory *and* is evidently
+ * ours. Being in a scan directory is not enough on its own: a drop-in there may
+ * be the user's and deliberately unreadable because it holds credentials, and so
+ * may a php.ini, which `--ini` can point at.
+ *
+ * @param string $iniFilePath
+ * @param array $phpProperties
+ * @param bool $userSupplied Whether the path comes from `--ini` rather than from
+ *                           `find_main_ini_files()`
+ * @return bool
+ */
+function is_managed_ini_file($iniFilePath, array $phpProperties, $userSupplied)
+{
+    if (!isset($phpProperties[INI_SCANDIR])) {
+        return false;
+    }
+
+    $iniDir = realpath(dirname($iniFilePath));
+    if ($iniDir === false) {
+        return false;
+    }
+
+    $scanDirs = [];
+    // https://www.php.net/manual/en/configuration.file.php#configuration.file.scandir
+    foreach (array_filter(explode(\PATH_SEPARATOR, $phpProperties[INI_SCANDIR])) as $scanDir) {
+        $scanDirs[] = $scanDir;
+        // find_main_ini_files() also writes to the apache2 sibling on debian
+        $scanDirs[] = str_replace('/cli/conf.d', '/apache2/conf.d', $scanDir);
+    }
+
+    $inScanDir = false;
+    foreach ($scanDirs as $scanDir) {
+        if (realpath($scanDir) === $iniDir) {
+            $inScanDir = true;
+            break;
+        }
+    }
+
+    if (!$inScanDir) {
+        return false;
+    }
+
+    // The name we install under is ours wherever the path came from
+    if (basename($iniFilePath) === DEFAULT_INI_FILE_NAME) {
+        return true;
+    }
+
+    // A path handed to us with --ini is the user's, scan directory or not
+    if ($userSupplied) {
+        return false;
+    }
+
+    // Otherwise find_main_ini_files() adopted it, and it only adopts a file that
+    // already loads ddtrace, i.e. one an earlier run of ours wrote
+    $contents = @file_get_contents($iniFilePath);
+
+    return $contents !== false && loads_ddtrace_extension($contents);
+}
+
+/**
+ * Sets the mode of `$path` explicitly, so that the installed files do not depend
+ * on the umask of the user running the installer. A chmod may legitimately fail
+ * (not the owner, exotic filesystem, ...), which is only worth a warning.
+ *
+ * @param string $path
+ * @param int $mode
+ * @return void
+ */
+function set_mode($path, $mode)
+{
+    if (IS_WINDOWS) {
+        // chmod is essentially a no-op on Windows, so don't risk a spurious warning
+        return;
+    }
+    if (!@chmod($path, $mode)) {
+        print_warning(sprintf(
+            "Cannot set the permissions of '%s' to %o. It might not be readable by the user running PHP.",
+            $path,
+            $mode
+        ));
+    }
+}
+
+/**
+ * Same as `set_mode()`, applied to a whole installed tree: directories get
+ * MODE_DIR, files MODE_FILE. We install no executable, only shared objects,
+ * which are dlopen()ed and need no exec bit. Symlinks are skipped, as chmod
+ * would follow them outside of the tree.
+ *
+ * @param string $path
+ * @return void
+ */
+function set_mode_recursive($path)
+{
+    if (IS_WINDOWS || is_link($path)) {
+        return;
+    }
+
+    if (!is_dir($path)) {
+        set_mode($path, MODE_FILE);
+        return;
+    }
+
+    set_mode($path, MODE_DIR);
+    $entries = @scandir($path);
+    if ($entries === false) {
+        print_warning("Cannot list '$path'. Its contents might not be readable by the user running PHP.");
+        return;
+    }
+    foreach ($entries as $entry) {
+        if ($entry !== '.' && $entry !== '..') {
+            set_mode_recursive($path . '/' . $entry);
+        }
+    }
+}
+
+/**
+ * Warns when an INI file we wrote to but do not own is not world-readable. We
+ * leave its mode alone on purpose - a php.ini can hold credentials - but if the
+ * PHP user cannot read it the extension is never loaded, silently.
+ *
+ * A group-readable file is taken as deliberately restricted - the `0640
+ * root:www-data` layout is common and works - and left unmentioned, so that the
+ * warning stays advisory rather than nagging.
+ *
+ * @param string $iniFilePath
+ * @return void
+ */
+function warn_if_not_world_readable($iniFilePath)
+{
+    if (IS_WINDOWS) {
+        return;
+    }
+
+    $perms = @fileperms($iniFilePath);
+    if ($perms === false || ($perms & 0004) || ($perms & 0040)) {
+        return;
+    }
+
+    print_warning(
+        "INI file '$iniFilePath' is not readable by other users, and the "
+        . "installer does not change the mode of files it does not own. php-fpm "
+        . "and mod_php read it as root before dropping privileges, so this may "
+        . "not apply; if PHP reads it as another user, it will not load the "
+        . "extension. Run: chmod o+r " . escapeshellarg($iniFilePath)
+    );
+}
+
+/**
+ * Warns about the ancestors of `$path` that other users cannot traverse. We only
+ * set the mode of the directories we create, so a pre-existing restrictive parent
+ * would otherwise make the install silently unusable (dlopen() fails EACCES).
+ *
+ * @param string $path
+ * @return void
+ */
+function warn_if_not_traversable($path)
+{
+    if (IS_WINDOWS) {
+        return;
+    }
+
+    $dir = $path;
+    while (true) {
+        $perms = @fileperms($dir);
+        if ($perms !== false && !($perms & 0001)) {
+            print_warning(
+                "Directory '$dir' cannot be traversed by other users, so the "
+                . "user running PHP might not be able to load the extension. "
+                . "If PHP runs as another user, run: chmod o+x " . escapeshellarg($dir)
+            );
+        }
+        $parent = dirname($dir);
+        if ($parent === $dir) {
+            return;
+        }
+        $dir = $parent;
+    }
+}
+
+/**
+ * Creates `$dir` and its missing parents, then sets the mode of every directory
+ * it had to create. Parents that already existed are not touched, as they may
+ * belong to the user; `install()` re-asserts the modes of the ones we own.
+ *
+ * @param string $errorMessage
+ * @param string $dir
+ * @return void
+ */
+function create_directory_or_exit($errorMessage, $dir)
+{
+    $created = [];
+    for ($path = $dir; !file_exists($path); $path = dirname($path)) {
+        $created[] = $path;
+        if (dirname($path) === $path) {
+            break;
+        }
+    }
+
+    if (empty($created)) {
+        return;
+    }
+
+    execute_or_exit($errorMessage, "mkdir " . (IS_WINDOWS ? "" : "-p ") . escapeshellarg($dir));
+
+    foreach ($created as $path) {
+        set_mode($path, MODE_DIR);
+    }
+}
+
+/**
  * Copies an extension's file to a destination using copy+rename to avoid segfault if the file is loaded by php.
  *
  * @param string $source
@@ -943,15 +1224,14 @@ function safe_copy_extension($source, $destination)
     }
 
     $destinationDir = dirname($destination);
-    if (!file_exists($destinationDir)) {
-        execute_or_exit(
-            "Cannot create directory '$destinationDir'",
-            "mkdir " . (IS_WINDOWS ? "" : "-p ") . escapeshellarg($destinationDir)
-        );
-    }
+    create_directory_or_exit("Cannot create directory '$destinationDir'", $destinationDir);
 
     $tmpName = $destination . '.tmp';
-    copy($source, $tmpName);
+    if (!copy($source, $tmpName)) {
+        print_error_and_exit("Cannot copy '$source' to '$tmpName'");
+    }
+    // Before the rename, so the final path is never briefly unreadable by php
+    set_mode($tmpName, MODE_FILE);
     rename($tmpName, $destination);
     echo "Copied '$source' to '$destination'\n";
 }
@@ -973,7 +1253,7 @@ function uninstall($options)
             $extensionDir . '/' . EXTENSION_PREFIX . 'ddappsec.' . EXTENSION_SUFFIX,
         ];
 
-        $iniFileName = '98-ddtrace.ini';
+        $iniFileName = DEFAULT_INI_FILE_NAME;
         if (isset($phpProperties[INI_SCANDIR])) {
             $iniFilePaths = [$phpProperties[INI_SCANDIR] . '/' . $iniFileName];
 
@@ -1980,43 +2260,37 @@ function map_env_to_ini($env)
  *                                    the setting.
  *
  * @param string $sourcesDir
- * @param string $appsecHelperPath
  * @param string $appsecRulesPath
+ * @param bool $includeStandaloneProfiling
+ * @param bool $includeLegacyAppsec
  * @return array
  */
-function get_ini_settings($sourcesDir, $appsecHelperPath, $appsecRulesPath)
-{
+function get_ini_settings(
+    $sourcesDir,
+    $appsecRulesPath,
+    $includeStandaloneProfiling = false,
+    $includeLegacyAppsec = false
+) {
     // phpcs:disable Generic.Files.LineLength.TooLong
-    return [
+    $settings = [
         [
             'name' => 'extension',
             'default' => 'ddtrace' . (IS_WINDOWS ? "" : "." . EXTENSION_SUFFIX),
             'commented' => false,
-            'description' => 'Enables or disables tracing (set by the installer, do not change it)',
-        ],
-        [
-            'name' => 'extension',
-            'default' => 'datadog-profiling' . (IS_WINDOWS ? "" : "." . EXTENSION_SUFFIX),
-            'commented' => true,
-            'description' => 'Enables the profiling module',
-        ],
-        [
-            'name' => 'extension',
-            'default' => 'ddappsec' . (IS_WINDOWS ? "" : "." . EXTENSION_SUFFIX),
-            'commented' => false,
-            'description' => 'Enables the appsec module',
+            'description' => 'Loads the Datadog PHP SDK (set by the installer, do not change it)',
         ],
 
         /* IMPORTANT! These extension ones are shifted off for config commands.
          * If the number of extension= things changes, change the constant
-         * CMD_CONFIG_NUM_SHIFT accordingly.
+         * CMD_CONFIG_NUM_SHIFT accordingly. The ones for legacy packages
+         * inserted below are not part of the config commands.
          */
 
         [
             'name' => 'datadog.profiling.enabled',
-            'default' => '1',
-            'commented' => true,
-            'description' => 'Enable the Datadog profiling module.',
+            'default' => 'Off',
+            'commented' => false,
+            'description' => 'Enable profiling in the Datadog ddtrace module.',
         ],
         [
             'name' => 'datadog.trace.endpoint_collection_enabled',
@@ -2258,34 +2532,10 @@ function get_ini_settings($sourcesDir, $appsecHelperPath, $appsecRulesPath)
             ],
         ],
         [
-            'name' => 'datadog.trace.<integration_name>_analytics_enabled',
-            'default' => 'Off',
-            'commented' => true,
-            'description' => [
-                'Whether analytics for the integration is enabled.',
-                'Integrations names available at: see https://docs.datadoghq.com/tracing/setup_overview/setup/php/?tab=containers#integration-names',
-            ],
-        ],
-        [
-            'name' => 'datadog.trace.<integration_name>_analytics_sample_rate',
-            'default' => '1.0',
-            'commented' => true,
-            'description' => [
-                'Sampling rate for analyzed spans. Valid values are between 0.0 and 1.0.',
-                'Integrations names available at: see https://docs.datadoghq.com/tracing/setup_overview/setup/php/?tab=containers#integration-names',
-            ],
-        ],
-        [
             'name' => 'datadog.distributed_tracing',
             'default' => 'On',
             'commented' => true,
             'description' => 'Enables distributed tracing',
-        ],
-        [
-            'name' => 'datadog.trace.analytics_enabled',
-            'default' => 'Off',
-            'commented' => true,
-            'description' => 'Global switch for trace analytics',
         ],
         [
             'name' => 'datadog.trace.bgs_connect_timeout',
@@ -2326,8 +2576,8 @@ function get_ini_settings($sourcesDir, $appsecHelperPath, $appsecRulesPath)
             'default' => 'Off',
             'commented' => true,
             'description' => [
-                'Enables or disables the loaded dd-appsec extension.',
-                'If disabled, the extension will do no work during the requests.',
+                'Enables or disables application security monitoring.',
+                'If disabled, AppSec will do no work during the requests.',
                 'If not present/commented out, appsec will be enabled/disabled by remote config',
             ],
         ],
@@ -2336,7 +2586,7 @@ function get_ini_settings($sourcesDir, $appsecHelperPath, $appsecRulesPath)
             'default' => 'warn',
             'commented' => true,
             'description' => [
-                'Sets the verbosity of the logs of the dd-appsec extension.',
+                'Sets the verbosity of the AppSec logs.',
                 'The valid values are \'off\', \'error\', \'fatal\', \'warn\' (or \'warning\'), \'info\',',
                 '\'debug\' and \'trace\', in increasing order of verbosity',
             ],
@@ -2352,52 +2602,21 @@ function get_ini_settings($sourcesDir, $appsecHelperPath, $appsecRulesPath)
             ],
         ],
         [
-            'name' => 'datadog.appsec.helper_path',
-            'default' => $appsecHelperPath,
-            'commented' => false,
-            'description' => [
-                'The path to the shared library that the appsec extension loads in the sidecar.',
-                'This ini setting is configured by the installer',
-            ],
-        ],
-        [
             'name' => 'datadog.appsec.rules',
             'default' => $appsecRulesPath,
             'commented' => true,
             'description' => [
                 'Optional path to a custom rules json file. When this setting is not configured,',
-                'the Rust helper uses its embedded default rules and the C++ helper uses the',
-                'default rules file installed next to the helper.',
-            ],
-        ],
-        [
-            'name' => 'datadog.appsec.helper_runtime_path',
-            'default' => '/tmp/',
-            'commented' => true,
-            'description' => [
-                'The directory where to place the lock file and the UNIX socket that the',
-                'extension uses communicate with the helper inside sidecar. Ultimately,',
-                'the paths include the version of the extension and uid/gid.',
-            ],
-        ],
-        [
-            'name' => 'datadog.appsec.helper_rust_redirection',
-            'default' => 'false',
-            'commented' => true,
-            'description' => [
-                'Whether to use the new implementation of the AppSec helper.',
-                'This is trying by looking for a file named libddappsec-helper-rust.so',
-                'next to the value specified in datadog.appsec.helper_runtime_path.',
-                'Defaults to  true on PHP 8.5.',
+                'the helper uses its embedded default rules.',
             ],
         ],
         [
             'name' => 'datadog.appsec.helper_log_file',
-            'default' => '/dev/null',
+            'default' => '<sidecar log>',
             'commented' => true,
             'description' => [
-                'The location of the log file of the helper. This defaults to /dev/null',
-                '(the log messages will be discarded).',
+                'The location of the log file of the helper. By default, helper messages are',
+                'written to the sidecar log. Set this to a file path to use a separate log.',
             ],
         ],
         [
@@ -2434,7 +2653,24 @@ function get_ini_settings($sourcesDir, $appsecHelperPath, $appsecRulesPath)
             'description' => 'Customises the JSON output provided on a blocked request',
         ],
     ];
+    if ($includeLegacyAppsec) {
+        array_splice($settings, 1, 0, [[
+            'name' => 'extension',
+            'default' => 'ddappsec' . (IS_WINDOWS ? "" : "." . EXTENSION_SUFFIX),
+            'commented' => false,
+            'description' => 'Enables the appsec module from legacy packages',
+        ]]);
+    }
+    if ($includeStandaloneProfiling) {
+        array_splice($settings, 1, 0, [[
+            'name' => 'extension',
+            'default' => 'datadog-profiling' . (IS_WINDOWS ? "" : "." . EXTENSION_SUFFIX),
+            'commented' => true,
+            'description' => 'Enables the standalone profiling module from legacy packages',
+        ]]);
+    }
     // phpcs:enable Generic.Files.LineLength.TooLong
+    return $settings;
 }
 
 /**
@@ -2442,7 +2678,7 @@ function get_ini_settings($sourcesDir, $appsecHelperPath, $appsecRulesPath)
  */
 function get_supported_php_versions()
 {
-    return ['7.0', '7.1', '7.2', '7.3', '7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5'];
+    return ['7.0', '7.1', '7.2', '7.3', '7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5', '8.6'];
 }
 
 main();

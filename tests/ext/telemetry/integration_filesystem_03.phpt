@@ -11,12 +11,15 @@ require __DIR__ . '/../includes/clear_skipif_telemetry.inc'
 DD_TRACE_GENERATE_ROOT_SPAN=0
 _DD_LOAD_TEST_INTEGRATIONS=1
 DD_INSTRUMENTATION_TELEMETRY_ENABLED=1
+DD_TRACE_AGENT_TIMEOUT=200
+DD_TRACE_RETRY_INTERVAL=1
 --INI--
 datadog.trace.agent_url="file://{PWD}/integration-telemetry-03.out"
 --FILE--
 <?php
 namespace
 {
+    require __DIR__ . '/../includes/telemetry_file.inc';
     //Here we use one wrapped function
     file_put_contents('/tmp/dummy', 'foo');
 
@@ -25,18 +28,10 @@ namespace
 
     for ($i = 0; $i < 300; ++$i) {
         usleep(100000);
-        if (file_exists($file )) {
-            foreach (file($file) as $l) {
-                if ($l) {
-                    $json = json_decode($l, true);
-                    $batch = $json["request_type"] == "message-batch" ? $json["payload"] : [$json];
-                    foreach ($batch as $json) {
-                        if ($json["request_type"] == "app-integrations-change") {
-                            var_dump($json["payload"]);
-                            break 3;
-                        }
-                    }
-                }
+        foreach (read_telemetry_file($file) as $json) {
+            if ($json["request_type"] == "app-integrations-change") {
+                var_dump($json["payload"]);
+                break 2;
             }
         }
     }
@@ -48,7 +43,7 @@ array(1) {
   ["integrations"]=>
   array(1) {
     [0]=>
-    array(5) {
+    array(6) {
       ["name"]=>
       string(10) "filesystem"
       ["enabled"]=>
@@ -58,6 +53,8 @@ array(1) {
       ["compatible"]=>
       NULL
       ["auto_enabled"]=>
+      NULL
+      ["error"]=>
       NULL
     }
   }

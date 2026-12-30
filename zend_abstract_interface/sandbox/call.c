@@ -35,6 +35,27 @@ zend_result zend_call_function_wrapper(zend_fcall_info *fci, zend_fcall_info_cac
 #if PHP_VERSION_ID >= 80200
 #define ZEND_OBSERVER_NOT_OBSERVED ((void *) 2)
 
+typedef struct zai_sandbox_observer {
+    zend_execute_data *boundary;
+    zend_execute_data *head;
+    struct zai_sandbox_observer *next;
+    struct zai_sandbox_observer **prev;
+} zai_sandbox_observer;
+
+/* Active calls can suspend in fibers and return out of order. Each call unlinks its own entry. */
+ZEND_TLS zai_sandbox_observer *zai_sandbox_observers;
+
+zend_execute_data **zai_sandbox_observed_frame(zend_execute_data *boundary) {
+    zend_execute_data **head = NULL;
+    for (zai_sandbox_observer *observer = zai_sandbox_observers; observer; observer = observer->next) {
+        if (observer->boundary == boundary) {
+            /* Nested callbacks can share a boundary; its frame belongs to the outermost saved chain. */
+            head = &observer->head;
+        }
+    }
+    return head;
+}
+
 zend_execute_data *zai_set_observed_frame(zend_execute_data *execute_data) {
     // Although the tracer being present should always cause an observer to be
     // present, if zai is used from another extension, like say the profiler,
@@ -83,6 +104,8 @@ zend_execute_data *zai_set_observed_frame(zend_execute_data *execute_data) {
 
 #if PHP_VERSION_ID >= 80000
 void zai_reset_observed_frame_post_bailout(void) {
+    // PHP 8.2+ already isolates the sandbox with zai_set_observed_frame(NULL); preserve the caller for backtraces.
+#if PHP_VERSION_ID < 80200
     if (EG(current_execute_data)) {
         zend_execute_data *cur_ex = EG(current_execute_data);
         zend_execute_data backup_ex = *cur_ex;
@@ -92,7 +115,9 @@ void zai_reset_observed_frame_post_bailout(void) {
         zend_observer_fcall_end_all();
         *cur_ex = *EG(current_execute_data);
         EG(current_execute_data) = cur_ex;
-    } else {
+    } else
+#endif
+    {
         zend_observer_fcall_end_all();
     }
 }
@@ -108,26 +133,70 @@ static inline int zai_sandbox_try_call(zend_fcall_info *fci, zend_fcall_info_cac
     return ret;
 }
 
-bool zai_sandbox_call(zai_sandbox *sandbox, zend_fcall_info *fci, zend_fcall_info_cache *fcc) {
-    bool zai_sandbox_call_bailed = false;
-
-#if PHP_VERSION_ID >= 80200
-    zend_execute_data *prev_observed = zai_set_observed_frame(NULL);
-#endif
-
-    int zai_sandbox_call_result = zai_sandbox_try_call(fci, fcc);
-    zai_sandbox_call_bailed = zai_sandbox_call_result == 2;
-
-    if (zai_sandbox_call_bailed) {
+/* Keep the saved chain registered while end callbacks run, but unlink it before any bailout escapes. */
+static bool zai_sandbox_unwind(zai_sandbox *sandbox) {
+    volatile bool propagate = false;
+    zend_try {
         zai_sandbox_bailout(sandbox);
 #if PHP_VERSION_ID >= 80000
         zai_reset_observed_frame_post_bailout();
 #endif
+    } zend_catch {
+        propagate = true;
+    } zend_end_try();
+    return propagate;
+}
+
+bool zai_sandbox_call(zai_sandbox *sandbox, zend_fcall_info *fci, zend_fcall_info_cache *fcc) {
+#if PHP_VERSION_ID >= 80200
+    // zend_call_function() would raise a pending OOM in the sandbox: let the VM raise it at its next safe point instead.
+    // A pending OOM always sets vm_interrupt, so the common path is a single load.
+    if (UNEXPECTED(zend_atomic_bool_load_ex(&EG(vm_interrupt))) && zai_sandbox_oom_state() == ZAI_OOM_STATE_PENDING && EG(current_execute_data)) {
+        ZVAL_UNDEF(fci->retval);
+        return false;
+    }
+
+    zai_sandbox_observer observer = {
+        .boundary = EG(current_execute_data),
+        .head = zai_set_observed_frame(NULL),
+        .next = zai_sandbox_observers,
+        .prev = &zai_sandbox_observers,
+    };
+    if (observer.next) {
+        observer.next->prev = &observer.next;
+    }
+    zai_sandbox_observers = &observer;
+#elif PHP_VERSION_ID >= 80000 && PHP_VERSION_ID < 80100
+    // PHP 8.0's own dummy frame dies on bailout; keep one alive through observer cleanup.
+    zend_execute_data dummy_execute_data = {.prev_execute_data = EG(current_execute_data)};
+    bool use_dummy = EG(current_execute_data) && EG(current_execute_data)->func && ZEND_USER_CODE(EG(current_execute_data)->func->type);
+    if (use_dummy) {
+        EG(current_execute_data) = &dummy_execute_data;
+    }
+#endif
+
+    int zai_sandbox_call_result = zai_sandbox_try_call(fci, fcc);
+#if PHP_VERSION_ID >= 80000 && PHP_VERSION_ID < 80100
+    EG(current_execute_data) = dummy_execute_data.prev_execute_data;
+    if (use_dummy && EG(exception)) {
+        zend_rethrow_exception(EG(current_execute_data));
+    }
+#endif
+    bool forward_bailout = zai_sandbox_call_result == 2 && zai_sandbox_unwind(sandbox);
+
+#if PHP_VERSION_ID >= 80200
+    *observer.prev = observer.next;
+    if (observer.next) {
+        observer.next->prev = observer.prev;
+    }
+#endif
+
+    if (forward_bailout) {
+        zend_bailout();
     }
 
 #if PHP_VERSION_ID >= 80200
-    zai_set_observed_frame(prev_observed);
+    zai_set_observed_frame(observer.head);
 #endif
-
     return zai_sandbox_call_result == SUCCESS && EG(exception) == NULL;
 }

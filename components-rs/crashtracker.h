@@ -298,7 +298,7 @@ DDOG_CHECK_RETURN struct ddog_VoidResult ddog_crasht_clear_trace_ids(void);
  *   Err() on failure. The most likely cause of failure is that the underlying set is full.
  *
  * Note: 128 bit ints in FFI were not stabilized until Rust 1.77
- * https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
+ * <https://blog.rust-lang.org/2024/03/30/i128-layout-update.html>
  * We're currently locked into 1.76.0, have to do an ugly workaround involving 2 64 bit ints
  * until we can upgrade.
  *
@@ -323,7 +323,7 @@ struct ddog_crasht_Result_Usize ddog_crasht_insert_trace_id(uint64_t id_high,
  *   Err() on failure. The most likely cause of failure is that the underlying set is full.
  *
  * Note: 128 bit ints in FFI were not stabilized until Rust 1.77
- * https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
+ * <https://blog.rust-lang.org/2024/03/30/i128-layout-update.html>
  * We're currently locked into 1.76.0, have to do an ugly workaround involving 2 64 bit ints
  * until we can upgrade.
  *
@@ -349,7 +349,7 @@ struct ddog_crasht_Result_Usize ddog_crasht_insert_span_id(uint64_t id_high,
  *                      be modified.
  *
  * Note: 128 bit ints in FFI were not stabilized until Rust 1.77
- * https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
+ * <https://blog.rust-lang.org/2024/03/30/i128-layout-update.html>
  * We're currently locked into 1.76.0, have to do an ugly workaround involving 2 64 bit ints
  * until we can upgrade.
  *
@@ -376,7 +376,7 @@ struct ddog_VoidResult ddog_crasht_remove_span_id(uint64_t id_high,
  *                      be modified.
  *
  * Note: 128 bit ints in FFI were not stabilized until Rust 1.77
- * https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
+ * <https://blog.rust-lang.org/2024/03/30/i128-layout-update.html>
  * We're currently locked into 1.76.0, have to do an ugly workaround involving 2 64 bit ints
  * until we can upgrade.
  *
@@ -405,34 +405,6 @@ DDOG_CHECK_RETURN
 bool ddog_crasht_init_windows(ddog_CharSlice module,
                               const struct ddog_Endpoint *endpoint,
                               struct ddog_crasht_Metadata metadata);
-#endif
-
-#if (defined(_CRASHTRACKING_COLLECTOR) && defined(_WIN32))
-HRESULT OutOfProcessExceptionEventSignatureCallback(const void *_context,
-                                                    const WER_RUNTIME_EXCEPTION_INFORMATION *_exception_information,
-                                                    int32_t _index,
-                                                    uint16_t *_name,
-                                                    uint32_t *_name_size,
-                                                    uint16_t *_value,
-                                                    uint32_t *_value_size);
-#endif
-
-#if (defined(_CRASHTRACKING_COLLECTOR) && defined(_WIN32))
-HRESULT OutOfProcessExceptionEventDebuggerLaunchCallback(const void *_context,
-                                                         const WER_RUNTIME_EXCEPTION_INFORMATION *_exception_information,
-                                                         BOOL *_is_custom_debugger,
-                                                         uint16_t *_debugger_launch,
-                                                         uint32_t *_debugger_launch_size,
-                                                         BOOL *_is_debugger_auto_launch);
-#endif
-
-#if (defined(_CRASHTRACKING_COLLECTOR) && defined(_WIN32))
-HRESULT OutOfProcessExceptionEventCallback(const void *context,
-                                           const WER_RUNTIME_EXCEPTION_INFORMATION *exception_information,
-                                           BOOL *_ownership_claimed,
-                                           uint16_t *_event_name,
-                                           uint32_t *_size,
-                                           uint32_t *_signature_count);
 #endif
 
 /**
@@ -1018,6 +990,50 @@ bool ddog_crasht_is_runtime_callback_registered(void);
  * - The returned string should be copied if it needs to persist beyond callback lifetime
  */
 const char *ddog_crasht_get_registered_callback_type(void);
+
+/**
+ * Registers a callback that tells crashtracker, for each crash signal, what to do with it.
+ * It replaces any previous callback.
+ *
+ * The "previous handler" is the signal handler that was installed before crashtracker (for
+ * example the runtime's own `SIGSEGV` handler); crashtracker normally chains to it after the
+ * crash report. The callback returns:
+ * - `REPORT_CRASH`: not recoverable. Normal crash flow: crash report, then chain to the
+ *   previous handler.
+ * - `SKIP_AND_CHAIN`: the previous handler recovers. No crash report, chain to the previous
+ *   handler. Example: CRuby, whose `SIGSEGV` handler turns a stack overflow into a
+ *   `SystemStackError`.
+ * - `HANDLED_RETURN_IMMEDIATELY`: the callback itself recovered, for example by rewriting
+ *   `ucontext`. No crash report, no chaining: the signal handler returns at once and execution
+ *   resumes with the fixed context. Example: V8's `TryHandleWebAssemblyTrapPosix`.
+ *
+ * A skipped signal leaves crashtracker armed for a later crash.
+ *
+ * # Returns
+ * - `CallbackResult::Ok` if registration succeeds
+ * - `CallbackResult::Error` if `callback` is null
+ *
+ * # Safety
+ * The callback must be async-signal-safe, and its code must stay valid while it is
+ * registered.
+ */
+enum ddog_crasht_CallbackResult ddog_crasht_register_signal_filter_callback(enum ddog_crasht_SignalFilterAction (*callback)(int32_t signum,
+                                                                                                                            void *sig_info,
+                                                                                                                            void *ucontext));
+
+/**
+ * Clears the signal filter callback.
+ *
+ * # Safety
+ * A signal handler running on another thread may still call the previous callback, so its
+ * code must stay valid.
+ */
+enum ddog_crasht_CallbackResult ddog_crasht_clear_signal_filter_callback(void);
+
+/**
+ * Returns true if a signal filter callback is registered.
+ */
+bool ddog_crasht_is_signal_filter_callback_registered(void);
 
 #ifdef __cplusplus
 }  // extern "C"

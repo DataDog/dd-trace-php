@@ -52,7 +52,7 @@ function link_extensions {
 EXTRA_FLAGS=()
 function set_extra_flags {
   local -r link_ext_dir="${CMAKE_BINARY_DIR}/extensions"
-  local -r always_loaded_extensions=(json xml)
+  local -r always_loaded_extensions=(json xml ddtrace)
   for ext in "${always_loaded_extensions[@]}"; do
     if [[ -L "$link_ext_dir/$ext.so" ]]; then
       EXTRA_FLAGS+=('-d' "extension=$ext.so")
@@ -67,6 +67,9 @@ if [[ -n $TESTS ]]; then
 else
   set -- "${@:1:$#-1}" "${EXTRA_FLAGS[@]}" "${!#}"
 fi
+
+# The Fabric proxy leaks HTTP_PROXY into $_SERVER as a request header.
+unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
 
 set -x
 exec "$@"

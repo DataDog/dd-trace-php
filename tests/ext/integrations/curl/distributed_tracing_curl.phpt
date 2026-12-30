@@ -42,12 +42,13 @@ dt_dump_headers_from_httpbin($headers, [
     'tracestate',
 ]);
 
-$spans = dd_trace_serialize_closed_spans();
+$spans = dd_trace_serialize_closed_spans()['chunks'][0]['spans'];
 var_dump($headers['x-datadog-parent-id'] === (string) $spans[0]['span_id']);
-var_dump(abs(hexdec($headers['x-b3-spanid']) - $spans[0]['span_id']) < (1 << 13));
+// @: span ids above PHP_INT_MAX make hexdec() emit a precision-loss Notice on 8.6+
+var_dump(abs(@hexdec($headers['x-b3-spanid']) - $spans[0]['span_id']) < (1 << 13));
 var_dump(abs(hexdec($headers['x-b3-traceid']) - $headers['x-datadog-trace-id']) < (1 << 13));
 var_dump($headers['b3'] == "{$headers['x-b3-traceid']}-{$headers['x-b3-spanid']}-1");
-var_dump($spans[0]["meta"]["_dd.propagation_error"]);
+var_dump($spans[0]["attributes"]["_dd.propagation_error"]);
 
 echo 'Done.' . PHP_EOL;
 
@@ -56,7 +57,7 @@ echo 'Done.' . PHP_EOL;
 [ddtrace] [error] [%d] The to be propagated tag '_dd.p.very=looooooooooooooooong' is too long and exceeds the maximum limit of 25 characters and is thus dropped.
 b3: %s-%s-1
 traceparent: 00-%s-%s
-tracestate: dd=p:%s;o:phpt-test
+tracestate: dd=p:%s;o:phpt-test,ot=rv:785eb1ead1c555;th:0
 x-b3-spanid: %s
 x-b3-traceid: %s
 x-datadog-origin: phpt-test

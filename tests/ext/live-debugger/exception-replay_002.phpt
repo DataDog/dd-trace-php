@@ -8,8 +8,8 @@ DD_TRACE_AGENT_PORT=80
 DD_TRACE_GENERATE_ROOT_SPAN=0
 DD_EXCEPTION_REPLAY_ENABLED=1
 DD_EXCEPTION_REPLAY_CAPTURE_INTERVAL_SECONDS=1
---INI--
-datadog.trace.agent_test_session_token=live-debugger/exception-replay_002
+DD_DYNAMIC_INSTRUMENTATION_CAPTURE_TIMEOUT_MS=5000
+DD_TRACE_AGENT_TEST_SESSION_TOKEN=live-debugger/exception-replay_002
 --FILE--
 <?php
 
@@ -290,7 +290,7 @@ array(4) {
           ["locals"]=>
           array(2) {
             ["localArray"]=>
-            array(3) {
+            array(4) {
               ["elements"]=>
               array(100) {
                 [0]=>
@@ -996,13 +996,15 @@ array(4) {
               }
               ["notCapturedReason"]=>
               string(14) "collectionSize"
+              ["size"]=>
+              int(101)
               ["type"]=>
               string(5) "array"
             }
             ["localStr"]=>
             array(4) {
               ["size"]=>
-              string(3) "293"
+              int(293)
               ["truncated"]=>
               bool(true)
               ["type"]=>

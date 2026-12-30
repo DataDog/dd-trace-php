@@ -7,24 +7,36 @@
 // NOLINTNEXTLINE(misc-header-include-cycle)
 #include <php.h>
 
-#include "compatibility.h"
 #include "logging.h"
 #include "msgpack_helpers.h"
-#include "php_compat.h"
 #include "php_helpers.h"
 #include "php_objects.h"
+#include <ext/compatibility.h>
 
 #if !MPACK_HAS_CONFIG
 #    error "MPACK_HAS_CONFIG is not defined"
 #endif
 
-static const size_t MAX_DEPTH_READING = 32;
 enum { MAX_RECURSION_DEPTH = 50 }; // arbitrary limit to prevent stack overflow
 
 static THREAD_LOCAL_ON_ZTS bool data_truncated_ = false;
 
 static void _mpack_write_zval(
     mpack_writer_t *nonnull w, zval *nonnull zv, size_t depth);
+
+#ifdef TESTING
+static const size_t MAX_DEPTH_READING = 32;
+static const size_t MAX_BODY_DEPTH_READING = 128;
+static bool parse_messagepack(const char *nonnull data, size_t length,
+    bool php_array_semantics, size_t max_depth, zval *nonnull output);
+
+bool dd_mpack_to_zval(
+    const char *nonnull data, size_t length, zval *nonnull output)
+{
+    return parse_messagepack(
+        data, length, true, MAX_BODY_DEPTH_READING, output);
+}
+#endif
 
 void dd_mpack_write_nullable_cstr(
     mpack_writer_t *nonnull w, const char *nullable cstr)
@@ -46,16 +58,6 @@ void dd_mpack_write_nullable_cstr_lim(
             len = max_len;
         }
         mpack_write_str(w, cstr, len);
-    } else {
-        mpack_write_str(w, "", 0);
-    }
-}
-
-void dd_mpack_write_nullable_str(
-    mpack_writer_t *nonnull w, const char *nullable str, size_t len)
-{
-    if (str) {
-        mpack_write_str(w, str, len);
     } else {
         mpack_write_str(w, "", 0);
     }
@@ -112,19 +114,6 @@ void dd_mpack_write_nullable_zstr_lim(
     }
 }
 
-void dd_mpack_write_zval(mpack_writer_t *nonnull w, zval *nullable zv)
-{
-    if (mpack_writer_error(w) != mpack_ok) {
-        return;
-    }
-    if (!zv) {
-        mpack_write_nil(w);
-        return;
-    }
-
-    _mpack_write_zval(w, zv, 0);
-}
-
 // NOLINTNEXTLINE(misc-no-recursion)
 static void _dd_mpack_write_array(
     mpack_writer_t *nonnull w, const zend_array *nullable arr, size_t depth)
@@ -162,8 +151,8 @@ static void _dd_mpack_write_array(
             if (key_s) {
                 dd_mpack_write_zstr(w, key_s);
             } else {
-                char buf[ZEND_LTOA_BUF_LEN];
-                ZEND_LTOA((zend_long)key_i, buf, sizeof(buf));
+                char buf[MAX_LENGTH_OF_LONG + 1];
+                snprintf(buf, sizeof(buf), ZEND_LONG_FMT, (zend_long)key_i);
                 mpack_write(w, buf);
             }
             _mpack_write_zval(w, val, depth);
@@ -230,8 +219,8 @@ static void _mpack_write_array_lim(mpack_writer_t *nonnull w,
             if (key_s) {
                 dd_mpack_write_zstr_lim(w, key_s, limits->max_string_length);
             } else {
-                char buf[ZEND_LTOA_BUF_LEN];
-                ZEND_LTOA((zend_long)key_i, buf, sizeof(buf));
+                char buf[MAX_LENGTH_OF_LONG + 1];
+                snprintf(buf, sizeof(buf), ZEND_LONG_FMT, (zend_long)key_i);
                 mpack_write(w, buf);
             }
             dd_mpack_write_zval_lim(w, val, limits);
@@ -397,46 +386,44 @@ void dd_mpack_write_zval_lim(
     _mpack_write_zval_lim(w, zv, limits);
 }
 
-static void _iovec_writer_flush(
+static void _buffer_writer_flush(
     mpack_writer_t *w, const char *data, size_t count);
 
-static void _iovec_writer_teardown(mpack_writer_t *w);
+static void _buffer_writer_teardown(mpack_writer_t *w);
 
-typedef struct {
-    zend_llist *list;
-} may_alias iovec_list_t;
-
-static void _iovec_list_destroy(void *ptr)
+void dd_mpack_writer_init_buffer(mpack_writer_t *nonnull writer,
+    dd_mpack_buffer *nonnull buffer, size_t prefix_size)
 {
-    struct iovec *iov = ptr;
-    MPACK_FREE(iov->iov_base);
-    iov->iov_base = NULL;
-    iov->iov_len = 0;
-}
-
-void dd_mpack_writer_init_iov(
-    mpack_writer_t *nonnull writer, zend_llist *nonnull iovec_list)
-{
-    MPACK_STATIC_ASSERT(sizeof(iovec_list_t) <= sizeof(writer->reserved),
-        "not enough reserved space for growable writer!");
-    iovec_list_t *iovecl = (iovec_list_t *)writer->reserved;
-
-    iovecl->list = iovec_list;
-    zend_llist_init(iovec_list, sizeof(struct iovec), _iovec_list_destroy, 0);
+    *buffer = (dd_mpack_buffer){.prefix_size = prefix_size};
 
     const size_t capacity = MPACK_BUFFER_SIZE;
-    char *buffer = MPACK_MALLOC(capacity);
-    if (buffer == NULL) {
-        mpack_writer_init_error(writer, mpack_error_memory);
+    if (prefix_size > SIZE_MAX - capacity) {
+        mpack_writer_init_error(writer, mpack_error_too_big);
         return;
     }
 
-    mpack_writer_init(writer, buffer, capacity);
-    mpack_writer_set_flush(writer, _iovec_writer_flush);
-    mpack_writer_set_teardown(writer, _iovec_writer_teardown);
+    buffer->data = MPACK_MALLOC(prefix_size + capacity);
+    if (buffer->data == NULL) {
+        mpack_writer_init_error(writer, mpack_error_memory);
+        return;
+    }
+    memset(buffer->data, 0, prefix_size);
+
+    mpack_writer_init(writer, buffer->data + prefix_size, capacity);
+    writer->context = buffer;
+    mpack_writer_set_flush(writer, _buffer_writer_flush);
+    mpack_writer_set_teardown(writer, _buffer_writer_teardown);
 }
 
-static void _iovec_writer_flush(
+void dd_mpack_buffer_destroy(dd_mpack_buffer *nonnull buffer)
+{
+    if (buffer->data != NULL) {
+        MPACK_FREE(buffer->data);
+    }
+    *buffer = (dd_mpack_buffer){0};
+}
+
+static void _buffer_writer_flush(
     mpack_writer_t *w, const char *data, size_t count)
 {
     // There are three ways flush can be called:
@@ -447,88 +434,97 @@ static void _iovec_writer_flush(
     //   - flushing during teardown (used and count are both all flushed data,
     //   data is buffer)
     //
-    // Unfortunately, this is ambiguous in the case we're flushing during
-    // writing, but count is zero.
-
-    iovec_list_t *giovec = (iovec_list_t *)w->reserved;
+    // A zero-length buffer flush can only happen during writing, before MPack
+    // follows it with a flush of the extra data; teardown skips empty buffers.
 
     if (w->buffer == NULL) {
         mlog(dd_log_error, "w->buffer is NULL (flush called after teardown)");
         return;
     }
 
-    if (data == w->buffer) {
-        // in this case, we can use the buffer without copying
-        if (count > 0) {
-            zend_llist_add_element(giovec->list, &(struct iovec){
-                                                     .iov_base = w->buffer,
-                                                     .iov_len = count,
-                                                 });
-        }
-
-        size_t used = mpack_writer_buffer_used(w);
-        if (used) {
-            // teardown, no allocation of new buffer
-            w->buffer = NULL;
-            w->position = NULL;
-            w->end = NULL;
+    bool buffer_was_flushed = data == w->buffer;
+    if (buffer_was_flushed) {
+        if (mpack_writer_buffer_used(w) == count) {
+            // teardown; the buffer is transferred by _buffer_writer_teardown
             return;
         }
+        w->position = w->buffer + count;
+        count = 0;
+    }
 
-        if (used == count && count == 0) {
-            // could be a teardown or a normal write... don't do anything
-            return;
-        }
-
-        char *new_buffer = MPACK_MALLOC(MPACK_BUFFER_SIZE);
-        if (!new_buffer) {
-            mpack_writer_init_error(w, mpack_error_memory);
-            return;
-        }
-        w->buffer = new_buffer;
-        w->position = new_buffer;
-        w->end = new_buffer + MPACK_BUFFER_SIZE;
+    size_t used = mpack_writer_buffer_used(w);
+    if (count > SIZE_MAX - used) {
+        mpack_writer_flag_error(w, mpack_error_too_big);
+        return;
+    }
+    dd_mpack_buffer *buffer = w->context;
+    size_t max_capacity = SIZE_MAX - buffer->prefix_size;
+    size_t required = used + count;
+    if (required > max_capacity) {
+        mpack_writer_flag_error(w, mpack_error_too_big);
         return;
     }
 
-    // else we're flusing data not in w->buffer, so we need to allocate
-    if (count == 0) {
+    size_t capacity = mpack_writer_buffer_size(w);
+    size_t new_capacity = capacity;
+    if (buffer_was_flushed) {
+        // The current contents fit, but MPack flushed because it needs room
+        // for another write of unknown size.
+        if (capacity == max_capacity) {
+            mpack_writer_flag_error(w, mpack_error_too_big);
+            return;
+        }
+        new_capacity =
+            capacity > max_capacity / 2 ? max_capacity : capacity * 2;
+    }
+    while (new_capacity < required) {
+        if (new_capacity > max_capacity / 2) {
+            new_capacity = required;
+            break;
+        }
+        new_capacity *= 2;
+    }
+
+    char *new_data = mpack_realloc(buffer->data, buffer->prefix_size + used,
+        buffer->prefix_size + new_capacity);
+    if (new_data == NULL) {
+        mpack_writer_flag_error(w, mpack_error_memory);
         return;
     }
 
-    char *iovec_buffer = MPACK_MALLOC(count);
-    if (!iovec_buffer) {
-        mpack_writer_init_error(w, mpack_error_memory);
-        return;
-    }
+    buffer->data = new_data;
+    w->buffer = new_data + buffer->prefix_size;
+    w->position = w->buffer + used;
+    w->end = w->buffer + new_capacity;
 
-    memcpy(iovec_buffer, data, count); // NOLINT
-    zend_llist_add_element(giovec->list, &(struct iovec){
-                                             .iov_base = iovec_buffer,
-                                             .iov_len = count,
-                                         });
+    if (count > 0) {
+        memcpy(w->position, data, count); // NOLINT
+        w->position += count;
+    }
 }
 
-static void _iovec_writer_teardown(mpack_writer_t *w)
+static void _buffer_writer_teardown(mpack_writer_t *w)
 {
-    iovec_list_t *giovec = (iovec_list_t *)w->reserved;
+    dd_mpack_buffer *buffer = w->context;
 
     if (mpack_writer_error(w) != mpack_ok) {
-        zend_llist_clean(giovec->list);
-    }
-
-    if (w->buffer) {
-        MPACK_FREE(w->buffer);
+        MPACK_FREE(buffer->data);
+        buffer->data = NULL;
+        buffer->final_msg_size = 0;
+    } else {
+        buffer->final_msg_size =
+            buffer->prefix_size + mpack_writer_buffer_used(w);
     }
     w->buffer = NULL;
     w->context = NULL;
 }
 
+#ifdef TESTING
 // NOLINTNEXTLINE(misc-no-recursion)
-static bool parse_element(
-    mpack_reader_t *nonnull reader, size_t depth, zval *nonnull output)
+static bool parse_element(mpack_reader_t *nonnull reader, size_t depth,
+    size_t max_depth, bool php_array_semantics, zval *nonnull output)
 {
-    if (depth >= MAX_DEPTH_READING) { // critical check!
+    if (depth >= max_depth) { // critical check!
         mpack_reader_flag_error(reader, mpack_error_too_big);
         mlog(dd_log_error, "decode_msgpack error: msgpack object too big");
         return false;
@@ -553,10 +549,19 @@ static bool parse_element(
         ZVAL_LONG(output, (long)mpack_tag_uint_value(&tag));
         break;
     }
+    case mpack_type_float:
+        ZVAL_DOUBLE(output, mpack_tag_float_value(&tag));
+        break;
+    case mpack_type_double:
+        ZVAL_DOUBLE(output, mpack_tag_double_value(&tag));
+        break;
 
     case mpack_type_str: {
         uint32_t length = mpack_tag_str_length(&tag);
         const char *data = mpack_read_bytes_inplace(reader, length);
+        if (mpack_reader_error(reader) != mpack_ok) {
+            return false;
+        }
         ZVAL_STRINGL(output, data, length);
         mpack_done_str(reader);
         break;
@@ -566,9 +571,11 @@ static bool parse_element(
         array_init(output);
         while (count-- > 0) {
             zval new;
-            parse_element(reader, depth + 1, &new);
-            if (mpack_reader_error(reader) != mpack_ok) { // critical check!
-                //                zval_dtor(&new);
+            ZVAL_UNDEF(&new);
+            if (!parse_element(
+                    reader, depth + 1, max_depth, php_array_semantics, &new) ||
+                mpack_reader_error(reader) != mpack_ok) {
+                zval_ptr_dtor(&new);
                 mlog(
                     dd_log_error, "decode_msgpack error: error decoding array");
                 return false;
@@ -584,17 +591,28 @@ static bool parse_element(
         while (count-- > 0) {
             zval key;
             zval value;
-            if (!parse_element(reader, depth + 1, &key) ||
+            ZVAL_UNDEF(&key);
+            ZVAL_UNDEF(&value);
+            if (!parse_element(
+                    reader, depth + 1, max_depth, php_array_semantics, &key) ||
                 Z_TYPE(key) != IS_STRING ||
-                !parse_element(reader, depth + 1, &value) ||
-                mpack_reader_error(reader) != mpack_ok) { // critical check!
+                !parse_element(reader, depth + 1, max_depth,
+                    php_array_semantics, &value) ||
+                mpack_reader_error(reader) != mpack_ok) {
+                zval_ptr_dtor(&key);
+                zval_ptr_dtor(&value);
                 mlog(dd_log_error, "decode_msgpack error: error decoding map");
                 return false;
             }
             // Ignore clang because key is a string here
-            // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
-            zend_hash_add_new(Z_ARRVAL_P(output), Z_STR(key), &value);
-            zval_dtor(&key);
+            if (php_array_semantics) {
+                // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
+                zend_symtable_update(Z_ARRVAL_P(output), Z_STR(key), &value);
+            } else {
+                // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage)
+                zend_hash_add_new(Z_ARRVAL_P(output), Z_STR(key), &value);
+            }
+            zval_ptr_dtor_nogc(&key);
         }
         mpack_done_map(reader);
         break;
@@ -602,19 +620,31 @@ static bool parse_element(
     default:
         mlog(dd_log_error, "decode_msgpack error: type %s not implemented.\n",
             mpack_type_to_string(mpack_tag_type(&tag)));
+        mpack_reader_flag_error(reader, mpack_error_data);
         return false;
     }
 
     return true;
 }
 
-static bool parse_messagepack(
-    const char *nonnull data, size_t length, zval *nonnull output)
+static bool parse_messagepack(const char *nonnull data, size_t length,
+    bool php_array_semantics, size_t max_depth, zval *nonnull output)
 {
     mpack_reader_t reader;
     mpack_reader_init_data(&reader, data, length);
-    parse_element(&reader, 0, output);
-    return mpack_ok == mpack_reader_destroy(&reader);
+    ZVAL_UNDEF(output);
+    bool parsed =
+        parse_element(&reader, 0, max_depth, php_array_semantics, output);
+    if (!parsed) {
+        mpack_reader_flag_error(&reader, mpack_error_data);
+    }
+    bool valid = mpack_ok == mpack_reader_destroy(&reader);
+    if (!parsed || !valid) {
+        zval_ptr_dtor(output);
+        ZVAL_NULL(output);
+        return false;
+    }
+    return true;
 }
 
 static PHP_FUNCTION(datadog_appsec_testing_decode_msgpack)
@@ -624,7 +654,8 @@ static PHP_FUNCTION(datadog_appsec_testing_decode_msgpack)
         RETURN_FALSE;
     }
 
-    parse_messagepack(ZSTR_VAL(encoded), ZSTR_LEN(encoded), return_value);
+    parse_messagepack(ZSTR_VAL(encoded), ZSTR_LEN(encoded), false,
+        MAX_DEPTH_READING, return_value);
 }
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(
@@ -647,8 +678,14 @@ static void _register_testing_objects(void)
 
     dd_phpobj_reg_funcs(testing_functions);
 }
+#endif
 
-void dd_msgpack_helpers_startup(void) { _register_testing_objects(); }
+void dd_msgpack_helpers_startup(void)
+{
+#ifdef TESTING
+    _register_testing_objects();
+#endif
+}
 
 void dd_msgpack_helpers_rinit(void) { data_truncated_ = false; }
 

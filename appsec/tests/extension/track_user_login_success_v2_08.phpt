@@ -1,7 +1,6 @@
 --TEST--
 Test \datadog\appsec\v2\track_user_login_success collects headers
 --INI--
-extension=ddtrace.so
 datadog.appsec.enabled=1
 --ENV--
 DD_APPSEC_AUTO_USER_INSTRUMENTATION_MODE=anon
@@ -49,6 +48,7 @@ include __DIR__ . '/inc/mock_helper.php';
 
 $helper = Helper::createInitedRun([
     response_list(response_request_init([[['ok', []]]])),
+    response_list(response_request_exec([[['ok', []]]])),
     response_list(response_request_shutdown([[['ok', []]], new ArrayObject(), new ArrayObject()])),
 ], ['continuous' => true]);
 

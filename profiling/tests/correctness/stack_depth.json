@@ -1,0 +1,31 @@
+{
+  "scale_by_duration": false,
+  "test_name": "php_stack_depth",
+  "stacks": [
+    {
+      "profile-type": "exception-samples",
+      "stack-content": [
+        {
+          "regular_expression": "^<\\?php;(recurse_512;){510}leaf_512$",
+          "percent": 25,
+          "error_margin": 8
+        },
+        {
+          "regular_expression": "^\\[truncated\\];(recurse_513;){510}leaf_513$",
+          "percent": 25,
+          "error_margin": 8
+        },
+        {
+          "regular_expression": "^<\\?php;standard\\|str_contains;FramelessTrigger512::__toString;(recurse_frameless_512;){508}leaf_frameless_512$",
+          "percent": 25,
+          "error_margin": 8
+        },
+        {
+          "regular_expression": "^\\[truncated\\];standard\\|str_contains;FramelessTrigger513::__toString;(recurse_frameless_513;){508}leaf_frameless_513$",
+          "percent": 25,
+          "error_margin": 8
+        }
+      ]
+    }
+  ]
+}

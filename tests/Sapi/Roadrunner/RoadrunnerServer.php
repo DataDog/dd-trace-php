@@ -101,9 +101,21 @@ final class RoadrunnerServer implements Sapi
 
     private static function downloadRoadrunner($target, $version)
     {
-        // phpcs:disable Generic.Files.LineLength.TooLong
-        exec("curl -L https://github.com/roadrunner-server/roadrunner/releases/download/v$version/roadrunner-$version-linux-$target.tar.gz | tar xz -O -f - roadrunner-$version-linux-$target/rr > '" . __DIR__ . "/rr-$version-$target'; chmod +x '" . __DIR__ . "/rr-$version-$target'");
-        // phpcs:enable Generic.Files.LineLength.TooLong
+        $baseUrl = getenv('GITHUB_RELEASES_MIRROR') ?: 'https://github.com';
+        $url = "$baseUrl/roadrunner-server/roadrunner/releases/download/v$version/"
+            . "roadrunner-$version-linux-$target.tar.gz";
+        $binary = __DIR__ . "/rr-$version-$target";
+        $archive = "$binary.tar.gz";
+
+        exec("curl -fL --retry 5 --retry-delay 2 -o " . escapeshellarg($archive) . " " . escapeshellarg($url)
+            . " && tar xz -O -f " . escapeshellarg($archive) . " roadrunner-$version-linux-$target/rr > " . escapeshellarg($binary)
+            . " && chmod +x " . escapeshellarg($binary), $output, $exitCode);
+        @unlink($archive);
+        if ($exitCode !== 0) {
+            // start() only checks file_exists(), so never leave a partial binary behind
+            @unlink($binary);
+            throw new \Exception("Failed to download RoadRunner from $url (exit code $exitCode)");
+        }
     }
 
     public function start()

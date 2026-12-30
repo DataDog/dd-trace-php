@@ -1,3 +1,5 @@
+#include "normalized_route_cache.h"
+#include "routing_cache.h"
 #include "components-rs/common.h"
 #include "components-rs/sidecar.h"
 #include "zend_API.h"
@@ -20,6 +22,8 @@
 #include <interceptor/php8/interceptor.h>
 #endif
 #include <jit_utils/jit_blacklist.h>
+#include <interceptor/line_hook.h>
+#include <jit_utils/opcache_symbols.h>
 #include <php.h>
 #include <php_ini.h>
 #ifndef _WIN32
@@ -41,11 +45,15 @@
 #endif
 #include "config/config.h"
 #include "configuration.h"
+#ifdef __linux__
+#include "otel_context.h"
+#endif
 #ifndef _WIN32
 #include "dogstatsd_client.h"
 #endif
 #include "distributed_tracing_headers.h"
 #include "engine_hooks.h"
+#include "data_streams.h"
 #include "ffe.h"
 #include "handlers_internal.h"
 #include "inferred_proxy_headers.h"
@@ -68,6 +76,7 @@
 #include <ext/standard/file.h>
 
 #include "hook/uhook.h"
+#include "hook/uhook_line.h"
 #include "handlers_fiber.h"
 #include "git_metadata.h"
 #include "tracer_telemetry.h"
@@ -134,8 +143,8 @@ bool ddtrace_alter_sampling_rules_file_config(zval *old_value, zval *new_value, 
     return dd_save_sampling_rules_file_config(Z_STR_P(new_value), PHP_INI_USER, PHP_INI_STAGE_RUNTIME);
 }
 
-static inline void dd_alter_prop(size_t prop_offset, zval *old_value, zval *new_value, zend_string *new_str) {
-    UNUSED(old_value, new_str);
+static inline void dd_alter_prop(size_t prop_offset, zval *old_value, zval *new_value) {
+    UNUSED(old_value);
 
     ddtrace_span_properties *pspan = ddtrace_active_span_props();
     while (pspan) {
@@ -144,24 +153,31 @@ static inline void dd_alter_prop(size_t prop_offset, zval *old_value, zval *new_
         zval_ptr_dtor(&garbage);
         pspan = pspan->parent;
     }
+
+#ifdef __linux__
+    ddtrace_span_stack *stack = DDTRACE_G(active_stack);
+    if (stack && stack->root_span) {
+        ddtrace_otel_update_attribute_values(stack->root_span);
+    }
+#endif
 }
 
 bool datadog_alter_dd_service(zval *old_value, zval *new_value, zend_string *new_str) {
-    dd_alter_prop(XtOffsetOf(ddtrace_span_properties, property_service), old_value, new_value, new_str);
+    dd_alter_prop(offsetof(ddtrace_span_properties, property_service), old_value, new_value);
     if (DATADOG_G(request_initialized)) {
         ddtrace_sidecar_submit_span_data_direct(&DATADOG_G(sidecar), NULL, new_str, get_DD_ENV(), get_DD_VERSION());
     }
     return true;
 }
 bool datadog_alter_dd_env(zval *old_value, zval *new_value, zend_string *new_str) {
-    dd_alter_prop(XtOffsetOf(ddtrace_span_properties, property_env), old_value, new_value, new_str);
+    dd_alter_prop(offsetof(ddtrace_span_properties, property_env), old_value, new_value);
     if (DATADOG_G(request_initialized)) {
         ddtrace_sidecar_submit_span_data_direct(&DATADOG_G(sidecar), NULL, get_DD_SERVICE(), new_str, get_DD_VERSION());
     }
     return true;
 }
 bool datadog_alter_dd_version(zval *old_value, zval *new_value, zend_string *new_str) {
-    dd_alter_prop(XtOffsetOf(ddtrace_span_properties, property_version), old_value, new_value, new_str);
+    dd_alter_prop(offsetof(ddtrace_span_properties, property_version), old_value, new_value);
     if (DATADOG_G(request_initialized)) {
         ddtrace_sidecar_submit_span_data_direct(&DATADOG_G(sidecar), NULL, get_DD_SERVICE(), get_DD_ENV(), new_str);
     }
@@ -169,6 +185,9 @@ bool datadog_alter_dd_version(zval *old_value, zval *new_value, zend_string *new
 }
 
 void ddtrace_activate_once(void) {
+    // Install the outer compile wrapper after all extension startup hooks have run.
+    ddtrace_engine_hooks_first_rinit();
+
     // must run before the first zai_hook_activate as ddtrace_telemetry_setup installs a global hook
     if (!datadog_disable) {
 #ifndef _WIN32
@@ -207,6 +226,8 @@ void ddtrace_activate_early(void) {
     ddtrace_telemetry_rinit();
     zend_hash_init(&DDTRACE_G(traced_spans), 8, unused, NULL, 0);
     zend_hash_init(&DDTRACE_G(tracestate_unknown_dd_keys), 8, unused, NULL, 0);
+    // Borrowed from the previous request's configuration, which is gone by now.
+    DDTRACE_G(stats_additional_tags).computed = false;
 }
 
 void ddtrace_activate_late(void) {
@@ -229,22 +250,22 @@ void ddtrace_activate_late(void) {
 void ddtrace_ginit(zend_datadog_globals *ddtrace_globals) {
 #if PHP_VERSION_ID < 70100
     zai_vm_interrupt = &ddtrace_globals->zai_vm_interrupt;
-#else
-    UNUSED(ddtrace_globals);
 #endif
     zai_hook_ginit();
+    zai_line_hook_ginit();
+    ddtrace_routing_cache_ginit(&ddtrace_globals->ddtrace.rcache);
+    ddtrace_normalized_route_cache_ginit(&ddtrace_globals->ddtrace.nrcache_participant);
 }
 
 void ddtrace_gshutdown(zend_datadog_globals *datadog_globals) {
     zai_hook_gshutdown();
+    zai_line_hook_gshutdown();
 
     if (datadog_globals->ddtrace.agent_config_reader) {
         ddog_agent_remote_config_reader_drop(datadog_globals->ddtrace.agent_config_reader);
     }
-    if (datadog_globals->sidecar) {
-        // Drain any accumulated background-sender metrics before the transport goes away.
-        ddtrace_telemetry_flush_bgs_metrics_final(datadog_globals);
-    }
+    ddtrace_routing_cache_gshutdown(&datadog_globals->ddtrace.rcache);
+    ddtrace_normalized_route_cache_gshutdown(&datadog_globals->ddtrace.nrcache_participant);
 }
 
 
@@ -307,11 +328,6 @@ void ddtrace_pre_config_minit() {
         datadog_config_entries[DATADOG_CONFIG_DD_TRACE_FORCE_FLUSH_ON_SIGTERM].default_encoded_value = (zai_str) ZAI_STR_FROM_CSTR("true");
         datadog_config_entries[DATADOG_CONFIG_DD_TRACE_FORCE_FLUSH_ON_SIGINT].default_encoded_value = (zai_str) ZAI_STR_FROM_CSTR("true");
     }
-
-    // Background sender does not send a Content-Length header, but sidecar does. Force-enable it thus, as the background sender does not work at all.
-    if (getenv("AWS_LAMBDA_FUNCTION_NAME")) {
-        datadog_config_entries[DATADOG_CONFIG_DD_TRACE_SIDECAR_TRACE_SENDER].default_encoded_value = (zai_str) ZAI_STR_FROM_CSTR("true");
-    }
 #endif
 
     // Make sure it's available for appsec, before any early returns
@@ -331,9 +347,8 @@ void ddtrace_minit_early(int module_number) {
 #if PHP_VERSION_ID >= 80000
     zai_interceptor_minit();
 #endif
-#if ZAI_JIT_BLACKLIST_ACTIVE
+    /* Line hooks need OPcache segment bounds even when JIT blacklisting is disabled. */
     zai_jit_minit();
-#endif
 
     ddtrace_register_functions_and_classes(module_number);
 }
@@ -344,6 +359,12 @@ void ddtrace_minit_late() {
 #endif
 
     atomic_init(&ddtrace_warn_legacy_api, 1);
+
+    /* Install the shared normalized-route cache before the SAPI forks pool
+     * workers. MINIT runs in the master, so every worker inherits one
+     * mapping; a failure disables the cache (every lookup returns false,
+     * every insert is a no-op) without failing tracer startup. */
+    ddtrace_normalized_route_cache_minit();
 
     ddtrace_initialize_span_sampling_limiter();
     ddtrace_limiter_create();
@@ -369,8 +390,10 @@ void ddtrace_minit_late() {
 }
 
 void ddtrace_mshutdown() {
+    ddtrace_ffe_shutdown();
     zai_uhook_mshutdown();
     zai_hook_mshutdown();
+    zai_line_hook_mshutdown();
 
     ddtrace_unregister_functions_and_classes();
 
@@ -385,20 +408,25 @@ void ddtrace_mshutdown() {
 
     ddtrace_integrations_mshutdown();
 
+    ddog_SidecarFlushOptions flush_options = {
+        .traces_and_stats = true, .telemetry = true, .flag_evaluations = true
+    };
 #ifndef _WIN32
     if (!get_global_DD_TRACE_SIDECAR_TRACE_SENDER()) {
         ddtrace_coms_mshutdown();
         if (ddtrace_coms_flush_shutdown_writer_synchronous()) {
             ddtrace_coms_curl_shutdown();
+            /* All writer threads and curl handles are gone at this point, so
+             * it is safe to free the cached proxy env strings for ASan. */
+            ddtrace_coms_mshutdown_proxy_env();
         }
-        /* All writer threads and curl handles are gone at this point, so
-         * it is safe to free the cached proxy env strings for ASan. */
-        ddtrace_coms_mshutdown_proxy_env();
-    } else /* ! part of the if outside the ifdef */
+    }
 #endif
     if (get_global_DD_TRACE_FORCE_FLUSH_ON_SHUTDOWN() && DATADOG_G(sidecar)) {
-        ddog_sidecar_flush(&DATADOG_G(sidecar), (ddog_SidecarFlushOptions){.traces_and_stats = true, .telemetry = true});
+        ddog_MaybeError_drop(ddog_sidecar_flush(&DATADOG_G(sidecar), flush_options));
     }
+
+    ddtrace_telemetry_flush_bgs_metrics_final();
 
     ddtrace_engine_hooks_mshutdown();
     ddtrace_shutdown_proxy_info_map();
@@ -408,6 +436,12 @@ void ddtrace_mshutdown() {
     ddtrace_standalone_limiter_destroy();
 
     ddtrace_user_req_shutdown();
+
+    /* The mapping is reference-counted through a participant counter: the
+     * last gshutdown (or this mshutdown, if no participant is left) frees
+     * the cache. Order between MSHUTDOWN and the various GSHUTDOWN paths is
+     * irrelevant. */
+    ddtrace_normalized_route_cache_mshutdown();
 }
 
 bool dd_rinit_once_done = false;
@@ -422,6 +456,8 @@ void ddtrace_first_rinit(void) {
     // Uses config, cannot run earlier
 #ifndef _WIN32
     if (!get_global_DD_TRACE_SIDECAR_TRACE_SENDER()) {
+        /* The Zend extension activation callback runs before module RINIT, so
+         * ddtrace_coms_minit() has either completed or been skipped here. */
         ddtrace_coms_init_and_start_writer();
     }
 #endif
@@ -429,13 +465,34 @@ void ddtrace_first_rinit(void) {
     dd_rinit_once_done = true;
 }
 
+void ddtrace_recreate_agent_config_reader(void) {
+    if (!DDTRACE_G(agent_config_reader) || !get_global_DD_TRACE_SIDECAR_TRACE_SENDER()) {
+        return;
+    }
+
+    ddog_agent_remote_config_reader_drop(DDTRACE_G(agent_config_reader));
+    DDTRACE_G(agent_config_reader) = NULL;
+
+    if (DDTRACE_G(agent_rate_by_service)) {
+        zai_json_release_persistent_array(DDTRACE_G(agent_rate_by_service));
+        DDTRACE_G(agent_rate_by_service) = NULL;
+    }
+
+    if (datadog_endpoint) {
+        DDTRACE_G(agent_config_reader) = ddog_agent_remote_config_reader_for_endpoint(datadog_endpoint);
+    }
+}
+
 static void dd_initialize_request(void) {
     DDTRACE_G(distributed_trace_id) = (datadog_trace_id){0};
     DDTRACE_G(distributed_parent_trace_id) = 0;
+    DDTRACE_G(distributed_trace_flags) = 0;
+    DDTRACE_G(otel_sampling) = (ddtrace_otel_sampling_state)DDTRACE_OTEL_SAMPLING_STATE_INIT;
     DDTRACE_G(additional_global_tags) = zend_new_array(0);
     DDTRACE_G(default_priority_sampling) = DDTRACE_PRIORITY_SAMPLING_UNKNOWN;
     DDTRACE_G(propagated_priority_sampling) = DDTRACE_PRIORITY_SAMPLING_UNSET;
     DDTRACE_G(inferred_span_created) = false;
+    ZVAL_NULL(&DDTRACE_G(pending_upstream_span_link));
     zend_hash_init(&DDTRACE_G(root_span_tags_preset), 8, unused, ZVAL_PTR_DTOR, 0);
     zend_hash_init(&DDTRACE_G(propagated_root_span_tags), 8, unused, ZVAL_PTR_DTOR, 0);
     zend_hash_init(&DDTRACE_G(tracestate_unknown_dd_keys), 8, unused, ZVAL_PTR_DTOR, 0);
@@ -495,17 +552,22 @@ void ddtrace_rinit_early(void) {
         zai_hook_activate();
 #if PHP_VERSION_ID < 80000
         ddtrace_autoload_rinit();
+#else
+        zai_uhook_attributes_activate();
 #endif
     }
 }
 
 void ddtrace_rinit(void) {
+    if (get_global_DD_EXPERIMENTAL_FLAGGING_PROVIDER_ENABLED()) {
+        LOG(DEBUG, "Feature Flags: request initialization started");
+    }
     if (!DDTRACE_G(agent_config_reader) && !get_global_DD_TRACE_IGNORE_AGENT_SAMPLING_RATES()) {
         if (get_global_DD_TRACE_SIDECAR_TRACE_SENDER()) {
             if (datadog_endpoint) {
                 DDTRACE_G(agent_config_reader) = ddog_agent_remote_config_reader_for_endpoint(datadog_endpoint);
             }
-#if !defined(_WIN32) && defined(DDTRACE)
+#if !defined(_WIN32) && defined(TRACER)
         } else if (ddtrace_coms_agent_config_handle) {
             ddog_agent_remote_config_reader_for_anon_shm(ddtrace_coms_agent_config_handle, &DDTRACE_G(agent_config_reader));
 #endif
@@ -519,6 +581,12 @@ void ddtrace_rinit(void) {
     if (get_DD_TRACE_ENABLED()) {
         dd_initialize_request();
     }
+    if (get_global_DD_EXPERIMENTAL_FLAGGING_PROVIDER_ENABLED()) {
+        LOG(DEBUG, "Feature Flags: request initialization complete (readiness=%s, initial_source=%s, version=%" PRIu64 "); unavailable evaluations return defaults while Remote Configuration arrives",
+            ddog_ffe_has_config() ? "ready" : "unavailable",
+            ddog_ffe_has_config() ? "already loaded configuration" : "configuration not yet available",
+            ddog_ffe_config_version());
+    }
 }
 
 static void dd_clean_globals(void) {
@@ -527,6 +595,9 @@ static void dd_clean_globals(void) {
     zend_hash_destroy(&DDTRACE_G(tracestate_unknown_dd_keys));
     zend_hash_destroy(&DDTRACE_G(propagated_root_span_tags));
     zend_hash_destroy(&DDTRACE_G(baggage));
+    ddtrace_otel_sampling_clear(&DDTRACE_G(otel_sampling));
+    zval_ptr_dtor(&DDTRACE_G(pending_upstream_span_link));
+    ZVAL_NULL(&DDTRACE_G(pending_upstream_span_link));
 
     if (DDTRACE_G(curl_multi_injecting_spans)) {
         if (GC_DELREF(DDTRACE_G(curl_multi_injecting_spans)) == 0) {
@@ -546,6 +617,7 @@ static void dd_clean_globals(void) {
     }
 
     ddtrace_internal_handlers_rshutdown();
+    ddtrace_dsm_rshutdown();
 #ifndef _WIN32
     ddtrace_dogstatsd_client_rshutdown();
 #endif
@@ -589,6 +661,9 @@ static void dd_shutdown_hooks(bool fast_shutdown) {
 }
 
 void ddtrace_rshutdown(bool fast_shutdown) {
+    // Release hook closures while the object store is still live; post_deactivate runs after its teardown.
+    ddtrace_uhook_line_rshutdown();
+
     zend_hash_destroy(&DDTRACE_G(traced_spans));
 
     // this needs to be done before dropping the spans
@@ -610,12 +685,17 @@ void ddtrace_rshutdown(bool fast_shutdown) {
         DDTRACE_G(active_stack) = NULL;
     }
 
+    if (get_global_DD_EXPERIMENTAL_FLAGGING_PROVIDER_ENABLED()) {
+        LOG(DEBUG, "Feature Flags: request shutdown started (pending_exposures=%zu); handing off pending work without waiting for network delivery", DDTRACE_G(ffe_exposure_buffer_len));
+    }
     ddtrace_ffe_flush_exposures();
     ddtrace_ffe_flush_evaluation_metrics();
+    if (get_global_DD_EXPERIMENTAL_FLAGGING_PROVIDER_ENABLED()) {
+        LOG(DEBUG, "Feature Flags: request shutdown complete (pending_exposures=%zu); sidecar exposures are not drained by PHP shutdown, in-flight delivery may finish or be cancelled; see ffe_exposures_flusher for available delivery diagnostics", DDTRACE_G(ffe_exposure_buffer_len));
+    }
 
     ddtrace_clean_git_object();
     ddtrace_weak_resources_rshutdown();
-    ddtrace_live_debugger_rshutdown();
 }
 
 void ddtrace_post_deactivate(void) {
@@ -624,6 +704,7 @@ void ddtrace_post_deactivate(void) {
     zai_interceptor_deactivate();
 
     // we can only actually free our hooks hashtables in post_deactivate, as within RSHUTDOWN some user code may still run
+    ddtrace_live_debugger_rshutdown();
     zai_hook_rshutdown();
     zai_uhook_rshutdown();
 }
@@ -662,18 +743,37 @@ bool datadog_alter_dd_trace_disabled_config(zval *old_value, zval *new_value, ze
 }
 
 bool ddtrace_update_remote_config_flags(ddog_RemoteConfigFlags *flags) {
-    flags->ffe_enabled = get_global_DD_EXPERIMENTAL_FLAGGING_PROVIDER_ENABLED();
+    ddtrace_ffe_startup();
+    flags->ffe_enabled = ddtrace_ffe_remote_config_enabled();
     flags->live_debugging_enabled = get_global_DD_DYNAMIC_INSTRUMENTATION_ENABLED();
+    if (flags->ffe_enabled) {
+        LOG(DEBUG, "Feature Flags: effective settings (sdk_env=%s, poll_interval_seconds=%g, agent_timeout_ms=%" PRId64 "); source=Agent Remote Configuration, no direct flag endpoint or initialization timeout",
+            ZSTR_VAL(get_global_DD_ENV()), get_global_DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS(), (int64_t)get_global_DD_TRACE_AGENT_TIMEOUT());
+        if (get_global_DD_TRACE_AGENTLESS()) {
+            LOG(DEBUG, "Feature Flags: configuration subscription disabled; DD_TRACE_AGENTLESS=true at startup disables Agent Remote Configuration");
+        } else if (!get_global_DD_REMOTE_CONFIG_ENABLED()) {
+            LOG(DEBUG, "Feature Flags: configuration subscription disabled; set DD_REMOTE_CONFIG_ENABLED=true at startup");
+        } else {
+            LOG(DEBUG, "Feature Flags: enabled; starting remote_config configuration source (Agent Remote Configuration)");
+        }
+        // This runs once per process (first request, or after a fork), so the
+        // warning is not repeated per request or evaluation.
+        if (ddog_shall_log(DDOG_LOG_DEBUG)) {
+            LOG(WARN, "Feature Flags: debug logging is enabled, so feature flag logs include raw evaluation data (targeting keys, evaluation context attributes, flag values, and default values) that may contain personal or sensitive information. Unset DD_TRACE_DEBUG when you no longer need it.");
+        }
+    }
     return get_global_DD_TRACE_SIDECAR_TRACE_SENDER()
-        || get_global_DD_EXPERIMENTAL_FLAGGING_PROVIDER_ENABLED()
-        || get_global_DD_METRICS_OTEL_ENABLED();
+        || flags->ffe_enabled
+        || ddtrace_ffe_agentless_enabled()
+        || get_global_DD_METRICS_OTEL_ENABLED()
+        || get_global_DD_DATA_STREAMS_ENABLED();
 }
 
 #if defined(__SANITIZE_ADDRESS__) && !defined(_WIN32)
 #define JOIN_BGS_BEFORE_FORK 1
 #endif
 
-void ddtrace_internal_handle_prefork() {
+void ddtrace_internal_handle_prefork(void) {
 #if JOIN_BGS_BEFORE_FORK
     if (!get_global_DD_TRACE_SIDECAR_TRACE_SENDER()) {
         ddtrace_coms_flush_shutdown_writer_synchronous();
@@ -681,7 +781,7 @@ void ddtrace_internal_handle_prefork() {
 #endif
 }
 
-void ddtrace_internal_handle_postfork() {
+void ddtrace_internal_handle_postfork(void) {
 #if JOIN_BGS_BEFORE_FORK
     if (!get_global_DD_TRACE_SIDECAR_TRACE_SENDER()) {
         ddtrace_coms_restart_writer();
@@ -690,6 +790,17 @@ void ddtrace_internal_handle_postfork() {
 }
 
 void ddtrace_internal_handle_fork() {
+    // The parent owns its already-recorded losses; the child starts fresh.
+    memset(&DDTRACE_G(ffe_submission_drops), 0, sizeof(DDTRACE_G(ffe_submission_drops)));
+#ifdef __linux__
+    ddtrace_otel_detach();
+    ddtrace_otel_tid_fork_handler();
+#endif
+    // Acquire the child's shared line-hook references and re-establish inherited trampolines.
+    zai_line_hook_handle_fork();
+    ddtrace_ffe_discard_exposures();
+    ddtrace_ffe_handle_fork();
+
     if (DATADOG_G(sidecar)) {
         // Unconditionally send, even if root span is NULL
         ddtrace_span_data *root = DDTRACE_G(active_stack) && DDTRACE_G(active_stack)->root_span ? &DDTRACE_G(active_stack)->root_span->span : NULL;
@@ -716,9 +827,18 @@ void ddtrace_internal_handle_fork() {
         if (get_DD_DISTRIBUTED_TRACING()) {
             DDTRACE_G(distributed_parent_trace_id) = ddtrace_peek_span_id();
             DDTRACE_G(distributed_trace_id) = ddtrace_peek_trace_id();
+            ddtrace_root_span_data *root = DDTRACE_G(active_stack) ? DDTRACE_G(active_stack)->root_span : NULL;
+            DDTRACE_G(distributed_trace_flags) = root ? root->trace_flags : 0;
+            if (root) {
+                ddtrace_otel_sampling_copy(&DDTRACE_G(otel_sampling), &root->otel_sampling);
+            } else {
+                ddtrace_otel_sampling_clear(&DDTRACE_G(otel_sampling));
+            }
         } else {
             DDTRACE_G(distributed_parent_trace_id) = 0;
-            DDTRACE_G(distributed_trace_id) = (datadog_trace_id){ 0 };
+            DDTRACE_G(distributed_trace_id) = (datadog_trace_id){0};
+            DDTRACE_G(distributed_trace_flags) = 0;
+            ddtrace_otel_sampling_clear(&DDTRACE_G(otel_sampling));
         }
         ddtrace_free_span_stacks(true);
         ddtrace_init_span_stacks();

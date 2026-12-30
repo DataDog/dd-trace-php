@@ -6,21 +6,20 @@
 
 #include "user_tracking.h"
 #include "commands/request_exec.h"
-#include "compatibility.h"
 #include "ddappsec.h"
 #include "dddefs.h"
-#include "ddtrace.h"
 #include "helper_process.h"
 #include "logging.h"
-#include "php_compat.h"
 #include "php_objects.h"
 #include "request_abort.h"
 #include "request_lifecycle.h"
 #include "string_helpers.h"
 #include "tags.h"
 #include "telemetry.h"
+#include "tracer_bridge.h"
 #include <Zend/zend_exceptions.h>
 #include <Zend/zend_string.h>
+#include <ext/compatibility.h>
 #include <ext/hash/php_hash.h>
 #include <stdatomic.h>
 
@@ -159,9 +158,6 @@ void dd_user_tracking_startup(void)
 
     _register_test_objects();
 
-    if (!dd_trace_loaded()) {
-        return;
-    }
     zend_function *set_user = zend_hash_str_find_ptr(
         CG(function_table), LSTRARG("ddtrace\\set_user"));
     if (set_user != NULL) {
@@ -210,17 +206,6 @@ void dd_user_tracking_startup(void)
     }
 }
 
-void dd_user_tracking_shutdown(void)
-{
-    if (_ddtrace_set_user != NULL) {
-        zend_function *set_user = zend_hash_str_find_ptr(
-            CG(function_table), LSTRARG("ddtrace\\set_user"));
-        if (set_user != NULL) {
-            set_user->internal_function.handler = _ddtrace_set_user;
-        }
-    }
-}
-
 void dd_find_and_apply_verdict_for_user(zend_string *nullable user_id,
     zend_string *nullable user_login, user_event event)
 {
@@ -240,11 +225,15 @@ void dd_find_and_apply_verdict_for_user(zend_string *nullable user_id,
         return;
     }
 
-    zval data_zv;
     size_t data_size = 0;
     data_size += user_login != NULL && ZSTR_LEN(user_login) > 0 ? 1 : 0;
     data_size += user_id != NULL && ZSTR_LEN(user_id) > 0 ? 1 : 0;
     data_size += event != user_event_none ? 1 : 0;
+    if (data_size == 0) {
+        return;
+    }
+
+    zval data_zv;
     array_init_size(&data_zv, data_size);
 
     if (event == user_event_login_success) {
@@ -273,10 +262,15 @@ void dd_find_and_apply_verdict_for_user(zend_string *nullable user_id,
     struct block_params block_params = {0};
     dd_result res = dd_request_exec(
         conn, Z_ARRVAL(data_zv), &(struct req_exec_opts){0}, &block_params);
-    if (res == dd_network) {
-        mlog_g(dd_log_info, "request_exec failed with dd_network; closing "
-                            "connection to helper");
-        dd_helper_close_conn();
+    if (res == dd_helper_say_goobye || res == dd_helper_fatal) {
+        mlog_g(dd_log_info, "request_exec failed with dd_helper_say_goobye or "
+                            "dd_helper_fatal; closing connection to helper");
+        bool goodbye = res == dd_helper_say_goobye;
+        dd_helper_close_conn(
+            goodbye, LSTRARG("request_exec failed with dd_helper_say_goodbye "
+                             "or dd_helper_fatal"));
+    } else if (res == dd_error) {
+        mlog_g(dd_log_info, "request_exec failed with dd_error");
     }
 
     zend_array_destroy(Z_ARRVAL(data_zv));
@@ -397,7 +391,7 @@ zend_string *nullable dd_user_info_anonymize(zend_string *nonnull user_info)
     memcpy(ZSTR_VAL(anon_user_id), LSTRARG(ANON_PREFIX));
 
     char *digest_begin = ZSTR_VAL(anon_user_id) + LSTRLEN(ANON_PREFIX);
-    php_hash_bin2hex(
+    zend_bin2hex(
         digest_begin, (unsigned char *)ZSTR_VAL(digest), ops->digest_size / 2);
     digest_begin[ops->digest_size] = 0;
 

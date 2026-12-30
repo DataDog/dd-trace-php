@@ -113,6 +113,7 @@ abstract class WebFrameworkTestCase extends IntegrationTestCase
             'DD_TRACE_SHUTDOWN_TIMEOUT' => '666666', // Arbitrarily high value to avoid flakiness
             'DD_TRACE_AGENT_RETRIES' => '3',
             'DD_INSTRUMENTATION_TELEMETRY_ENABLED' => 'false',
+            'DD_TRACE_STATS_COMPUTATION_ENABLED' => 'false',
         ];
 
         return $envs;
@@ -124,7 +125,8 @@ abstract class WebFrameworkTestCase extends IntegrationTestCase
      */
     protected static function getInis()
     {
-        $enableOpcache = \extension_loaded("Zend OpCache");
+        // PHP 8.5+ has OPcache built in: there is no opcache.so to load
+        $enableOpcache = PHP_VERSION_ID < 80500 && \extension_loaded("Zend OpCache");
 
         return [
             'datadog.trace.sources_path' => realpath(__DIR__ . '/../../src'),

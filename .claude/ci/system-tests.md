@@ -5,7 +5,11 @@
 **Source:** `.gitlab/generate-package.php` -- the `.system_tests` template and
 individual job definitions immediately below it. The template defines the base
 image, `before_script` (Docker + Python setup, clone of `system-tests` repo,
-artifact placement, `./build.sh`), and artifact collection. Each concrete job
+artifact placement, `./build.sh`), and artifact collection. The jobs set
+`GIT_STRATEGY: none`: the `.gitlab` helpers they run come with the `prepare code`
+artifacts. Weblogs build on the default docker driver (`USE_IMAGE_MIRROR=0`)
+after their locked base images are pulled from the system-tests mirror and tagged
+with their Docker Hub names; scenarios still use the mirror. Each concrete job
 extends this template and runs `./run.sh` with the appropriate scenario.
 
 | CI Job | Weblog | Scenario argument | What it does |
@@ -26,6 +30,7 @@ extends this template and runs `./run.sh` with the appropriate scenario.
 | `System Tests: [php-fpm-8.5]: [CROSSED_TRACING_LIBRARIES]` | `php-fpm-8.5` | `CROSSED_TRACING_LIBRARIES` | Cross-library tracing on PHP 8.5 FPM |
 | `System Tests: [parametric]` | runner image | `PARAMETRIC` | Parametric tests (language-agnostic API conformance) |
 | `System Tests: [tracer-release]` | `apache-mod-8.0` (default) | *(dynamic)* | Tracer release scenarios; master/scheduled only, 4h timeout |
+| `System Tests: [<weblog>, THREAD_CONTEXT_SHARING]` | `apache-mod-8.0`, `apache-mod-8.2-zts`, `php-fpm-8.5` | `THREAD_CONTEXT_SHARING` | CWS trace context, on the CWS runners |
 
 Runner: `docker-in-docker:amd64`
 Image: `python:3.12-slim-bullseye` (the job itself installs Docker
@@ -38,6 +43,20 @@ expand into six parallel jobs, one per `TESTSUITE` value. The
 and matrix jobs but use `BUILD_SH_ARGS: php-fpm-8.5` (i.e., `./build.sh
 php-fpm-8.5`) to target the PHP 8.5 FPM weblog variant. GitLab names the
 matrix expansions `System Tests: [php-fpm-8.5]: [TESTSUITE]`.
+
+### CWS guest kernel mounts (THREAD_CONTEXT_SHARING)
+
+CWS needs the kernel filesystems and the PID namespace of the Kata guest, and
+the DIND service only sees its own. The `THREAD_CONTEXT_SHARING` jobs
+therefore run on `docker-in-docker:amd64-cws`, a pool of the kata-qemu DIND
+runners that mounts the guest's `/proc`, `/sys/fs/cgroup` and
+`/sys/kernel/{debug,tracing,security}` under `/vm-host` in the job's
+containers. On Kata these host paths are the guest VM's, not the node's.
+`THREAD_CONTEXT_SHARING` detects `/vm-host`, mounts these into the Agent and
+waits for the CWS self test before starting the weblog.
+
+The pool is small, so only this scenario runs there, on a few weblogs. The
+tracer-release jobs, whose `tracer_release` group includes it, skip it.
 
 ### Upstream dependencies (CI only)
 
@@ -139,10 +158,7 @@ in `binaries/`.
 
 | File in `binaries/` | What it replaces |
 |---------------------|-----------------|
-| `ddtrace.so` | The installed `ddtrace.so` (searched under `/root`, `/opt`, `/usr/lib/php`) |
-| `ddappsec.so` + `libddappsec-helper.so` | Both required together; replaces appsec extension and C++ helper |
-| `libddappsec-helper-rust.so` | Placed alongside the C++ helper (enables `DD_APPSEC_HELPER_RUST_REDIRECTION`) |
-| `libddwaf.so` | Placed alongside the C++ helper |
+| `ddtrace.so` | The installed `ddtrace.so` (searched under `/root`, `/opt`, `/usr/lib/php`); it must be built with `--enable-ddtrace-appsec` for AppSec scenarios |
 
 **Hard constraints — this approach only works if all three hold:**
 
@@ -231,30 +247,8 @@ Logs are written to `logs_<scenario>/` (or `logs/` for default) and
 `logs_parametric/` under the `system-tests/` directory. Inside:
 
 - `docker/weblog/logs/` -- PHP/weblog application logs
-- `docker/weblog/logs/helper.log` -- AppSec helper logs (see
-  `appsec/helper-rust/CLAUDE.md` for how to distinguish C++ vs Rust
-  helper output)
+- `docker/weblog/logs/helper.log` -- embedded AppSec helper logs
 - `interfaces/` -- captured agent traffic
-
-## Using a custom helper-rust binary
-
-To test with a locally-built Rust AppSec helper instead of the one
-bundled in the package:
-
-```bash
-# Build the helper via Gradle
-cd appsec/tests/integration
-./gradlew buildHelperRust --info
-
-# Extract from Docker volume
-docker run -i --rm -v php-helper-rust:/vol alpine \
-  cat /vol/libddappsec-helper.so > /path/to/system-tests/binaries/libddappsec-helper.so
-
-# Then rebuild the weblog and run as usual
-cd /path/to/system-tests
-./build.sh php
-./run.sh APPSEC_API_SECURITY
-```
 
 ## Gotchas
 
@@ -270,6 +264,10 @@ cd /path/to/system-tests
 - **Log directories become root-owned.** After runs, `logs*/` directories
   are owned by root. Remove them via Docker before re-running:
   `docker run --rm -v $(pwd):/s alpine rm -rf /s/logs /s/logs_*`
+
+- **CWS guest kernel mounts cannot be reproduced locally.** They need the
+  `docker-in-docker:amd64-cws` runners. Elsewhere `/vm-host` does not exist,
+  and `THREAD_CONTEXT_SHARING` uses the default topology.
 
 - **Run the orchestrator on the host, not in a container.** Volume mount
   paths in `run.sh` resolve on the Docker host. If you run the orchestrator
@@ -300,22 +298,21 @@ cd /path/to/system-tests
   architecture in the filename. CI always sets this variable.
   Alternatively, build an arm64 `.so` with `make` (not `make static`)
   and use the `.so` override path — see
-  [../debugging-system-tests.md](../debugging-system-tests.md).
+  [../debugging/system-tests.md](../debugging/system-tests.md).
 
 - Artifacts are collected from `system-tests/logs_parametric/` and
   `system-tests/logs/` -- these directories are always uploaded
   regardless of job success or failure (`when: always`).
 
-- **AppSec events silently missing when appsec artifacts are absent.** When
-  `libddappsec-helper.so`, `ddappsec.so`, or `recommended.json` do not reach
-  the weblog Docker image, the sidecar's `maybe_start_appsec()` skips WAF
-  loading without any visible error. All AppSec-related scenarios (`default`,
-  `APPSEC_API_SECURITY*`) will report "No appsec event validates this
-  condition" or "No telemetry data to validate on".
-  After any change to `generate-package.php` or the tarball assembly that
-  touches helper packaging, confirm that
-  `libddappsec-helper.so` is present inside the assembled `.tar.gz`
-  before running system tests.
+- **AppSec events silently missing when ddtrace.so lacks AppSec.** AppSec is
+  part of `ddtrace.so` when built with `--enable-ddtrace-appsec` (the release
+  build scripts pass it). A ddtrace.so built without it makes the sidecar's
+  AppSec setup skip WAF loading without any visible error. All AppSec-related
+  scenarios (`default`, `APPSEC_API_SECURITY*`) will report "No appsec event
+  validates this condition" or "No telemetry data to validate on".
+  Check with `php -r 'var_dump(function_exists("datadog\appsec\is_enabled"));'`.
+  (`recommended.json` is embedded in the helper-rust binary, not shipped as a
+  separate file.)
 
 - **Sidecar log level must be `debug` to see startup confirmation.**
   The default log level filters out the "Starting sidecar" message. When

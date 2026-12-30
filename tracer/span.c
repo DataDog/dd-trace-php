@@ -22,14 +22,26 @@
 #include "sandbox/sandbox.h"
 #include "hook/uhook.h"
 #include "trace_source.h"
+#include "trace_context.h"
 #include "standalone_limiter.h"
 #include "code_origins.h"
 #include "endpoint_guessing.h"
+#ifdef __linux__
+#include "otel_context.h"
+#endif
 
 #define USE_REALTIME_CLOCK 0
 #define USE_MONOTONIC_CLOCK 1
 
 ZEND_EXTERN_MODULE_GLOBALS(datadog);
+
+#ifdef __linux__
+static inline void ddtrace_update_otel_thread_context_span_id(ddtrace_span_data *span) {
+    ZEND_ASSERT(span);
+    ZEND_ASSERT(span->root && "An active span without a root is broken and will segfault elsewhere");
+    ddtrace_otel_record_store_span_id(&span->root->otel_context, span->span_id);
+}
+#endif
 
 static void dd_reset_span_counters(void) {
     DDTRACE_G(open_spans_count) = 0;
@@ -87,6 +99,9 @@ void ddtrace_free_span_stacks(bool silent) {
     while (DDTRACE_G(active_stack)->root_span && DDTRACE_G(active_stack) == DDTRACE_G(active_stack)->root_span->stack) {
         ddtrace_switch_span_stack(DDTRACE_G(active_stack)->parent_stack);
     }
+#ifdef __linux__
+    ddtrace_otel_detach();
+#endif
 
     zend_objects_store *objects = &EG(objects_store);
     zend_object **end = objects->object_buckets + 1;
@@ -211,28 +226,28 @@ ddtrace_inferred_span_data *ddtrace_open_inferred_span(ddtrace_inferred_proxy_re
         ZVAL_COPY(&span->property_service, &root->property_service); // Fall back to root service name
     }
 
-    zend_array *meta = ddtrace_property_array(&span->property_meta);
-
-    zend_hash_copy(meta, &DDTRACE_G(root_span_tags_preset), (copy_ctor_func_t)zval_add_ref);
+    zend_array *attributes = ddtrace_property_array(&span->property_attributes);
+    zend_hash_copy(attributes, &DDTRACE_G(root_span_tags_preset), (copy_ctor_func_t)zval_add_ref);
 
     if (result->http_method) {
         ZVAL_STR_COPY(&zv, result->http_method);
-        zend_hash_str_add_new(meta, ZEND_STRL("http.method"), &zv);
+        zend_hash_str_update(attributes, ZEND_STRL("http.method"), &zv);
     }
 
     if (result->domain && result->path) {
         ZVAL_STR(&zv, strpprintf(0, "%s%s", ZSTR_VAL(result->domain), ZSTR_VAL(result->path)));
-        zend_hash_str_add_new(meta, ZEND_STRL("http.url"), &zv);
+        zend_hash_str_update(attributes, ZEND_STRL("http.url"), &zv);
     }
 
     if (result->stage) {
         ZVAL_STR_COPY(&zv, result->stage);
-        zend_hash_str_add_new(meta, ZEND_STRL("stage"), &zv);
+        zend_hash_str_update(attributes, ZEND_STRL("stage"), &zv);
     }
 
     ZVAL_LONG(&zv, 1);
-    zend_hash_str_add_new(ddtrace_property_array(&span->property_metrics), ZEND_STRL("_dd.inferred_span"), &zv);
-    add_assoc_string(&span->property_meta, "component", (char *)proxy_info->component);
+    zend_hash_str_update(attributes, ZEND_STRL("_dd.inferred_span"), &zv);
+    zval_ptr_dtor(&span->property_component);
+    ZVAL_STRING(&span->property_component, (char *)proxy_info->component);
     ZVAL_STR(&span->property_type, zend_string_init(ZEND_STRL("web"), 0));
 
     free_inferred_proxy_result(result);
@@ -284,18 +299,29 @@ ddtrace_span_data *ddtrace_open_span(enum ddtrace_span_dataype type) {
         if (primary_stack && (DDTRACE_G(distributed_trace_id).low || DDTRACE_G(distributed_trace_id).high)) {
             root->trace_id = DDTRACE_G(distributed_trace_id);
             root->parent_id = DDTRACE_G(distributed_parent_trace_id);
+            root->trace_flags = DDTRACE_G(distributed_trace_flags) & DDTRACE_TRACE_FLAG_RANDOM;
         } else {
             root->trace_id = (datadog_trace_id) {
                     .low = span->span_id,
                     .time = get_DD_TRACE_128_BIT_TRACEID_GENERATION_ENABLED() ? span->start / ZEND_NANO_IN_SEC : 0,
             };
             root->parent_id = 0;
+            root->trace_flags = DDTRACE_TRACE_FLAG_RANDOM;
         }
 
         ZVAL_NULL(&span->property_parent);
         span->parent = NULL;
 
         ddtrace_set_root_span_properties(root);
+
+        if (Z_TYPE(DDTRACE_G(pending_upstream_span_link)) == IS_OBJECT) {
+            // attach upstream link queued by PROPAGATION_BEHAVIOR_EXTRACT=restart to whichever
+            // root span is opened first, whether that's the autoroot or an explicit user-created
+            // root under DD_TRACE_GENERATE_ROOT_SPAN=0 (which switches stacks before this runs)
+            zend_array *links = ddtrace_property_array(&span->property_links);
+            zend_hash_next_index_insert(links, &DDTRACE_G(pending_upstream_span_link));
+            ZVAL_NULL(&DDTRACE_G(pending_upstream_span_link));
+        }
     } else {
         ++parent_span->active_child_spans;
 
@@ -307,6 +333,14 @@ ddtrace_span_data *ddtrace_open_span(enum ddtrace_span_dataype type) {
     span->root = DDTRACE_G(active_stack)->root_span;
 
     ddtrace_set_global_span_properties(span);
+#ifdef __linux__
+    if (root_span) {
+        ddtrace_otel_init_root_span(ROOTSPANDATA(&span->std));
+        ddtrace_otel_attach_stack(DDTRACE_G(active_stack));
+    } else {
+        ddtrace_update_otel_thread_context_span_id(span);
+    }
+#endif
 
     if (root_span) {
         ddtrace_root_span_data *root = ROOTSPANDATA(&span->std);
@@ -332,7 +366,7 @@ static inline void dd_make_span_creation_observers_ref(zval *observers) {
     if (!Z_ISREF_P(observers)) {
         ZVAL_NEW_REF(observers, observers);
 #if PHP_VERSION_ID >= 80000
-        zend_property_info *prop = ddtrace_ce_span_stack->properties_info_table[(XtOffsetOf(ddtrace_span_stack, property_span_creation_observers) - (sizeof(zend_object) - sizeof(zval))) / sizeof(zval)];
+        zend_property_info *prop = ddtrace_ce_span_stack->properties_info_table[(offsetof(ddtrace_span_stack, property_span_creation_observers) - (sizeof(zend_object) - sizeof(zval))) / sizeof(zval)];
         ZEND_REF_ADD_TYPE_SOURCE(Z_REF_P(observers), prop);
 #endif
     }
@@ -514,10 +548,10 @@ ddtrace_span_data *ddtrace_alloc_execute_data_span_ex(zend_ulong index, zend_exe
                 zend_string_release(basename);
             }
 
-            zend_array *meta = ddtrace_property_array(&span->property_meta);
+            zend_array *attributes = ddtrace_property_array(&span->property_attributes);
             zval location;
             ZVAL_STR(&location, zend_strpprintf(0, "%s:%d", ZSTR_VAL(EX(func)->op_array.filename), EX(func)->op_array.opcodes->lineno));
-            zend_hash_str_add_new(meta, ZEND_STRL("closure.declaration"), &location);
+            zend_hash_str_add_new(attributes, ZEND_STRL("closure.declaration"), &location);
         } else if (EX(func) && EX(func)->common.function_name) {
             zval_ptr_dtor(prop_name);
 
@@ -583,6 +617,9 @@ void ddtrace_switch_span_stack(ddtrace_span_stack *target_stack) {
     GC_ADDREF(&target_stack->std);
     ddtrace_span_stack *active_stack = DDTRACE_G(active_stack);
     DDTRACE_G(active_stack) = target_stack;
+#ifdef __linux__
+    ddtrace_otel_attach_stack(target_stack);
+#endif
     OBJ_RELEASE(&active_stack->std);
 }
 
@@ -659,7 +696,7 @@ void ddtrace_push_root_span(void) {
     ddtrace_observe_opened_span(span);
 }
 
-DATADOG_PUBLIC zend_object *ddtrace_get_root_span()
+zend_object *ddtrace_get_root_span()
 {
     if (!DDTRACE_G(active_stack)) {
         return NULL;
@@ -704,6 +741,16 @@ bool ddtrace_span_alter_root_span_config(zval *old_value, zval *new_value, zend_
 
 void dd_trace_stop_span_time(ddtrace_span_data *span) {
     span->duration = zend_hrtime() - span->duration_start;
+}
+
+void dd_trace_stop_span_time_with_exception(ddtrace_span_data *span) {
+    if (!span || !span->start || ddtrace_span_is_dropped(span) || span->type == DDTRACE_SPAN_CLOSED) {
+        return;
+    }
+    if (EG(exception) && Z_TYPE(span->property_exception) <= IS_FALSE) {
+        ZVAL_OBJ_COPY(&span->property_exception, EG(exception));
+    }
+    dd_trace_stop_span_time(span);
 }
 
 bool ddtrace_has_top_internal_span(ddtrace_span_data *end) {
@@ -791,11 +838,15 @@ static void dd_mark_closed_spans_flushable(ddtrace_span_stack *stack) {
                 // This might get updated later with SpanStacks, but at that point it will be orphan spans. That's intentional.
                 if (!get_global_DD_APM_TRACING_ENABLED()) {
                     // Increment limiter, then force sampling priority if not an asm event
-                    if (!ddtrace_standalone_limiter_allow() && !root_span->asm_event_emitted && !ddtrace_trace_source_is_meta_asm_sourced(ddtrace_property_array(&stack->root_span->property_meta))) {
+                    if (!ddtrace_standalone_limiter_allow() && !root_span->asm_event_emitted && !ddtrace_trace_source_is_asm_sourced(ddtrace_property_array(&stack->root_span->property_attributes))) {
                         zval priority;
                         ZVAL_LONG(&priority, PRIORITY_SAMPLING_AUTO_REJECT);
                         datadog_assign_variable(&root_span->property_sampling_priority, &priority);
                         root_span->explicit_sampling_priority = true;
+                        ddtrace_otel_sampling_decide_non_probability(&root_span->otel_sampling);
+#ifdef __linux__
+                        ddtrace_otel_update_trace_flags(root_span);
+#endif
                     }
                 }
             } else {
@@ -822,7 +873,8 @@ static void dd_close_entry_span_of_stack(ddtrace_span_stack *stack) {
     // We need to track complete finished span stacks separately in order to mark them flushable
     dd_mark_closed_spans_flushable(stack);
 
-    if (!stack->root_span || stack->root_span->stack == stack) {
+    bool closed_root_stack = !stack->root_span || stack->root_span->stack == stack;
+    if (closed_root_stack) {
         // Ensure the root span is cleared before allocations may happen in priority sampling deciding
         ddtrace_root_span_data *root_span = stack->root_span;
         if (stack->root_span) {
@@ -836,11 +888,28 @@ static void dd_close_entry_span_of_stack(ddtrace_span_stack *stack) {
             // We are always active stack except if ddtrace_close_top_span_without_stack_swap is used
             ddtrace_switch_span_stack(stack->parent_stack);
         }
+    }
 
-        if (get_DD_TRACE_AUTO_FLUSH_ENABLED() && ddtrace_flush_tracer(false, get_DD_TRACE_FLUSH_COLLECT_CYCLES(), false) == FAILURE) {
-            // In case we have root spans enabled, we need to always flush if we close that one (RSHUTDOWN)
-            LOG(WARN, "Unable to auto flush the tracer");
-        }
+#ifdef __linux__
+    // A direct parent-stack switch publishes its context. If the empty stack
+    // remains selected instead, it no longer has a context to publish.
+    if (DDTRACE_G(active_stack) == stack) {
+        ddtrace_otel_detach();
+    }
+#endif
+
+    // Do not auto-flush while PHP is still in request startup. In that state an
+    // unforced ddtrace_flush_tracer() drops the trace, to avoid traces of
+    // requests that ran no PHP code (#1327), and it consumes the closed spans
+    // while doing so. A forced flush that comes later, such as the one AppSec
+    // does when it blocks a request in RINIT (#1901), would then find nothing
+    // to send. Auto-flush should only change when traces are sent, never
+    // whether they are. If nothing forces a flush, the flush at the end of the
+    // request still drops these spans.
+    if (closed_root_stack && get_DD_TRACE_AUTO_FLUSH_ENABLED() && !PG(during_request_startup)
+        && ddtrace_flush_tracer(false, get_DD_TRACE_FLUSH_COLLECT_CYCLES(), false) == FAILURE) {
+        // In case we have root spans enabled, we need to always flush if we close that one (RSHUTDOWN)
+        LOG(WARN, "Unable to auto flush the tracer");
     }
 }
 
@@ -860,14 +929,14 @@ void ddtrace_close_span(ddtrace_span_data *span) {
 }
 
 void ddtrace_close_span_restore_stack(ddtrace_span_data *span) {
-    assert(span != NULL);
+    ZEND_ASSERT(span != NULL);
     if (span->type == DDTRACE_SPAN_CLOSED) {
         return;
     }
 
     // switches to the stack of the passed span, closes the span and switches back to the original stack
     ddtrace_span_stack *active_stack_before = DDTRACE_G(active_stack);
-    assert(active_stack_before != NULL);
+    ZEND_ASSERT(active_stack_before != NULL);
     GC_ADDREF(&active_stack_before->std);
 
     ddtrace_close_span(span);
@@ -932,7 +1001,7 @@ void ddtrace_close_top_span_without_stack_swap(ddtrace_span_data *span) {
     }
 
     // Telemetry: increment the spans_created counter
-    // Must be done at closing because we need to read the "component" span's meta which is not available at creation
+    // Must be done at closing because the component property is not set yet at creation
     ddtrace_telemetry_inc_spans_created(span);
 
     ddtrace_span_stack *stack = span->stack;
@@ -949,6 +1018,12 @@ void ddtrace_close_top_span_without_stack_swap(ddtrace_span_data *span) {
     } else {
         ZVAL_NULL(&stack->property_active);
     }
+#ifdef __linux__
+    // Refresh before allocation-capable close processing can trigger a profiler sample.
+    if (stack == DDTRACE_G(active_stack) && stack->active && SPANDATA(stack->active)->stack == stack) {
+        ddtrace_update_otel_thread_context_span_id(SPANDATA(stack->active));
+    }
+#endif
 #if PHP_VERSION_ID < 70400
     // On PHP 7.3 and prior PHP will just destroy all unchanged references in cycle collection, in particular given that it does not appear in get_gc
     // Artificially increase refcount here thus.
@@ -1076,7 +1151,6 @@ void ddtrace_drop_span(ddtrace_span_data *span) {
     } else {
         ZVAL_NULL(&stack->property_active);
     }
-
     ++DDTRACE_G(dropped_spans_count);
     --DDTRACE_G(open_spans_count);
 
@@ -1085,12 +1159,41 @@ void ddtrace_drop_span(ddtrace_span_data *span) {
         stack->root_span = NULL;
     } else if (!stack->active || SPANDATA(stack->active)->stack != stack) {
         dd_close_entry_span_of_stack(stack);
+#ifdef __linux__
+    } else {
+        ddtrace_update_otel_thread_context_span_id(SPANDATA(stack->active));
+#endif
     }
 
     dd_drop_span(span, false);
 }
 
-void ddtrace_serialize_closed_spans(ddog_TracesBytes *traces, bool fast_shutdown) {
+static bool ddtrace_chunk_has_error(ddtrace_span_data *ring, ddtrace_span_stack *next_stack) {
+    for (;;) {
+        if (ring) {
+            ddtrace_span_data *span = ring;
+            do {
+                if (ddtrace_span_has_error(span)) {
+                    return true;
+                }
+                if (span->std.ce == ddtrace_ce_root_span_data) {
+                    ddtrace_span_data *inferred = ddtrace_get_inferred_span(ROOTSPANDATA(&span->std));
+                    if (inferred && ddtrace_span_has_error(inferred)) {
+                        return true;
+                    }
+                }
+                span = span->next;
+            } while (span != ring);
+        }
+        if (!next_stack) {
+            return false;
+        }
+        ring = next_stack->closed_ring_flush;
+        next_stack = next_stack->next;
+    }
+}
+
+void ddtrace_serialize_closed_spans(ddtrace_serialize_ctx *ctx, bool fast_shutdown) {
     if (DDTRACE_G(top_closed_stack)) {
         ddtrace_span_stack *rootstack = DDTRACE_G(top_closed_stack);
         DDTRACE_G(top_closed_stack) = NULL;
@@ -1104,16 +1207,33 @@ void ddtrace_serialize_closed_spans(ddog_TracesBytes *traces, bool fast_shutdown
                 stack = next_stack;
                 next_stack = stack->next;
             }
-            ddog_TraceBytes *trace = ddog_traces_new_trace(traces);
+            if (ctx) {
+                ctx->chunk = DD_CHUNK_NONE;  // one chunk per trace
+            }
+            bool sampling_decided = false;
+            bool p0_trace = false;
+            bool keep_error_chunk = false;
 
             do {
                 // Note this ->next: We always splice in new spans at next, so start at next to mostly preserve order
                 ddtrace_span_data *span = stack->closed_ring_flush->next, *end = span;
                 stack->closed_ring_flush = NULL;
+                if (!sampling_decided) {
+                    // Detach the ring before sampling, which can trigger destructors or GC.
+                    // Snapshot once for this chunk, including attached stacks and inferred spans.
+                    // Later chunks reevaluate automatic sampling (existing behavior, unlike other tracers).
+                    p0_trace = ddtrace_fetch_priority_sampling_from_span(span->root) <= 0;
+                    // Inspect the complete available chunk before dropping any spans. This includes
+                    // unmeasured children and attached stacks, without serializing rejected P0 spans.
+                    if (p0_trace && get_global_DD_APM_TRACING_ENABLED() && get_global_DD_TRACE_SIDECAR_TRACE_SENDER() && DATADOG_G(sidecar) && get_DD_TRACE_STATS_COMPUTATION_ENABLED() && ddog_agent_has_stats_computation()) {
+                        keep_error_chunk = ddtrace_chunk_has_error(span, next_stack);
+                    }
+                    sampling_decided = true;
+                }
                 do {
                     ddtrace_span_data *tmp = span;
                     span = tmp->next;
-                    ddtrace_serialize_span_to_rust_span(tmp, trace);
+                    ddtrace_serialize_span_to_rust_span(tmp, ctx, p0_trace, keep_error_chunk);
 #if PHP_VERSION_ID < 70400
                     // remove the artificially increased RC while closing again
                     GC_SET_REFCOUNT(&tmp->std, GC_REFCOUNT(&tmp->std) - DD_RC_CLOSED_MARKER);
@@ -1140,10 +1260,10 @@ void ddtrace_serialize_closed_spans(ddog_TracesBytes *traces, bool fast_shutdown
     DDTRACE_G(dropped_spans_count) = 0;
 }
 
-void ddtrace_serialize_closed_spans_with_cycle(ddog_TracesBytes *traces, bool fast_shutdown) {
+void ddtrace_serialize_closed_spans_with_cycle(ddtrace_serialize_ctx *ctx, bool fast_shutdown) {
     // We need to loop here, as closing the last span root stack could add other spans here
     while (DDTRACE_G(top_closed_stack)) {
-        ddtrace_serialize_closed_spans(traces, fast_shutdown);
+        ddtrace_serialize_closed_spans(ctx, fast_shutdown);
         if (DDTRACE_G(open_spans_count)) {
             // Also flush possible cycles here, if there are remaining open spans
             gc_collect_cycles();
@@ -1190,21 +1310,15 @@ void ddtrace_populate_span_data(ddtrace_span_data *span, zend_string **service, 
         *service = zend_string_init(ZEND_STRL("unnamed-php-service"), 0);
     }
 
-    zval *prop_env = zend_hash_str_find(ddtrace_property_array(&span->property_meta), ZEND_STRL("env"));
-    if (!prop_env) {
-        prop_env = &span->property_env;
-    }
+    zval *prop_env = &span->property_env;
     if (Z_TYPE_P(prop_env) == IS_STRING && Z_STRLEN_P(prop_env) > 0) {
         *env = zend_string_copy(Z_STR_P(prop_env));
     } else {
         *env = NULL;
     }
 
-    zval *prop_version = zend_hash_str_find(ddtrace_property_array(&span->property_meta), ZEND_STRL("version"));
-    if (!prop_version) {
-        prop_version = &span->property_version;
-    }
-    if (prop_version && Z_TYPE_P(prop_version) == IS_STRING && Z_STRLEN_P(prop_version) > 0) {
+    zval *prop_version = &span->property_version;
+    if (Z_TYPE_P(prop_version) == IS_STRING && Z_STRLEN_P(prop_version) > 0) {
         *version = zend_string_copy(Z_STR_P(prop_version));
     } else {
         *version = NULL;

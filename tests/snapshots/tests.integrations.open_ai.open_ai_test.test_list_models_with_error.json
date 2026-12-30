@@ -24,6 +24,7 @@
       "version": "1.0"
     },
     "metrics": {
+      "_dd.top_level": 1,
       "_dd.agent_psr": 1,
       "_dd.measured": 1,
       "_sampling_priority_v1": 1
@@ -37,9 +38,12 @@
        "span_id": 2,
        "parent_id": 1,
        "type": "http",
+       "error": 1,
        "meta": {
          "component": "psr18",
          "env": "test",
+         "error.message": "HTTP 401: Unauthorized",
+         "error.type": "http_error",
          "http.method": "GET",
          "http.status_code": "401",
          "http.url": "https://api.openai.com/v1/models?foo=bar",

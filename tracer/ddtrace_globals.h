@@ -1,10 +1,13 @@
 #ifndef DDTRACE_GLOBALS_H
 #define DDTRACE_GLOBALS_H
+#include <signal.h>
 #ifndef _WIN32
 #include <dogstatsd_client/client.h>
+#include <time.h>
 #endif
 
 #include <ext/datadog.h>
+#include "otel_sampling.h"
 
 typedef struct ddtrace_span_ids_t ddtrace_span_ids_t;
 typedef struct ddtrace_span_data ddtrace_span_data;
@@ -18,15 +21,30 @@ typedef struct datadog_git_metadata datadog_git_metadata;
 
 typedef struct dd_refcounted_linked dd_refcounted_linked;
 
+/* Opaque handle from shm_generational_cache; the full type lives in
+ * components-rs/shm_generational_cache.h. Forward-declared here so this
+ * header does not transitively drag that in. */
+struct ddog_sgc_Participant;
+
 typedef struct {
     zend_arena *arena;
     dd_refcounted_linked *ephemerals;
+    // Approximate serialized size of the snapshot captured so far, see ddtrace_charge_capture_size().
+    size_t captured_size;
 } dd_capture_arena;
 
 typedef struct {
     int type;
     zend_string *message;
 } ddtrace_error_data;
+
+typedef struct {
+    bool computed;
+    // The alphabetically first DD_TRACE_STATS_ADDITIONAL_TAGS keys, borrowed from the configuration.
+    zend_string *keys[ddog_PHP_STATS_ADDITIONAL_TAGS_MAX_KEYS];
+    uint32_t count;
+    uint32_t cardinality_limit;
+} ddtrace_stats_additional_tags;
 
 // clang-format off
 typedef struct {
@@ -40,6 +58,7 @@ typedef struct {
     zend_array root_span_tags_preset;
     zend_array propagated_root_span_tags;
     zend_string *tracestate;
+    ddtrace_otel_sampling_state otel_sampling;
     zend_array tracestate_unknown_dd_keys;
     ddtrace_error_data active_error;
     HashTable baggage;
@@ -66,12 +85,28 @@ typedef struct {
     int64_t compile_time_microseconds;
     datadog_trace_id distributed_trace_id;
     uint64_t distributed_parent_trace_id;
+    uint8_t distributed_trace_flags;
     zend_string *dd_origin;
     zend_reference *curl_multi_injecting_spans;
 
     dd_capture_arena debugger_capture_arena;
     ddog_Vec_DebuggerPayload exception_debugger_buffer;
+    volatile sig_atomic_t debugger_capture_timed_out;
+    volatile sig_atomic_t debugger_capture_abort_reason; // one of DD_CAPTURE_ABORT_*
+#ifndef _WIN32
+    volatile uint64_t capture_deadline_ns;
+#ifdef __linux__
+    timer_t capture_timer;
+    int capture_timer_active;
+#endif
+#else
+    HANDLE capture_timer_handle;
+    // Stable pointers to the two fields above, handed to CreateTimerQueueTimer so its callback
+    // (running on an unrelated timer-pool thread, where TSRM globals aren't resolvable) can reach them.
+    volatile sig_atomic_t *capture_timeout_flags[2];
+#endif
     HashTable active_live_debugger_hooks;
+    HashTable active_live_debugger_line_probes; // first line hook id -> owned reference to the probe
     HashTable *agent_rate_by_service;
 
     ddog_AgentRemoteConfigReader *agent_config_reader;
@@ -89,16 +124,37 @@ typedef struct {
     zend_object *git_object;
 
     bool inferred_span_created;
+    zval pending_upstream_span_link; // span link queued by PROPAGATION_BEHAVIOR_EXTRACT=restart; consumed on root span open
+
+    // Computed on first use; reset on rinit and on configuration changes, as the keys borrow from the configuration.
+    ddtrace_stats_additional_tags stats_additional_tags;
 
     HashTable resource_weak_storage;
     dtor_func_t resource_dtor_func;
 
+    HashTable rcache;
+
+    /* Per-thread handle on the process-wide normalized-route cache;
+     * registered on first use, released on gshutdown. The PID is recorded at
+     * registration and compared on every subsequent call so a participant
+     * inherited by pcntl_fork (unusable per the crate's contract) is
+     * replaced in the child. See normalized_route_cache.h. */
+    struct ddog_sgc_Participant *nrcache_participant;
+    pid_t nrcache_participant_pid;
+
     void *ffe_exposure_buffer;
     size_t ffe_exposure_buffer_len;
     size_t ffe_exposure_buffer_cap;
+    size_t ffe_exposures_dropped;
     void *ffe_metric_buffer;
     size_t ffe_metric_buffer_len;
     size_t ffe_metric_buffer_cap;
+    struct {
+        uint64_t unavailable;
+        uint64_t queue_overflow;
+        uint64_t serialization_error;
+        uint64_t payload_limit;
+    } ffe_submission_drops;
 
 } ddtrace_globals;
 

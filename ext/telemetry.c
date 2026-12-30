@@ -17,7 +17,6 @@
 ZEND_EXTERN_MODULE_GLOBALS(datadog);
 
 // These globals are set by the SSI loader
-DATADOG_PUBLIC bool datadog_loaded_by_ssi = false;
 DATADOG_PUBLIC bool datadog_ssi_forced_injection_enabled = false;
 
 static void dd_commit_metrics(void);
@@ -46,7 +45,7 @@ void datadog_telemetry_rshutdown(void) {
 
 // Register in the sidecar services not bound to the request lifetime
 void datadog_telemetry_register_services(ddog_SidecarTransport **sidecar) {
-#ifdef DDTRACE
+#ifdef TRACER
     ddtrace_telemetry_register_services(sidecar);
 #endif
 }
@@ -57,7 +56,7 @@ void datadog_telemetry_lifecycle_end() {
     }
 
     datadog_ffi_try("Failed ending sidecar lifecycle",
-                    ddog_sidecar_lifecycle_end(&DATADOG_G(sidecar), datadog_sidecar_instance_id, &DATADOG_G(sidecar_queue_id)));
+                    ddog_sidecar_lifecycle_end(&DATADOG_G(sidecar)));
 }
 
 void datadog_telemetry_finalize() {
@@ -71,7 +70,7 @@ void datadog_telemetry_finalize() {
 
     ddog_SidecarActionsBuffer *buffer = datadog_telemetry_buffer();
 
-#ifdef DDTRACE
+#ifdef TRACER
     // Must be called before clearing telemetry_buffer so ddtrace_telemetry_finalize
     // uses the same buffer (via datadog_telemetry_buffer()) that we'll flush below.
     ddtrace_telemetry_finalize();
@@ -98,8 +97,9 @@ void datadog_telemetry_finalize() {
 #if ZTS
             ini = zend_hash_find_ptr(EG(ini_directives), ini->name);
 #endif
-            if (cfg->names[0].len != sizeof("DD_TRACE_ENABLED") - 1
-                || memcmp(cfg->names[0].ptr, "DD_TRACE_ENABLED", sizeof("DD_TRACE_ENABLED") - 1) != 0) { // DD_TRACE_ENABLED is meaningless: always off at rshutdown
+            if (!cfg->sensitive
+                && (cfg->names[0].len != sizeof("DD_TRACE_ENABLED") - 1
+                    || memcmp(cfg->names[0].ptr, "DD_TRACE_ENABLED", sizeof("DD_TRACE_ENABLED") - 1) != 0)) {
                 ddog_ConfigurationOrigin origin = DDOG_CONFIGURATION_ORIGIN_ENV_VAR;
                 switch (cfg->name_index) {
                     case ZAI_CONFIG_ORIGIN_DEFAULT:
@@ -170,13 +170,13 @@ void datadog_telemetry_finalize() {
     dd_commit_metrics();
 
     datadog_ffi_try("Failed flushing filtered telemetry buffer",
-        ddog_sidecar_telemetry_filter_flush(&DATADOG_G(sidecar), datadog_sidecar_instance_id, &DATADOG_G(sidecar_queue_id), buffer, datadog_telemetry_cache(), service_name, env_name));
+        ddog_sidecar_telemetry_filter_flush(&DATADOG_G(sidecar), buffer, datadog_telemetry_cache(), service_name, env_name));
 
     ddog_sidecar_telemetry_buffer_drop(buffer);
 }
 
 
-DATADOG_PUBLIC void datadog_metric_register_buffer(zend_string *name, ddog_MetricType type, ddog_MetricNamespace ns) {
+void datadog_metric_register_buffer(zend_string *name, ddog_MetricType type, ddog_MetricNamespace ns) {
     if (!DATADOG_G(sidecar)) {
         return;
     }
@@ -184,7 +184,7 @@ DATADOG_PUBLIC void datadog_metric_register_buffer(zend_string *name, ddog_Metri
     ddog_sidecar_telemetry_register_metric(&DATADOG_G(sidecar), metric_name, type, ns);
 }
 
-DATADOG_PUBLIC bool datadog_metric_add_point(zend_string *name, double value, zend_string *tags) {
+bool datadog_metric_add_point(zend_string *name, double value, zend_string *tags) {
     if (!DATADOG_G(metrics_buffer)) {
         DATADOG_G(metrics_buffer) = ddog_sidecar_telemetry_buffer_alloc();
     }
@@ -194,11 +194,25 @@ DATADOG_PUBLIC bool datadog_metric_add_point(zend_string *name, double value, ze
     return true;
 }
 
-static void dd_commit_metrics() {
+void datadog_telemetry_commit_user_request_metrics(void) {
     if (!DATADOG_G(metrics_buffer)) {
         return;
     }
-    ddog_sidecar_telemetry_buffer_flush(
-        &DATADOG_G(sidecar), datadog_sidecar_instance_id, &DATADOG_G(sidecar_queue_id), DATADOG_G(metrics_buffer));
+
+    if (!DATADOG_G(sidecar) || !get_global_DD_INSTRUMENTATION_TELEMETRY_ENABLED()) {
+        ddog_sidecar_telemetry_buffer_drop(DATADOG_G(metrics_buffer));
+        DATADOG_G(metrics_buffer) = NULL;
+        return;
+    }
+
+    dd_commit_metrics();
+}
+
+static void dd_commit_metrics(void) {
+    if (!DATADOG_G(metrics_buffer)) {
+        return;
+    }
+
+    ddog_sidecar_telemetry_buffer_flush(&DATADOG_G(sidecar), DATADOG_G(metrics_buffer));
     DATADOG_G(metrics_buffer) = NULL;
 }

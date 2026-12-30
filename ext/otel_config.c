@@ -10,6 +10,7 @@
 ZEND_EXTERN_MODULE_GLOBALS(datadog);
 
 void datadog_report_otel_cfg_telemetry_invalid(const char *otel_cfg, const char *dd_cfg, bool pre_rinit) {
+#ifdef SIDECAR
     if (!pre_rinit && DATADOG_G(sidecar) && get_DD_INSTRUMENTATION_TELEMETRY_ENABLED()) {
         ddog_sidecar_telemetry_register_metric(&DATADOG_G(sidecar), DDOG_CHARSLICE_C("otel.env.invalid"), DDOG_METRIC_TYPE_COUNT, DDOG_METRIC_NAMESPACE_TRACERS);
         ddog_SidecarActionsBuffer *buffer = datadog_telemetry_buffer();
@@ -18,6 +19,22 @@ void datadog_report_otel_cfg_telemetry_invalid(const char *otel_cfg, const char 
         ddog_sidecar_telemetry_add_span_metric_point_buffer(buffer, DDOG_CHARSLICE_C("otel.env.invalid"), 1, tags);
         free((char *)tags.ptr);
     }
+#else
+    UNUSED(otel_cfg, dd_cfg, pre_rinit);
+#endif
+}
+
+bool ddtrace_conf_otel_traces_exporter(zai_env_buffer *buf, bool pre_rinit) {
+    if (datadog_get_otel_value((zai_str) ZAI_STRL("OTEL_TRACES_EXPORTER"), buf, pre_rinit)) {
+        if (strcmp(buf->ptr, "none") == 0) {
+            buf->ptr = "0";
+            buf->len = 1;
+            return true;
+        }
+        LOG_ONCE(WARN, "OTEL_TRACES_EXPORTER has invalid value: %s", buf->ptr);
+        datadog_report_otel_cfg_telemetry_invalid("otel_traces_exporter", "dd_trace_enabled", pre_rinit);
+    }
+    return false;
 }
 
 bool datadog_get_otel_value(zai_str str, zai_env_buffer *buf, bool pre_rinit) {
@@ -80,7 +97,8 @@ static bool ddtrace_conf_otel_resource_attributes_special(const char *tag, int l
 }
 
 bool ddtrace_conf_otel_resource_attributes_env(zai_env_buffer *buf, bool pre_rinit) {
-    return ddtrace_conf_otel_resource_attributes_special(ZEND_STRL("deployment.environment"), buf, pre_rinit);
+    return ddtrace_conf_otel_resource_attributes_special(ZEND_STRL("deployment.environment.name"), buf, pre_rinit)
+        || ddtrace_conf_otel_resource_attributes_special(ZEND_STRL("deployment.environment"), buf, pre_rinit);
 }
 
 bool ddtrace_conf_otel_resource_attributes_version(zai_env_buffer *buf, bool pre_rinit) {
@@ -111,13 +129,20 @@ bool ddtrace_conf_otel_resource_attributes_tags(zai_env_buffer *buf, bool pre_ri
                 ++cur;
             }
             key_start = cur + 1;
+            if (key_end - key == strlen("deployment.environment.name") && memcmp(key, ZEND_STRL("deployment.environment.name")) == 0) {
+                --cur;
+                continue;
+            }
             if (key_end - key == strlen("deployment.environment") && memcmp(key, ZEND_STRL("deployment.environment")) == 0) {
+                --cur;
                 continue;
             }
             if (key_end - key == strlen("service.name") && memcmp(key, ZEND_STRL("service.name")) == 0) {
+                --cur;
                 continue;
             }
             if (key_end - key == strlen("service.version") && memcmp(key, ZEND_STRL("service.version")) == 0) {
+                --cur;
                 continue;
             }
             memmove(out, key, cur - key);

@@ -44,12 +44,13 @@ class CommonScenariosTest extends WebFrameworkTestCase
                         'frankenphp',
                         'web',
                         'GET /simple'
-                    )->withExactTags([
+                    )->withExactAttributes([
                         'http.method' => 'GET',
                         'http.url' => 'http://localhost/simple?key=value&<redacted>',
                         'http.status_code' => '200',
                         Tag::SPAN_KIND => 'server',
                         Tag::COMPONENT => 'frankenphp',
+                        '_dd.svc_src' => 'frankenphp',
                     ]),
                 ],
                 'A GET request with an exception' => [
@@ -58,13 +59,14 @@ class CommonScenariosTest extends WebFrameworkTestCase
                         'frankenphp',
                         'web',
                         'GET /error'
-                    )->withExactTags([
+                    )->withExactAttributes([
                         'http.method' => 'GET',
                         'http.url' => 'http://localhost/error?key=value&<redacted>',
                         'http.status_code' => '500',
                         Tag::SPAN_KIND => 'server',
                         Tag::COMPONENT => 'frankenphp',
-                    ])->setError('Exception', 'Uncaught Exception: Error page', true),
+                        '_dd.svc_src' => 'frankenphp',
+                    ])->setError('Exception', 'Uncaught Exception (500): Error page in %s:%d', true),
                 ],
             ],
             true

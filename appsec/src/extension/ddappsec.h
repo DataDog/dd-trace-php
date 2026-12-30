@@ -12,61 +12,15 @@
 #include <php.h>
 #include <stdbool.h>
 
-#include "attributes.h"
-#include "php_compat.h"
+#include <ext/datadog.h>
 
-typedef enum _enabled_configuration {
-    APPSEC_UNSET_STATE = 0,
-    APPSEC_ENABLED_VIA_REMCFG,
-    APPSEC_FULLY_ENABLED,
-    APPSEC_FULLY_DISABLED
-} enabled_configuration;
+#include "ddappsec_globals.h"
+#include "network.h"
 
-// define zend_ddappsec_globals type
-// clang-format off
-ZEND_BEGIN_MODULE_GLOBALS(ddappsec)
-    // the logic value of the appsec.enabled configuration directive, fixed with
-    // forced disabling in some cirumstances (e.g. no ddtrace)
-    enabled_configuration enabled : 2;
-
-    // if we're fully enabled or we've been enabled via remote config
-    bool active : 1;
-
-    // if we're supposed to be enabled via remote config, but we haven't been
-    // able to get an answer from the daemon yet
-    // For MINFO purposes
-    bool to_be_configured : 1;
-
-    bool skip_rshutdown : 1;
-    // used to avoid a bailout during request shutdown
-    bool during_request_shutdown : 1;
-ZEND_END_MODULE_GLOBALS(ddappsec)
-// clang-format on
-
-// declare ts_rsrc_id ddappsec_globals_id (ZTS) or
-// zend_appsec_globals ddappsec_globals (non-ZTS)
-ZEND_EXTERN_MODULE_GLOBALS(ddappsec)
-
-#ifdef ZTS
-extern __thread void *unspecnull ATTR_TLS_LOCAL_DYNAMIC TSRMLS_CACHE;
-#    define DDAPPSEC_G(v)                                                      \
-        TSRMG_STATIC(ddappsec_globals_id, zend_ddappsec_globals *, v)
-#else
-#    define DDAPPSEC_G(v) (ddappsec_globals.v)
-#endif
+ZEND_EXTERN_MODULE_GLOBALS(datadog)
+#define DDAPPSEC_G(v) (DATADOG_G(appsec).v)
 
 void dd_appsec_rinit_once(void);
 int dd_appsec_rshutdown(bool ignore_verdict);
-
-// Add a NO_CACHE version.
-// Use tsrm_get_ls_cache() instead of thread-local _tsrmls_ls_cache
-#ifdef ZTS
-#    define DDAPPSEC_NOCACHE_G(v)                                              \
-        TSRMG(ddappsec_globals_id, zend_ddappsec_globals *, v)
-#else
-#    define DDAPPSEC_NOCACHE_G DDAPPSEC_G
-#endif
-
-#define PHP_DDAPPSEC_EXTNAME "ddappsec"
 
 #endif // DDAPPSEC_H

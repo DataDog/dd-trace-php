@@ -7,8 +7,7 @@ DD_AGENT_HOST=request-replayer
 DD_TRACE_AGENT_PORT=80
 DD_TRACE_GENERATE_ROOT_SPAN=0
 DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS=0.1
---INI--
-datadog.trace.agent_test_session_token=remote-config/dynamic_config_multiconfig
+DD_TRACE_AGENT_TEST_SESSION_TOKEN=remote-config/dynamic_config_multiconfig
 --FILE--
 <?php
 
@@ -31,7 +30,10 @@ $specific_path = put_dynamic_config_file([
     "tracing_sampling_rate" => 0.7,
 ]);
 
-dd_trace_internal_fn("await_remote_config");
+await_remote_config(function () {
+    return ini_get("datadog.trace.sample_rate") === "0.7"
+        && ini_get("datadog.logs_injection") === "1";
+});
 
 // Specific config wins for sample_rate; org-level provides log_injection.
 print "After both configs:\n";
@@ -40,7 +42,10 @@ var_dump(ini_get("datadog.logs_injection"));
 
 del_rc_file($specific_path);
 
-dd_trace_internal_fn("await_remote_config");
+await_remote_config(function () {
+    return ini_get("datadog.trace.sample_rate") === "0.3"
+        && ini_get("datadog.logs_injection") === "1";
+});
 
 // Only org-level remains: sample_rate falls back to 0.3.
 print "After removing specific config:\n";

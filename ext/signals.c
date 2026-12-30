@@ -13,11 +13,13 @@
 #include <dogstatsd_client/client.h>
 #include <php.h>
 #include <signal.h>
+#include <unistd.h>  // getpid / geteuid for crashtracker role selection
 
 #include "configuration.h"
 #include "datadog.h"
 #include "ffi_utils.h"
 #include "sidecar.h"
+#include "threads.h"
 #include "version.h"
 #include <components/log/log.h>
 #include "logging.h"
@@ -26,6 +28,7 @@
 #include <components-rs/common.h>
 #include <components-rs/datadog.h>
 #include <components-rs/crashtracker.h>
+#include <components-rs/sidecar.h>
 
 #if PHP_VERSION_ID >= 80000
 #include <SAPI.h>
@@ -43,17 +46,21 @@
 #endif
 
 #if __linux
+#include <errno.h>
+#include <linux/futex.h>
 #include <sched.h>
+#include <stdatomic.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #endif
 
 #define MAX_STACK_SIZE 1024
-#define MIN_STACKSZ 16384  // enough to hold void *array[MAX_STACK_SIZE] plus a couple kilobytes
+// Leave room for the backtrace array, logging, libc calls, and the signal frame.
+#define MIN_STACKSZ (64 * 1024)
 
 // true globals; only modify in MINIT/MSHUTDOWN
 static stack_t dd_altstack;
 static struct sigaction dd_sigsegv_sigaction;
-static char crashtracker_socket_path[100] = {0};
 static char *dd_signal_async_stack;
 static size_t dd_signal_async_stack_size;
 
@@ -64,7 +71,7 @@ static void dd_sigsegv_handler(int sig) {
         DATADOG_G(backtrace_handler_already_run) = true;
         datadog_signal_safe_logf("[crash] Segmentation fault encountered");
 
-#if HAVE_SIGACTION && defined(DDTRACE)
+#if HAVE_SIGACTION && defined(TRACER)
         bool health_metrics_enabled = get_DD_TRACE_HEALTH_METRICS_ENABLED();
         if (health_metrics_enabled) {
             // TODO: emit in sidecar
@@ -114,17 +121,6 @@ static void dd_sigsegv_handler(int sig) {
     _Exit(128 + sig);
 }
 
-static bool dd_crashtracker_check_result(ddog_VoidResult result, const char *msg) {
-    if (result.tag != DDOG_VOID_RESULT_OK) {
-        ddog_CharSlice error_msg = ddog_Error_message(&result.err);
-        LOG(ERROR, "%s : %.*s", msg, (int) error_msg.len, error_msg.ptr);
-        ddog_Error_drop(&result.err);
-        return false;
-    }
-
-    return true;
-}
-
 #if PHP_VERSION_ID >= 80000
 static zend_never_inline ZEND_COLD void dd_crasht_failed_tag_push(
     ddog_Error *err,
@@ -159,8 +155,8 @@ static zend_always_inline zend_string *dd_crasht_find_ini_by_tag(ddog_CharSlice 
     // On PHP 8.0+ these INI should all exist, but guard against the NULL case
     // in case something goes wrong, or this changes in a future version.
     if (UNEXPECTED(!value)) {
-        LOG(WARN,
-            "crashtracker setup failed to find INI \"%.*s\"--is it removed in a newer version?",
+        LOG(TRACE,
+            "crashtracker setup: INI \"%.*s\" not found (maybe compiled out in this PHP build)",
             (int) ini.len, ini.ptr);
     }
     return value;
@@ -235,54 +231,18 @@ opcache_disabled:
 #endif
 }
 
-typedef struct {
-    ddog_crasht_Config config;
-    ddog_crasht_Metadata metadata;
-} dd_crasht_init_args;
-
-static void dd_crasht_do_init(ddog_crasht_EndpointConfig endpoint_config, void *userdata) {
-    dd_crasht_init_args *args = (dd_crasht_init_args *)userdata;
-    args->config.endpoint = endpoint_config;
-    dd_crashtracker_check_result(
-            ddog_crasht_init_without_receiver(args->config, args->metadata),
-            "Cannot initialize CrashTracker"
-    );
-}
-
 static void dd_init_crashtracker() {
-    ddog_CharSlice socket_path = ddog_sidecar_get_crashtracker_unix_socket_path();
-    if (socket_path.len > sizeof(crashtracker_socket_path) - 1) {
-        LOG(ERROR, "Cannot initialize CrashTracker : the socket path is too long.");
-        free((void *) socket_path.ptr);
-        return;
-    }
-
-    // Copy the string to a global buffer to avoid a use-after-free error
-    memcpy(crashtracker_socket_path, socket_path.ptr, socket_path.len);
-    crashtracker_socket_path[socket_path.len] = '\0';
-    free((void *) socket_path.ptr);
-    socket_path.ptr = crashtracker_socket_path;
-
     if (!datadog_endpoint) {
         return;
     }
 
     ddog_Vec_Tag tags = ddog_Vec_Tag_new();
     dd_crasht_add_opcache_inis(&tags);
+    ddog_crasht_Metadata metadata = datadog_setup_crashtracking_metadata(&tags);
 
-    dd_crasht_init_args args = {
-        .config = {
-            .timeout_ms = 5000,
-            .resolve_frames = DDOG_CRASHT_STACKTRACE_COLLECTION_ENABLED_WITH_INPROCESS_SYMBOLS,
-            .optional_unix_socket_filename = socket_path,
-            .additional_files = {0},
-            .collect_all_threads = true,
-            .max_threads = 0, // uses libdatadog default, which is 256
-        },
-        .metadata = datadog_setup_crashtracking_metadata(&tags),
-    };
-
-    datadog_endpoint_as_crashtracker_config(datadog_endpoint, dd_crasht_do_init, &args);
+    int32_t master_pid = datadog_sidecar_active_mode == DD_SIDECAR_CONNECTION_THREAD ? datadog_sidecar_master_pid : 0;
+    datadog_ffi_try("Cannot initialize CrashTracker",
+                    datadog_crashtracker_init(datadog_endpoint, metadata, master_pid));
 
     datadog_register_crashtracking_frames_collection();
 
@@ -344,82 +304,165 @@ static struct sigaction dd_sigint_sigterm_sigaction;
 static struct sigaction dd_sigterm_prev_sigaction;
 static struct sigaction dd_sigint_prev_sigaction;
 
-struct {
-    int sig;
-    siginfo_t si;
-    void *uc;
-} dd_signal_data;
+// The request is prepared in ordinary context. Publication, signal delivery,
+// and shutdown compete for this gate; a claimed request is never replaced or rearmed.
+enum {
+    DD_SIGNAL_DISABLED,
+    DD_SIGNAL_INSTALLING,
+    DD_SIGNAL_READY,
+    DD_SIGNAL_FLUSHING_DEFAULT,
+    DD_SIGNAL_FLUSHING_CUSTOM,
+    DD_SIGNAL_STOPPED,
+};
+static _Atomic(int) dd_signal_state;
+static _Atomic(int) dd_signal_owner_pid;
+static ddog_SignalFlush *dd_signal_flush;
+// Only one worker can use this stack. Its storage lives as long as the extension.
+static _Alignas(16) char dd_signal_cleanup_stack[MIN_STACKSZ];
 
-static int dd_call_prev_handler(bool flush) {
-    struct sigaction prev_sigaction = dd_signal_data.sig == SIGINT ? dd_sigint_prev_sigaction : dd_sigterm_prev_sigaction;
-    void *prev_handler = (prev_sigaction.sa_flags & SA_SIGINFO) ? (void *)prev_sigaction.sa_sigaction : (void *)prev_sigaction.sa_handler;
-    if (prev_handler == SIG_IGN) {
-        return 0;
-    }
+// Before READY is published: -1 (not started). clone's PARENT_SETTID writes a positive
+// TID; CHILD_CLEARTID clears it and wakes futex waiters when the worker has fully exited.
+// A failed start clears it explicitly. This also covers a child exiting before clone returns.
+static _Atomic(int) dd_signal_worker_tid;
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "signal atomics must be lock-free");
+_Static_assert(sizeof(dd_signal_worker_tid) == sizeof(int), "signal TID must have the kernel int layout");
 
-    if (flush) {
-        ddog_sidecar_flush(&datadog_sidecar_for_signal, (ddog_SidecarFlushOptions){.traces_and_stats = true});
-    }
-
-    if (prev_handler == SIG_DFL) {
-        _exit(0);
-    }
-
-    if (prev_sigaction.sa_flags & SA_SIGINFO) {
-        (*prev_sigaction.sa_sigaction)(dd_signal_data.sig, &dd_signal_data.si, dd_signal_data.uc);
-    } else {
-        (*prev_sigaction.sa_handler)(dd_signal_data.sig);
-    }
-
-    return 0;
-
+bool datadog_signals_has_sidecar_flush(void) {
+    return atomic_load(&dd_signal_state) != DD_SIGNAL_DISABLED;
 }
 
-static int dd_sigterm_cleanup_thread(void *arg) {
-    // Block all signals to prevent delivery to this thread
-    sigset_t set;
-    sigfillset(&set);
-    sigprocmask(SIG_BLOCK, &set, NULL);
+void datadog_signals_set_sidecar_flush(ddog_SignalFlush *flush, bool replace) {
+    if (!flush && !replace) {
+        return;
+    }
+    // A handler must not suspend its own publisher while INSTALLING. Other threads
+    // may spin on that state, so the protected section must contain no blocking calls.
+    sigset_t publication_signals, old_signals;
+    sigfillset(&publication_signals);
+    if (sigprocmask(SIG_BLOCK, &publication_signals, &old_signals) < 0) {
+        ddog_sidecar_signal_flush_drop(flush);
+        return;
+    }
+    int state = atomic_load(&dd_signal_state);
+    if ((state == DD_SIGNAL_DISABLED || (replace && state == DD_SIGNAL_READY)) &&
+        atomic_compare_exchange_strong(&dd_signal_state, &state, DD_SIGNAL_INSTALLING)) {
+        ddog_SignalFlush *previous = dd_signal_flush;
+        dd_signal_flush = flush;
+        atomic_store(&dd_signal_worker_tid, -1);
+        atomic_store(&dd_signal_state, flush ? DD_SIGNAL_READY : DD_SIGNAL_DISABLED);
+        // Drop AFTER publication: another thread's handler may have interrupted malloc.
+        flush = previous;
+    }
+    ddog_sidecar_signal_flush_drop(flush);
+    sigprocmask(SIG_SETMASK, &old_signals, NULL);
+}
 
-    // Make the Go runtime believe, we are actually running on a signal stack
-    stack_t altstack;
-    altstack.ss_sp = dd_signal_async_stack;
-    if (altstack.ss_sp) {
-        altstack.ss_size = dd_signal_async_stack_size;
-        altstack.ss_flags = 0;
-        sigaltstack(&altstack, NULL);
+void datadog_signals_reset_sidecar_flush_after_fork(void) {
+    // The old PID makes handlers ignore inherited state until this reset is complete.
+    ddog_sidecar_signal_flush_drop(dd_signal_flush);
+    dd_signal_flush = NULL;
+    atomic_store(&dd_signal_worker_tid, 0);
+    atomic_store(&dd_signal_state, DD_SIGNAL_DISABLED);
+    atomic_store(&dd_signal_owner_pid, getpid());
+}
+
+static void dd_signals_drop_sidecar_flush(void) {
+    // A signal may cause clean shutdown in a fork child before its PHP fork hook runs.
+    if (atomic_load(&dd_signal_owner_pid) != getpid()) {
+        datadog_signals_reset_sidecar_flush_after_fork();
+    }
+    for (;;) {
+        int state = atomic_load(&dd_signal_state);
+        if (state == DD_SIGNAL_INSTALLING) {
+            sched_yield();
+            continue;
+        }
+        if (state == DD_SIGNAL_FLUSHING_DEFAULT || state == DD_SIGNAL_FLUSHING_CUSTOM) {
+            int tid;
+            while ((tid = atomic_load(&dd_signal_worker_tid)) != 0) {
+                if (tid == -1) {
+                    sched_yield(); // The handler has claimed the request but not finished clone.
+                } else {
+                    // Kernel clear_child_tid uses a shared futex. Reload after EINTR/EAGAIN
+                    // or a spurious wake; only zero proves the request and extension can be released.
+                    syscall(SYS_futex, &dd_signal_worker_tid, FUTEX_WAIT, tid, NULL, NULL, 0);
+                }
+            }
+        }
+        if (atomic_compare_exchange_strong(&dd_signal_state, &state, DD_SIGNAL_STOPPED)) {
+            break;
+        }
+    }
+    ddog_sidecar_signal_flush_drop(dd_signal_flush);
+    dd_signal_flush = NULL;
+}
+
+// True means a default-disposition worker owns process termination. False means chain
+// the previous handler, including when startup fails or a custom handler owns shutdown.
+static bool dd_signals_start_flush(bool terminate) {
+    if (getpid() != atomic_load(&dd_signal_owner_pid)) {
+        return false;
+    }
+    int state = DD_SIGNAL_READY;
+    int claimed = terminate ? DD_SIGNAL_FLUSHING_DEFAULT : DD_SIGNAL_FLUSHING_CUSTOM;
+    while (!atomic_compare_exchange_strong(&dd_signal_state, &state, claimed)) {
+        if (state != DD_SIGNAL_INSTALLING) {
+            return terminate && state == DD_SIGNAL_FLUSHING_DEFAULT;
+        }
+        sched_yield();
+        state = DD_SIGNAL_READY;
     }
 
-    return dd_call_prev_handler(true);
+    int flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM |
+                CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
+    int result = datadog_clone_thread(datadog_sidecar_signal_flush_run, dd_signal_cleanup_stack + MIN_STACKSZ,
+                                      flags, dd_signal_flush, terminate, &dd_signal_worker_tid);
+    if (result < 0) {
+        atomic_store(&dd_signal_worker_tid, 0);
+    }
+    return result >= 0 && terminate;
 }
 
 static void dd_sigint_sigterm_handler(int sig, siginfo_t *si, void *uc) {
-    dd_signal_data.sig = sig;
-    memcpy(&dd_signal_data.si, si, sizeof(*si));
-    dd_signal_data.uc = uc;
-
-    if (datadog_sidecar_for_signal) {
-        // Spawn a thread using clone() to perform sidecar cleanup asynchronously to avoid async unsafeness in the signal handler
-        void *stack_top = dd_signal_async_stack + dd_signal_async_stack_size;
-        int flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD;
-        clone(dd_sigterm_cleanup_thread, stack_top, flags, NULL);
+    struct sigaction *previous = sig == SIGINT ? &dd_sigint_prev_sigaction : &dd_sigterm_prev_sigaction;
+    if (previous->sa_handler == SIG_IGN) {
+        return;
+    }
+    int saved_errno = errno;
+    // Block signals before claiming the request: a nested handler must not enter PHP
+    // shutdown while clone is starting. libc's mask APIs exclude reserved signals, so
+    // use the kernel mask for the worker's inherited TLS. The PHP thread can use syscall().
+    uint64_t all_signals = UINT64_MAX, old_signals;
+    bool defer_termination = false;
+    if (syscall(SYS_rt_sigprocmask, SIG_SETMASK, &all_signals, &old_signals, sizeof(all_signals)) == 0) {
+        defer_termination = dd_signals_start_flush(previous->sa_handler == SIG_DFL);
+        syscall(SYS_rt_sigprocmask, SIG_SETMASK, &old_signals, NULL, sizeof(old_signals));
+    }
+    errno = saved_errno;
+    if (defer_termination) {
+        return;
+    }
+    if (previous->sa_handler == SIG_DFL) {
+        _exit(0);
+    } else if (previous->sa_flags & SA_SIGINFO) {
+        previous->sa_sigaction(sig, si, uc);
     } else {
-        dd_call_prev_handler(false);
+        previous->sa_handler(sig);
     }
 }
 #endif
 
 void datadog_signals_minit(void) {
 #if __linux
+    atomic_store(&dd_signal_owner_pid, getpid());
     dd_sigint_sigterm_sigaction.sa_sigaction = dd_sigint_sigterm_handler;
-    dd_sigint_sigterm_sigaction.sa_flags = SA_SIGINFO;
+    // Chained handlers, including Go's in FrankenPHP, may require the alternate signal stack.
+    dd_sigint_sigterm_sigaction.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&dd_sigint_sigterm_sigaction.sa_mask);
     if (get_global_DD_TRACE_FORCE_FLUSH_ON_SIGTERM()) {
-        dd_signals_init_async_stack();
         sigaction(SIGTERM, &dd_sigint_sigterm_sigaction, &dd_sigterm_prev_sigaction);
     }
     if (get_global_DD_TRACE_FORCE_FLUSH_ON_SIGINT()) {
-        dd_signals_init_async_stack();
         sigaction(SIGINT, &dd_sigint_sigterm_sigaction, &dd_sigint_prev_sigaction);
     }
 #endif
@@ -427,6 +470,8 @@ void datadog_signals_minit(void) {
 
 void datadog_signals_mshutdown(void) {
 #if __linux
+    // wait for the signal cleanup thread to exit
+    dd_signals_drop_sidecar_flush();
     if (dd_sigint_sigterm_sigaction.sa_sigaction) {
         if (get_global_DD_TRACE_FORCE_FLUSH_ON_SIGTERM()) {
             sigaction(SIGTERM, &dd_sigterm_prev_sigaction, NULL);
@@ -447,31 +492,3 @@ void datadog_signals_mshutdown(void) {
 void datadog_signals_first_rinit(void) {}
 void datadog_signals_mshutdown(void) {}
 #endif
-
-// This allows us to include the executing php binary and extensions themselves in the core dump too
-void datadog_set_coredumpfilter(void) {
-    FILE *fp = fopen("/proc/self/coredump_filter", "r+");
-    if (!fp) {
-        return;
-    }
-
-    // reading from that file returns a hex number, but to write it, it needs to be prefixed 0x, otherwise it's interpreted as octal
-    char buf[10];
-    if (fread(buf + 2, 8, 1, fp) != 8) {
-        fclose(fp);
-        return;
-    }
-
-    buf[0] = '0';
-    buf[1] = 'x';
-    // From core(5) man page:
-    // bit 0  Dump anonymous private mappings.
-    // bit 1  Dump anonymous shared mappings.
-    // bit 2  Dump file-backed private mappings.
-    // bit 3  Dump file-backed shared mappings.
-    buf[9] = 'f';
-
-    fseek(fp, 0, SEEK_SET);
-    fwrite(buf, 10, 1, fp);
-    fclose(fp);
-}

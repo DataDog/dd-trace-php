@@ -5,6 +5,7 @@ namespace DDTrace\Integrations\WordPress;
 use DDTrace\HookData;
 use DDTrace\Integrations\Integration;
 use DDTrace\SpanData;
+use DDTrace\SpanKind;
 use DDTrace\Tag;
 use DDTrace\Type;
 use DDTrace\Util\Normalizer;
@@ -122,8 +123,8 @@ class WordPressIntegrationLoader
         $span->name = $name;
         $span->resource = $resource ?: $name;
         $span->type = Type::WEB_SERVLET;
-        $span->service = \ddtrace_config_app_name(WordPressIntegration::NAME);
-        $span->meta[Tag::COMPONENT] = WordPressIntegration::NAME;
+        $span->service = \dd_trace_env_config('DD_SERVICE') ?: WordPressIntegration::NAME;
+        $span->component = WordPressIntegration::NAME;
     }
 
     public static function getInterestingActions()
@@ -204,16 +205,15 @@ class WordPressIntegrationLoader
             // Overwrite the default web integration
             $rootSpan = \DDTrace\root_span();
             if ($rootSpan) {
-                WordPressIntegration::addTraceAnalyticsIfEnabled($rootSpan);
                 $rootSpan->name = 'wordpress.request';
-                $rootSpan->service = \ddtrace_config_app_name(WordPressIntegration::NAME);;
-                $rootSpan->meta[Tag::COMPONENT] = WordPressIntegration::NAME;
-                $rootSpan->meta[Tag::SPAN_KIND] = 'server';
+                $rootSpan->service = \dd_trace_env_config('DD_SERVICE') ?: WordPressIntegration::NAME;;
+                $rootSpan->component = WordPressIntegration::NAME;
+                $rootSpan->spanKind = SpanKind::SERVER;
                 if ('cli' !== PHP_SAPI) {
                     $normalizedPath = Normalizer::uriNormalizeincomingPath($_SERVER['REQUEST_URI']);
                     $rootSpan->resource = $_SERVER['REQUEST_METHOD'] . ' ' . $normalizedPath;
-                    if (!array_key_exists(Tag::HTTP_URL, $rootSpan->meta)) {
-                        $rootSpan->meta[Tag::HTTP_URL] = Normalizer::urlSanitize(home_url(add_query_arg($_GET)));
+                    if (!Integration::hasTag($rootSpan, Tag::HTTP_URL)) {
+                        $rootSpan->attributes[Tag::HTTP_URL] = Normalizer::urlSanitize(home_url(add_query_arg($_GET)));
                     }
                 }
             }
@@ -231,7 +231,6 @@ class WordPressIntegrationLoader
                 );
             }
         });
-
 
         hook_function('wp_templating_constants', null, static function () {
             global $wp_theme_directories;
@@ -256,7 +255,7 @@ class WordPressIntegrationLoader
                                     'load_theme',
                                     "$themeName (theme)"
                                 );
-                                $span->meta['wordpress.theme'] = $themeName;
+                                $span->attributes['wordpress.theme'] = $themeName;
 
                                 remove_hook($hook->id);
                             }
@@ -386,7 +385,7 @@ class WordPressIntegrationLoader
                 );
 
                 if (isset($this->name)) {
-                    $span->meta['wordpress.widget'] = $this->name;
+                    $span->attributes['wordpress.widget'] = $this->name;
                 }
             });
         });
@@ -421,9 +420,9 @@ class WordPressIntegrationLoader
 
             $templateFile = $args[0];
             if ($plugin = self::extractPluginNameFromFile($templateFile)) {
-                $span->meta['wordpress.plugin'] = $plugin;
+                $span->attributes['wordpress.plugin'] = $plugin;
             } elseif ($theme = self::extractThemeNameFromFile($templateFile)) {
-                $span->meta['wordpress.theme'] = $theme;
+                $span->attributes['wordpress.theme'] = $theme;
             }
 
             if (substr($templateFile, -4) === '.php') {
@@ -431,7 +430,7 @@ class WordPressIntegrationLoader
                 $templatePart = end($templatePart);
                 $templatePart = substr($templatePart, 0, -4);
                 $span->resource = "$templatePart (template)";
-                $span->meta['wordpress.template_part'] = $templatePart;
+                $span->attributes['wordpress.template_part'] = $templatePart;
             }
         });
 
@@ -440,7 +439,7 @@ class WordPressIntegrationLoader
 
             $postID = get_the_ID();
             if ($postID) {
-                $span->meta['wordpress.post.id'] = $postID;
+                $span->attributes['wordpress.post.id'] = $postID;
             }
         });
 
@@ -456,7 +455,7 @@ class WordPressIntegrationLoader
             self::setCommonTags($span, 'the_post_thumbnail');
 
             if (isset($args[0]) && is_string($args[0])) {
-                $span->meta['wordpress.post.thumbnail_size'] = $args[0];
+                $span->attributes['wordpress.post.thumbnail_size'] = $args[0];
             }
         });
 
@@ -489,7 +488,7 @@ class WordPressIntegrationLoader
                         "$blockName (block)"
                     );
 
-                    $span->meta['wordpress.block.name'] = $blockName;
+                    $span->attributes['wordpress.block.name'] = $blockName;
 
                     $attrs = $block->attributes;
                     foreach ($attrs as $attr => $value) {
@@ -497,9 +496,9 @@ class WordPressIntegrationLoader
                         if (empty($value)) {
                             continue;
                         } elseif (is_string($value) || is_int($value) || is_bool($value)) {
-                            $span->meta["wordpress.block.attr.$attr"] = $value;
+                            $span->attributes["wordpress.block.attr.$attr"] = $value;
                         } elseif (is_array($value)) {
-                            $span->meta["wordpress.block.attr.$attr"] = json_encode($value);
+                            $span->attributes["wordpress.block.attr.$attr"] = json_encode($value);
                         }
                         // Note: Purposefully ignoring objects because of the unpredictability nature of their
                         // __toString() implementation, if any. In reality, there shouldn't be any objects in
@@ -511,9 +510,9 @@ class WordPressIntegrationLoader
                     if ($namespaceName !== 'core') {
                         $themeName = wp_get_theme()->get('Name');
                         if (strtolower($namespaceName) === strtolower($themeName)) {
-                            $span->meta['wordpress.theme'] = $themeName;
+                            $span->attributes['wordpress.theme'] = $themeName;
                         } else {
-                            $span->meta['wordpress.plugin'] = $namespaceName;
+                            $span->attributes['wordpress.plugin'] = $namespaceName;
                         }
                     }
 
@@ -530,7 +529,7 @@ class WordPressIntegrationLoader
             );
 
             if (isset($args[0]) && is_string($args[0])) {
-                $span->meta['wordpress.template_part'] = $args[0];
+                $span->attributes['wordpress.template_part'] = $args[0];
             }
         });
 
@@ -543,11 +542,11 @@ class WordPressIntegrationLoader
 
             $themeName = self::extractThemeNameFromFile($path);
             if ($themeName) {
-                $span->meta['wordpress.theme'] = $themeName;
+                $span->attributes['wordpress.theme'] = $themeName;
             }
 
             if (isset($args[0]) && is_string($args[0])) {
-                $span->meta['wordpress.template_type'] = $args[0];
+                $span->attributes['wordpress.template_type'] = $args[0];
             }
         });
 
@@ -590,11 +589,11 @@ class WordPressIntegrationLoader
                         }
 
                         $span->resource = "$hookName (hook)";
-                        $span->meta['wordpress.hook'] = $hookName;
+                        $span->attributes['wordpress.hook'] = $hookName;
 
                         if (isset($actionHookToPlugin[$hookName])) { // Don't waste time if it gave null before
                             if ($actionHookToPlugin[$hookName]) {
-                                $span->meta['wordpress.plugin'] = $actionHookToPlugin[$hookName];
+                                $span->attributes['wordpress.plugin'] = $actionHookToPlugin[$hookName];
                             }
                         } else {
                             $file = $hook->getSourceFile();
@@ -605,7 +604,7 @@ class WordPressIntegrationLoader
                                     $actionHookToPlugin
                                 )
                             ) {
-                                $span->meta['wordpress.plugin'] = $plugin;
+                                $span->attributes['wordpress.plugin'] = $plugin;
                             } elseif (
                                 $theme = self::extractAndSaveThemeNameFromSpan(
                                     $file,
@@ -613,7 +612,7 @@ class WordPressIntegrationLoader
                                     $actionHookToTheme
                                 )
                             ) {
-                                $span->meta['wordpress.theme'] = $theme;
+                                $span->attributes['wordpress.theme'] = $theme;
                             }
                         }
                     }
@@ -657,7 +656,7 @@ class WordPressIntegrationLoader
                                     'load_plugin',
                                     "$pluginName (plugin)"
                                 );
-                                $span->meta['wordpress.plugin'] = $pluginName;
+                                $span->attributes['wordpress.plugin'] = $pluginName;
                             },
                             static function ($hook) use (&$plugins) {
                                 $top = \array_pop($plugins);
@@ -705,16 +704,16 @@ class WordPressIntegrationLoader
                                     'callback',
                                     $callbackName . ' (callback)'
                                 );
-                                $span->meta['wordpress.callback'] = $callbackName;
-                                $span->meta['wordpress.hook'] = $action;
+                                $span->attributes['wordpress.callback'] = $callbackName;
+                                $span->attributes['wordpress.hook'] = $action;
 
                                 $file = $hook->getSourceFile();
                                 if ($plugin = self::extractPluginNameFromFile($file)) {
-                                    $span->meta['wordpress.plugin'] = $plugin;
+                                    $span->attributes['wordpress.plugin'] = $plugin;
                                 } elseif ($themeName = self::extractThemeNameFromFile($file)) {
-                                    $span->meta['wordpress.theme'] = $themeName;
+                                    $span->attributes['wordpress.theme'] = $themeName;
                                 } elseif ($pluginName) {
-                                    $span->meta['wordpress.plugin'] = $pluginName;
+                                    $span->attributes['wordpress.plugin'] = $pluginName;
                                 }
 
                                 remove_hook($hook->id);
@@ -732,11 +731,102 @@ class WordPressIntegrationLoader
                 function_exists('is_404') && is_404() === false) {
                 $rootSpan = \DDTrace\root_span();
                 if (\property_exists($This, 'matched_rule')) {
-                    $rootSpan->meta[Tag::HTTP_ROUTE] = $This->matched_rule;
+                    $matchedRule = $This->matched_rule;
+                    $rootSpan->attributes[Tag::HTTP_ROUTE] = $matchedRule;
+                    if (function_exists('\datadog\appsec\is_enabled') && \datadog\appsec\is_enabled()
+                        && dd_trace_env_config("DD_API_SECURITY_ENABLED")
+                        && \property_exists($This, 'request') && is_string($This->request)
+                        // No rule matched: matched_rule keeps its default ('' since
+                        // WordPress 6.1, null before). No route, so no tag (RFC-1125).
+                        && is_string($matchedRule) && $matchedRule !== '') {
+                        // The route is not cached, because unlike a Laravel or
+                        // Symfony template a rule plus the captures that took
+                        // part does not determine it: '^([^/]+)(?:/x)?/([^/]+)$'
+                        // matches both 'a/x/b' and 'a/b' with both captures
+                        // present, and normalizes to '/{param1}/x/{param2}' and
+                        // '/{param1}/{param2}'. Keying on the rule and the
+                        // participation would serve one for the other, and
+                        // telling them apart is the whole computation. What is
+                        // cached per rule is the safety scan, in
+                        // RouteNormalizer::wordPressRulePlan().
+                        // When WordPress may have matched another subject than
+                        // WP::$request, which captures took part is unknown: fall
+                        // back to the rule's mandatory parts (RFC-1125).
+                        $normalizedRoute = self::requestHasPathInfo($This->request)
+                            ? \DDTrace\Util\RouteNormalizer::normalizeFromWordPressRule($matchedRule)
+                            : \DDTrace\Util\RouteNormalizer::normalizeFromWordPress($matchedRule, $This->request);
+                        if ($normalizedRoute !== null) {
+                            $rootSpan->attributes[Tag::APPSEC_NORMALIZED_ROUTE] = $normalizedRoute;
+                        }
+                    }
                 }
             }
         });
 
         return Integration::LOADED;
+    }
+
+    /**
+     * Whether WordPress may have matched rules against a subject other than
+     * WP::$request. WP::parse_request matches against WP::$request only until
+     * a rule starts with the requested file; from there on, for every later
+     * rule, it matches "$requested_file/$requested_path" instead, and that
+     * subject is not kept. It cannot be reproduced, so the route falls back to
+     * the rule's mandatory parts.
+     *
+     * That swap is guarded by "! empty( $requested_file ) && $requested_file
+     * != $requested_path", so a non-empty PATH_INFO is not by itself the
+     * divergence. Sites whose server rewrites every request to index.php/$1
+     * have the whole request URI consumed by the path info, which leaves an
+     * empty requested file: no swap can happen and the replay on WP::$request
+     * is exact. Omitting those too would lose the tag on every request of a
+     * whole class of deployments, so they are recovered here.
+     *
+     * Only WP's own derivation of $requested_file is mirrored, and only to
+     * prove it empty; anything that cannot be proven uses the fallback. WP strips
+     * the home path from $req_uri after this point, which can only shrink it
+     * further, so a value proven empty here is empty for WP as well.
+     */
+    private static function requestHasPathInfo(string $request): bool
+    {
+        return self::matchSubjectMayDiverge(
+            isset($_SERVER['PATH_INFO']) && is_string($_SERVER['PATH_INFO']) ? $_SERVER['PATH_INFO'] : null,
+            isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : null,
+            $request
+        );
+    }
+
+    /**
+     * The decision requestHasPathInfo() makes, over the two server values it
+     * reads. Separated from the superglobals so it can be driven directly.
+     *
+     * @param string|null $pathInfo $_SERVER['PATH_INFO'], or null when absent
+     * @param string|null $reqUri   $_SERVER['REQUEST_URI'], or null when absent
+     *
+     * @internal
+     */
+    public static function matchSubjectMayDiverge($pathInfo, $reqUri, string $request): bool
+    {
+        if ($pathInfo === null) {
+            return false;
+        }
+        list($pathInfo) = explode('?', $pathInfo);
+        if (trim($pathInfo, '/') === '') {
+            return false;
+        }
+
+        if ($reqUri === null) {
+            return true;
+        }
+        list($reqUri) = explode('?', $reqUri);
+        // class-wp.php: $pathinfo = str_replace('%', '%25', $pathinfo);
+        //               $req_uri  = trim(str_replace($pathinfo, '', $req_uri), '/');
+        $requestedFile = trim(str_replace(str_replace('%', '%25', $pathInfo), '', $reqUri), '/');
+
+        // $requested_path and $requested_file are the same variable unless WP
+        // took the permalink from the path info, so an empty requested file
+        // next to a non-empty request proves that branch was taken, and with
+        // it that nothing was prepended to the subject.
+        return !($requestedFile === '' && $request !== '');
     }
 }

@@ -2,6 +2,7 @@
 #include <main/SAPI.h>
 #include "configuration.h"
 #include "ddtrace.h"
+#include <ext/telemetry.h>
 #include "span.h"
 
 #define NS "DDTrace\\UserRequest\\"
@@ -11,7 +12,7 @@ static struct {
     size_t size;
 } reg_listeners;
 
-DATADOG_PUBLIC bool ddtrace_user_req_add_listeners(ddtrace_user_req_listeners *listeners)
+bool ddtrace_user_req_add_listeners(ddtrace_user_req_listeners *listeners)
 {
     if (strcmp(sapi_module.name, "cli") != 0 && strcmp(sapi_module.name, "frankenphp") != 0) {
         return false;
@@ -196,6 +197,8 @@ void ddtrace_user_req_notify_finish(ddtrace_span_data *span)
         ddtrace_user_req_listeners *listener = reg_listeners.listeners[i];
         listener->finish_user_req(listener, &span->std);
     }
+
+    datadog_telemetry_commit_user_request_metrics();
 }
 
 PHP_FUNCTION(DDTrace_UserRequest_set_blocking_function);

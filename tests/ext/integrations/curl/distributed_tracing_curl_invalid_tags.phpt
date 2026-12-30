@@ -34,16 +34,16 @@ dt_dump_headers_from_httpbin($headers, [
     'tracestate',
 ]);
 
-$spans = dd_trace_serialize_closed_spans();
-var_dump(isset($spans[0]["meta"]["_dd.propagation_error"]));
+$spans = dd_trace_serialize_closed_spans()['chunks'][0]['spans'] ?? [];
+var_dump(isset($spans[0]["attributes"]["_dd.propagation_error"]));
 
 echo 'Done.' . PHP_EOL;
 
 ?>
 --EXPECTF--
 b3: %s248869c998246a2e-248869c998246a2e-1
-traceparent: 00-%s248869c998246a2e-248869c998246a2e-01
-tracestate: dd=p:248869c998246a2e;o:_______~_: ;t.escaped:_~_: ;t.dm:-0
+traceparent: 00-%s248869c998246a2e-248869c998246a2e-03
+tracestate: dd=p:248869c998246a2e;o:_______~_: ;t.escaped:_~_: ;t.dm:-0,ot=rv:30493bb1a39b28;th:0
 x-datadog-origin: ∂~,=;:
 x-datadog-tags: _dd.p.tid=%s,_dd.p.escaped=_=;: ,_dd.p.dm=-0
 bool(false)

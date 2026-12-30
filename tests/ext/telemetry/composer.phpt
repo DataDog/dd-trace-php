@@ -10,10 +10,13 @@ require __DIR__ . '/../includes/clear_skipif_telemetry.inc'
 --ENV--
 DD_TRACE_GENERATE_ROOT_SPAN=0
 DD_INSTRUMENTATION_TELEMETRY_ENABLED=1
+DD_TRACE_AGENT_TIMEOUT=200
+DD_TRACE_RETRY_INTERVAL=1
 --INI--
 datadog.trace.agent_url="file://{PWD}/composer-telemetry.out"
 --FILE--
 <?php
+require __DIR__ . '/../includes/telemetry_file.inc';
 
 DDTrace\start_span();
 
@@ -22,21 +25,17 @@ include __DIR__ . '/vendor/autoload.php';
 DDTrace\close_span();
 
 dd_trace_internal_fn("finalize_telemetry");
+$initial_deps = [];
 
 for ($i = 0; $i < 300; ++$i) {
     ("us" . "leep")(100000);
-    if (file_exists(__DIR__ . '/composer-telemetry.out')) {
-        foreach (file(__DIR__ . '/composer-telemetry.out') as $l) {
-            if ($l) {
-                $json = json_decode($l, true);
-                $batch = $json["request_type"] == "message-batch" ? $json["payload"] : [$json];
-                foreach ($batch as $json) {
-                    if ($json["request_type"] == "app-dependencies-loaded") {
-                        print_r($json["payload"]);
-                        break 3;
-                    }
-                }
-            }
+    foreach (read_telemetry_file(__DIR__ . '/composer-telemetry.out') as $json) {
+        if ($json["request_type"] == "app-started") {
+            $initial_deps = $json["payload"]["dependencies"] ?? [];
+        }
+        if ($json["request_type"] == "app-dependencies-loaded") {
+            print_r(array_merge($initial_deps, $json["payload"]["dependencies"]));
+            break 2;
         }
     }
 }
@@ -49,22 +48,22 @@ if ($i == 300) {
 Included
 Array
 (
-    [dependencies] => Array
+    [0] => Array
         (
-            [0] => Array
-                (
-                    [name] => datadog/dd-trace
-                    [version] => dev-master
-                )
-
-            [1] => Array
-                (
-                    [name] => ext-Core
-                    [version] => %s
-                )
-%a
+            [name] => datadog/dd-trace
+            [version] => dev-master
+            [hash] => 
+            [metadata] => 
         )
 
+    [1] => Array
+        (
+            [name] => ext-Core
+            [version] => %s
+            [hash] => 
+            [metadata] => 
+        )
+%a
 )
 --CLEAN--
 <?php

@@ -19,7 +19,6 @@
 ZEND_EXTERN_MODULE_GLOBALS(datadog);
 
 zend_long dd_composer_hook_id;
-ddog_QueueId dd_bgs_queued_id;
 
 const char *ddtrace_telemetry_redact_file(const char *file) {
 #ifdef _WIN32
@@ -48,7 +47,7 @@ void ddtrace_integration_error_telemetryf(ddog_Log source, const char *format, .
     va_copy(va2, va);
     int len = vsnprintf(buf, sizeof(buf), format, va2);
     va_end(va2);
-    if (len > (int)sizeof(buf)) {
+    if (len >= (int)sizeof(buf)) {
         char *msg = malloc(len + 1);
         len = vsnprintf(msg, len + 1, format, va);
         ddog_sidecar_telemetry_add_integration_log_buffer(source, buffer, (ddog_CharSlice){ .ptr = msg, .len = (uintptr_t)len });
@@ -64,7 +63,7 @@ static bool dd_check_for_composer_autoloader(zend_ulong invocation, zend_execute
 
     ddog_CharSlice composer_path = dd_zend_string_to_CharSlice(execute_data->func->op_array.filename);
     if (!DATADOG_G(sidecar) // if sidecar connection was broken, let's skip immediately
-        || ddtrace_detect_composer_installed_json(&DATADOG_G(sidecar), datadog_sidecar_instance_id, &DATADOG_G(sidecar_queue_id), composer_path)) {
+        || ddtrace_detect_composer_installed_json(&DATADOG_G(sidecar), composer_path)) {
         zai_hook_remove((zai_str)ZAI_STR_EMPTY, (zai_str)ZAI_STR_EMPTY, dd_composer_hook_id);
     }
     return true;
@@ -72,6 +71,60 @@ static bool dd_check_for_composer_autoloader(zend_ulong invocation, zend_execute
 
 void ddtrace_telemetry_first_init(void) {
     dd_composer_hook_id = zai_hook_install((zai_str)ZAI_STR_EMPTY, (zai_str)ZAI_STR_EMPTY, dd_check_for_composer_autoloader, NULL, ZAI_HOOK_AUX_UNUSED, 0);
+}
+
+void ddtrace_telemetry_count_ffe_rejection(ddog_FfeSubmissionStatus status) {
+    if (!get_global_DD_INSTRUMENTATION_TELEMETRY_ENABLED()) {
+        return;
+    }
+    switch (status) {
+        case DDOG_FFE_SUBMISSION_STATUS_UNAVAILABLE:
+            ++DDTRACE_G(ffe_submission_drops.unavailable);
+            break;
+        case DDOG_FFE_SUBMISSION_STATUS_WOULD_BLOCK:
+            // Shared load shedding, pending configuration, or socket pressure.
+            // Conversion already happened, so this is not pre_queue_overflow.
+            ++DDTRACE_G(ffe_submission_drops.queue_overflow);
+            break;
+        case DDOG_FFE_SUBMISSION_STATUS_INVALID_INPUT:
+            // Required metadata cannot be encoded; optional field loss is
+            // reported independently by the native sidecar, not as a row drop.
+            ++DDTRACE_G(ffe_submission_drops.serialization_error);
+            break;
+        case DDOG_FFE_SUBMISSION_STATUS_PAYLOAD_TOO_LARGE:
+            ++DDTRACE_G(ffe_submission_drops.payload_limit);
+            break;
+        default:
+            return;
+    }
+}
+
+static void ddtrace_telemetry_flush_ffe_rejections(ddog_SidecarActionsBuffer *buffer) {
+    struct {
+        uint64_t *count;
+        ddog_CharSlice tag;
+    } reasons[] = {
+        {&DDTRACE_G(ffe_submission_drops.unavailable), DDOG_CHARSLICE_C("reason:unavailable")},
+        {&DDTRACE_G(ffe_submission_drops.queue_overflow), DDOG_CHARSLICE_C("reason:queue_overflow")},
+        {&DDTRACE_G(ffe_submission_drops.serialization_error), DDOG_CHARSLICE_C("reason:serialization_error")},
+        {&DDTRACE_G(ffe_submission_drops.payload_limit), DDOG_CHARSLICE_C("reason:payload_limit")},
+    };
+    ddog_CharSlice metric = DDOG_CHARSLICE_C("flagevaluation.rows.dropped");
+    bool registered = false;
+    for (size_t i = 0; i < sizeof(reasons) / sizeof(reasons[0]); ++i) {
+        uint64_t count = *reasons[i].count;
+        if (!count) {
+            continue;
+        }
+        if (!registered) {
+            ddog_sidecar_telemetry_register_metric(&DATADOG_G(sidecar), metric, DDOG_METRIC_TYPE_COUNT, DDOG_METRIC_NAMESPACE_TRACERS);
+            registered = true;
+        }
+        // Ordinary telemetry is best-effort. Do not replay these losses on a
+        // second finalize, or duplicate the sidecar's later-stage drop counters.
+        *reasons[i].count = 0;
+        ddog_sidecar_telemetry_add_span_metric_point_buffer(buffer, metric, (double)count, reasons[i].tag);
+    }
 }
 
 void ddtrace_telemetry_finalize(void) {
@@ -108,11 +161,14 @@ void ddtrace_telemetry_finalize(void) {
     ddog_sidecar_telemetry_register_metric(&DATADOG_G(sidecar), DDOG_CHARSLICE_C("context_header_style.malformed"), DDOG_METRIC_TYPE_COUNT, DDOG_METRIC_NAMESPACE_TRACERS);
     ddog_sidecar_telemetry_add_span_metric_point_buffer(buffer, DDOG_CHARSLICE_C("context_header_style.malformed"), DDTRACE_G(baggage_malformed_count), DDOG_CHARSLICE_C("header_style:baggage"));
 
+    ddtrace_telemetry_flush_ffe_rejections(buffer);
+
     // Flush any accumulated BGS (background sender) metrics if enough time has passed.
     ddtrace_telemetry_flush_bgs_metrics_if_due(DATADOG_GLOBALS_PTR());
 }
 
 void ddtrace_telemetry_rinit(void) {
+    memset(&DDTRACE_G(ffe_submission_drops), 0, sizeof(DDTRACE_G(ffe_submission_drops)));
     zend_hash_init(&DDTRACE_G(telemetry_spans_created_per_integration), 8, unused, NULL, 0);
     DDTRACE_G(baggage_extract_count) = 0;
     DDTRACE_G(baggage_inject_count) = 0;
@@ -128,18 +184,9 @@ void ddtrace_telemetry_rshutdown(void) {
 }
 
 void ddtrace_telemetry_register_services(ddog_SidecarTransport **sidecar) {
-    if (!dd_bgs_queued_id) {
-        dd_bgs_queued_id = ddog_sidecar_queueId_generate();
-    }
-
     ddog_sidecar_telemetry_register_metric(sidecar, DDOG_CHARSLICE_C("trace_api.requests"), DDOG_METRIC_TYPE_COUNT, DDOG_METRIC_NAMESPACE_TRACERS);
     ddog_sidecar_telemetry_register_metric(sidecar, DDOG_CHARSLICE_C("trace_api.responses"), DDOG_METRIC_TYPE_COUNT, DDOG_METRIC_NAMESPACE_TRACERS);
     ddog_sidecar_telemetry_register_metric(sidecar, DDOG_CHARSLICE_C("trace_api.errors"), DDOG_METRIC_TYPE_COUNT, DDOG_METRIC_NAMESPACE_TRACERS);
-
-    // FIXME: it seems we must call "enqueue_actions" (even with an empty list of actions) for things to work properly
-    ddog_SidecarActionsBuffer *buffer = ddog_sidecar_telemetry_buffer_alloc();
-    datadog_ffi_try("Failed flushing background sender telemetry buffer",
-                    ddog_sidecar_telemetry_buffer_flush(sidecar, datadog_sidecar_instance_id, &dd_bgs_queued_id, buffer));
 }
 
 void ddtrace_telemetry_notify_integration(const char *name, size_t name_len) {
@@ -155,14 +202,12 @@ void ddtrace_telemetry_notify_integration_version(const char *name, size_t name_
 }
 
 void ddtrace_telemetry_inc_spans_created(ddtrace_span_data *span) {
-    zval *component = NULL;
-    if (Z_TYPE(span->property_meta) == IS_ARRAY) {
-        component = zend_hash_str_find(Z_ARRVAL(span->property_meta), ZEND_STRL("component"));
-    }
+    zval *component_prop = &span->property_component;
+    ZVAL_DEREF(component_prop);
 
     zend_string *integration = NULL;
-    if (component && Z_TYPE_P(component) == IS_STRING) {
-        integration = zend_string_copy(Z_STR_P(component));
+    if (Z_TYPE_P(component_prop) == IS_STRING && Z_STRLEN_P(component_prop) > 0) {
+        integration = zend_string_copy(Z_STR_P(component_prop));
     } else if (span->flags & DDTRACE_SPAN_FLAG_OPENTELEMETRY) {
         integration = zend_string_init(ZEND_STRL("otel"), 0);
     } else if (span->flags & DDTRACE_SPAN_FLAG_OPENTRACING) {
@@ -266,14 +311,21 @@ void ddtrace_telemetry_flush_bgs_metrics_if_due(zend_datadog_globals *datadog_gl
         ddog_sidecar_telemetry_add_span_metric_point_buffer(buffer, DDOG_CHARSLICE_C("trace_api.errors"), v, DDOG_CHARSLICE_C("type:status_code"));
     }
 
+    // The service/env pair is synthetic and fixed: these counters describe the sender, not the application being traced
     datadog_ffi_try("Failed flushing background sender metrics",
-                    ddog_sidecar_telemetry_buffer_flush(&datadog_globals->sidecar, datadog_sidecar_instance_id, &dd_bgs_queued_id, buffer));
+                    ddog_sidecar_telemetry_buffer_flush_for_service(&datadog_globals->sidecar,
+                                                                    DDOG_CHARSLICE_C("background_sender-php-service"),
+                                                                    DDOG_CHARSLICE_C("none"), buffer));
 }
 
-void ddtrace_telemetry_flush_bgs_metrics_final(zend_datadog_globals *datadog_globals) {
-    // Bypass the time gate so any remaining metrics are sent before the transport
-    // is dropped in GSHUTDOWN.  Setting last_flush_ns to 0 makes the time check in
-    // _if_due always pass; the CAS inside still prevents a concurrent double-flush.
+void ddtrace_telemetry_flush_bgs_metrics_final(void) {
+    if (!DATADOG_G(sidecar)) {
+        return;
+    }
+
+    // Bypass the time gate so any remaining metrics are sent while there is still a connection to
+    // send them on.  Setting last_flush_ns to 0 makes the time check in _if_due always pass; the
+    // CAS inside still prevents a concurrent double-flush.
     atomic_store(&bgs_metrics_last_flush_ns, 0);
-    ddtrace_telemetry_flush_bgs_metrics_if_due(datadog_globals);
+    ddtrace_telemetry_flush_bgs_metrics_if_due(DATADOG_GLOBALS_PTR());
 }

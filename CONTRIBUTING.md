@@ -28,17 +28,14 @@ The easiest way to get the development environment set up is to install [Docker]
 
 ### PHP linting
 
-The PHP tracer conforms to the [PSR-2 coding style guide](https://www.php-fig.org/psr/psr-2/). The code style is checked with [PHP_CodeSniffer](https://github.com/squizlabs/PHP_CodeSniffer) which can be invoked with the following command:
+CI runs a small PHPCS ruleset plus optional custom scripts over
+`src/`. It is not a PSR-12 / formatter gate.
 
 ```bash
-$ composer lint
+$ composer ci-lint
 ```
 
-To try to automatically fix the code style, you can run:
-
-```bash
-$ composer fix-lint
-```
+See [tooling/php-lint/README.md](tooling/php-lint/README.md).
 
 ### Testing
 
@@ -73,6 +70,10 @@ $ docker compose run --rm 8.2-bookworm bash
 $ docker compose run --rm 8.3-bookworm bash
 # For 8.4
 $ docker compose run --rm 8.4-bookworm bash
+# For 8.5
+$ docker compose run --rm 8.5-bookworm bash
+# For 8.6
+$ docker compose run --rm 8.6-bookworm bash
 ```
 
 > :memo: **Note:** To run the container in debug mode, pass `docker-compose` an environment variable: `DD_TRACE_DOCKER_DEBUG=1`, eg:
@@ -215,5 +216,5 @@ review the snapshot file to maintain the accuracy of the tests.
 There are a number of checks that are run automatically with [CircleCI](https://circleci.com/gh/DataDog/dd-trace-php/tree/master) when a PR is submitted. To ensure your PHP code changes pass the CircleCI checks, make sure to run all the same checks before submitting a PR.
 
 ```bash
-$ composer lint && test-all-<php-version>
+$ composer ci-lint && test-all-<php-version>
 ```

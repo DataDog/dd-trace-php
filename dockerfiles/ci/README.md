@@ -38,8 +38,9 @@ repo.
   (ddsign only ships for Linux/Mac), so they're signed by a separate `Windows
   sign` job that runs on Linux and looks up the pushed tag's digest with
   `docker buildx imagetools inspect` instead.
-* **Publish:** a `trigger` to the `DataDog/public-images` service mirrors the
-  internal image to Docker Hub. It has no dependency on the build (see below).
+* **Publish:** a `dd-pkg publish-image` call against artifact-gateway mirrors the
+  internal image to the public registries. It has no dependency on the build (see
+  below).
 
 ## Building via GitLab-CI
 
@@ -55,8 +56,11 @@ pipeline. Per OS it has two kinds of jobs:
    `ddsign`. Run the version(s) you need. Authentication to the internal
    registry is automatic via the runner's native credentials.
 2. **`<OS> publish`** (manual, a matrix with one instance per tag) — mirrors
-   `…:<tag>` from the internal registry to the public Docker Hub
-   (`datadog/dd-trace-ci`) via a downstream `public-images` pipeline.
+   `…:<tag>` from the internal registry to the `dd-trace-ci` repository on the
+   public registries, by calling `dd-pkg publish-image` against
+   artifact-gateway. A `public-images` pipeline still performs the copy, but you
+   no longer trigger or watch it: `dd-pkg` polls it and this job succeeds or
+   fails with it, so start troubleshooting from the job log.
 
 Windows has an extra manual job, **`Windows sign`** (a matrix with one
 instance per tag), since `Windows build` can't sign its own images (see
@@ -74,10 +78,15 @@ anything. It is up to you to ensure the image you publish actually exists in
 ### Adding or updating a PHP version
 
 * **Bump a patch / RC** (e.g. 8.5.7 → 8.5.8): in that OS's `docker-compose.yml`,
-  update the service's `phpTarGzUrl` and `phpSha256Hash`. The image tag is
-  major.minor, so the image just tracks the latest patch. (`tar xf` autodetects
-  compression, so a `.tar.gz`, `.tar.xz` or `.tar.bz2` URL all work — just use
-  the matching hash.)
+  update the service's `phpTarGzUrl` and `phpSha256Hash`. Bookworm, CentOS,
+  Packaging and Randomized tags carry the `.env` generation
+  (`*_NEXT_VERSION`), and the Alpine and Windows PHP tags do too
+  (`*_NEXT_SUFFIX`): bump it first so the rebuild lands on unused tags. The
+  Services tags and the Alpine/Windows base and tool images are rebuilt in
+  place. Builds overwrite without checking and every branch with this `.env`
+  builds into its NEXT, so pick one no other branch uses (e.g. CURRENT+2).
+  (`tar xf` autodetects compression, so a `.tar.gz`, `.tar.xz` or `.tar.bz2` URL
+  all work — just use the matching hash.)
 * **Add a new minor**: add a service to the compose file; for bookworm also add
   a `php-<minor>/Dockerfile` (copy the previous minor's and adjust the
   `COPY php-<minor>/...` paths). The generator picks the new service up

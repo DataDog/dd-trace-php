@@ -12,7 +12,8 @@
       {
         "implementation": "C",
         "type": "string",
-        "default": ""
+        "default": "",
+        "sensitive": true
       }
     ],
     "DD_API_SECURITY_ENABLED": [
@@ -34,6 +35,13 @@
         "implementation": "A",
         "type": "boolean",
         "default": "true"
+      }
+    ],
+    "DD_APPSEC_AGENTIC_ONBOARDING": [
+      {
+        "implementation": "A",
+        "type": "string",
+        "default": ""
       }
     ],
     "DD_APPSEC_AUTOMATED_USER_EVENTS_TRACKING_ENABLED": [
@@ -76,9 +84,9 @@
     ],
     "DD_APPSEC_HELPER_LOG_FILE": [
       {
-        "implementation": "A",
+        "implementation": "B",
         "type": "string",
-        "default": "/dev/null"
+        "default": "<sidecar log>"
       }
     ],
     "DD_APPSEC_HELPER_LOG_LEVEL": [
@@ -86,27 +94,6 @@
         "implementation": "A",
         "type": "string",
         "default": "info"
-      }
-    ],
-    "DD_APPSEC_HELPER_PATH": [
-      {
-        "implementation": "A",
-        "type": "string",
-        "default": "/opt/datadog-php/bin/libddappsec-helper.so"
-      }
-    ],
-    "DD_APPSEC_HELPER_RUNTIME_PATH": [
-      {
-        "implementation": "A",
-        "type": "string",
-        "default": "/tmp"
-      }
-    ],
-    "DD_APPSEC_HELPER_RUST_REDIRECTION": [
-      {
-        "implementation": "B",
-        "type": "boolean",
-        "default": "true"
       }
     ],
     "DD_APPSEC_HTTP_BLOCKED_TEMPLATE_HTML": [
@@ -177,6 +164,13 @@
         "implementation": "A",
         "type": "boolean",
         "default": "true"
+      }
+    ],
+    "DD_APPSEC_RAW_RESPONSE_BODY_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "false"
       }
     ],
     "DD_APPSEC_RULES": [
@@ -284,6 +278,13 @@
         "default": "true"
       }
     ],
+    "DD_DATA_STREAMS_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "false"
+      }
+    ],
     "DD_DBM_ALWAYS_APPEND_SQL_COMMENT": [
       {
         "implementation": "A",
@@ -303,6 +304,13 @@
         "implementation": "A",
         "type": "string",
         "default": "disabled"
+      }
+    ],
+    "DD_DBM_TRACE_PREPARED_STATEMENTS": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "false"
       }
     ],
     "DD_DISTRIBUTED_TRACING": [
@@ -333,6 +341,13 @@
         "default": "http://localhost:8125"
       }
     ],
+    "DD_DYNAMIC_INSTRUMENTATION_CAPTURE_TIMEOUT_MS": [
+      {
+        "implementation": "A",
+        "type": "int",
+        "default": "15"
+      }
+    ],
     "DD_DYNAMIC_INSTRUMENTATION_ENABLED": [
       {
         "implementation": "A",
@@ -358,6 +373,13 @@
       {
         "implementation": "C",
         "type": "array",
+        "default": ""
+      }
+    ],
+    "DD_ENTITY_ID": [
+      {
+        "implementation": "B",
+        "type": "string",
         "default": ""
       }
     ],
@@ -396,9 +418,73 @@
         "default": "false"
       }
     ],
+    "DD_EXPERIMENTAL_FLAGGING_PROVIDER_INITIALIZATION_TIMEOUT_MS": [
+      {
+        "implementation": "B",
+        "type": "int",
+        "default": "10000"
+      }
+    ],
+    "DD_EXPERIMENTAL_FLAGGING_PROVIDER_SPAN_ENRICHMENT_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "false"
+      }
+    ],
     "DD_EXPERIMENTAL_PROPAGATE_PROCESS_TAGS_ENABLED": [
       {
         "implementation": "B",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
+    "DD_FEATURE_FLAGS_CONFIGURATION_SOURCE": [
+      {
+        "implementation": "A",
+        "type": "string",
+        "default": "agentless"
+      }
+    ],
+    "DD_FEATURE_FLAGS_CONFIGURATION_SOURCE_AGENTLESS_BASE_URL": [
+      {
+        "implementation": "B",
+        "type": "string",
+        "default": "",
+        "sensitive": true
+      }
+    ],
+    "DD_FEATURE_FLAGS_CONFIGURATION_SOURCE_AGENTLESS_POLL_INTERVAL_SECONDS": [
+      {
+        "implementation": "A",
+        "type": "int",
+        "default": "30"
+      }
+    ],
+    "DD_FEATURE_FLAGS_CONFIGURATION_SOURCE_AGENTLESS_REQUEST_TIMEOUT_SECONDS": [
+      {
+        "implementation": "A",
+        "type": "int",
+        "default": "5"
+      }
+    ],
+    "DD_FEATURE_FLAGS_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
+    "DD_FEATURE_FLAGS_EXPOSURES_DATADOG_LOGGING_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
+    "DD_FLAGGING_EVALUATION_COUNTS_ENABLED": [
+      {
+        "implementation": "A",
         "type": "boolean",
         "default": "true"
       }
@@ -519,7 +605,10 @@
       {
         "implementation": "B",
         "type": "boolean",
-        "default": "true"
+        "default": "true",
+        "aliases": [
+          "DD_PROFILING_EXPERIMENTAL_ALLOCATION_ENABLED"
+        ]
       }
     ],
     "DD_PROFILING_ALLOCATION_SAMPLING_DISTANCE": [
@@ -531,9 +620,9 @@
     ],
     "DD_PROFILING_ENABLED": [
       {
-        "implementation": "D",
+        "implementation": "A",
         "type": "boolean",
-        "default": "true"
+        "default": "false"
       }
     ],
     "DD_PROFILING_ENDPOINT_COLLECTION_ENABLED": [
@@ -545,9 +634,12 @@
     ],
     "DD_PROFILING_EXCEPTION_ENABLED": [
       {
-        "implementation": "A",
+        "implementation": "C",
         "type": "boolean",
-        "default": "true"
+        "default": "true",
+        "aliases": [
+          "DD_PROFILING_EXPERIMENTAL_EXCEPTION_ENABLED"
+        ]
       }
     ],
     "DD_PROFILING_EXCEPTION_MESSAGE_ENABLED": [
@@ -561,7 +653,10 @@
       {
         "implementation": "A",
         "type": "int",
-        "default": "100"
+        "default": "100",
+        "aliases": [
+          "DD_PROFILING_EXPERIMENTAL_EXCEPTION_SAMPLING_DISTANCE"
+        ]
       }
     ],
     "DD_PROFILING_EXPERIMENTAL_CPU_TIME_ENABLED": [
@@ -575,6 +670,13 @@
       }
     ],
     "DD_PROFILING_EXPERIMENTAL_FEATURES_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "false"
+      }
+    ],
+    "DD_PROFILING_EXPERIMENTAL_HEAP_LIVE_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
@@ -606,7 +708,10 @@
       {
         "implementation": "A",
         "type": "boolean",
-        "default": "true"
+        "default": "true",
+        "aliases": [
+          "DD_PROFILING_EXPERIMENTAL_TIMELINE_ENABLED"
+        ]
       }
     ],
     "DD_PROFILING_WALLTIME_ENABLED": [
@@ -642,6 +747,13 @@
         "implementation": "C",
         "type": "map",
         "default": ""
+      }
+    ],
+    "DD_SITE": [
+      {
+        "implementation": "C",
+        "type": "string",
+        "default": "datadoghq.com"
       }
     ],
     "DD_SPAN_SAMPLING_RULES": [
@@ -749,6 +861,13 @@
         "default": "8126"
       }
     ],
+    "DD_TRACE_AGENT_PROTOCOL_VERSION": [
+      {
+        "implementation": "B",
+        "type": "string",
+        "default": "1.0"
+      }
+    ],
     "DD_TRACE_AGENT_RETRIES": [
       {
         "implementation": "A",
@@ -779,9 +898,9 @@
     ],
     "DD_TRACE_AGENT_TIMEOUT": [
       {
-        "implementation": "B",
+        "implementation": "C",
         "type": "int",
-        "default": "500"
+        "default": "3000"
       }
     ],
     "DD_TRACE_AGENT_URL": [
@@ -791,38 +910,11 @@
         "default": ""
       }
     ],
-    "DD_TRACE_AMQP_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_AMQP_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_AMQP_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_AMQP_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_AMQP_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_ANALYTICS_ENABLED": [
-      {
-        "implementation": "B",
-        "type": "boolean",
-        "default": "false"
       }
     ],
     "DD_TRACE_APPEND_TRACE_IDS_TO_LOGS": [
@@ -888,26 +980,6 @@
         "default": "2097152"
       }
     ],
-    "DD_TRACE_CAKEPHP_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_CAKEPHP_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_CAKEPHP_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_CAKEPHP_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_CAKEPHP_ENABLED": [
       {
         "implementation": "A",
@@ -936,51 +1008,11 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_CODEIGNITER_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_CODEIGNITER_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_CODEIGNITER_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_CODEIGNITER_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_CODEIGNITER_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_CURL_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_CURL_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_CURL_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_CURL_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_CURL_ENABLED": [
@@ -1018,26 +1050,6 @@
         "default": "-1"
       }
     ],
-    "DD_TRACE_DRUPAL_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_DRUPAL_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_DRUPAL_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_DRUPAL_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_DRUPAL_ENABLED": [
       {
         "implementation": "A",
@@ -1045,51 +1057,11 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_ELASTICSEARCH_ANALYTICS_ENABLED": [
-      {
-        "implementation": "B",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_ELASTICSEARCH_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_ELASTICSEARCH_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_ELASTICSEARCH_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_ELASTICSEARCH_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_ELOQUENT_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_ELOQUENT_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_ELOQUENT_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_ELOQUENT_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_ELOQUENT_ENABLED": [
@@ -1106,51 +1078,11 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_EXEC_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_EXEC_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_EXEC_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_EXEC_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_EXEC_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_FILESYSTEM_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_FILESYSTEM_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_FILESYSTEM_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_FILESYSTEM_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_FILESYSTEM_ENABLED": [
@@ -1195,26 +1127,6 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_FRANKENPHP_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_FRANKENPHP_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_FRANKENPHP_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_FRANKENPHP_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_FRANKENPHP_ENABLED": [
       {
         "implementation": "A",
@@ -1236,51 +1148,11 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_GOOGLESPANNER_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_GOOGLESPANNER_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_GOOGLESPANNER_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_GOOGLESPANNER_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_GOOGLESPANNER_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_GUZZLE_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_GUZZLE_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_GUZZLE_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_GUZZLE_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_GUZZLE_ENABLED": [
@@ -1316,26 +1188,6 @@
         "implementation": "A",
         "type": "int",
         "default": "100"
-      }
-    ],
-    "DD_TRACE_HTTPSTREAM_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_HTTPSTREAM_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_HTTPSTREAM_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_HTTPSTREAM_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_HTTPSTREAM_ENABLED": [
@@ -1394,26 +1246,6 @@
         "default": "false"
       }
     ],
-    "DD_TRACE_KAFKA_ANALYTICS_ENABLED": [
-      {
-        "implementation": "B",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_KAFKA_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_KAFKA_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_KAFKA_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_KAFKA_DISTRIBUTED_TRACING": [
       {
         "implementation": "A",
@@ -1428,26 +1260,6 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_LAMINAS_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_LAMINAS_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_LAMINAS_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_LAMINAS_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_LAMINAS_ENABLED": [
       {
         "implementation": "A",
@@ -1455,51 +1267,11 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_LARAVELQUEUE_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_LARAVELQUEUE_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_LARAVELQUEUE_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_LARAVELQUEUE_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_LARAVELQUEUE_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_LARAVEL_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_LARAVEL_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_LARAVEL_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_LARAVEL_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_LARAVEL_ENABLED": [
@@ -1514,26 +1286,6 @@
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_LOGS_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_LOGS_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_LOGS_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_LOGS_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_LOGS_ENABLED": [
@@ -1560,51 +1312,11 @@
         "default": "error"
       }
     ],
-    "DD_TRACE_LUMEN_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_LUMEN_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_LUMEN_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_LUMEN_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_LUMEN_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_MAGENTO_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_MAGENTO_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_MAGENTO_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_MAGENTO_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_MAGENTO_ENABLED": [
@@ -1628,26 +1340,6 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_MEMCACHED_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_MEMCACHED_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_MEMCACHED_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_MEMCACHED_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_MEMCACHED_ENABLED": [
       {
         "implementation": "A",
@@ -1660,26 +1352,6 @@
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_MEMCACHE_ANALYTICS_ENABLED": [
-      {
-        "implementation": "B",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_MEMCACHE_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_MEMCACHE_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_MEMCACHE_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_MEMCACHE_ENABLED": [
@@ -1696,26 +1368,6 @@
         "default": ""
       }
     ],
-    "DD_TRACE_MONGODB_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_MONGODB_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_MONGODB_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_MONGODB_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_MONGODB_ENABLED": [
       {
         "implementation": "A",
@@ -1730,26 +1382,6 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_MONGO_ANALYTICS_ENABLED": [
-      {
-        "implementation": "B",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_MONGO_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_MONGO_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_MONGO_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_MONGO_ENABLED": [
       {
         "implementation": "A",
@@ -1757,51 +1389,11 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_MYSQLI_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_MYSQLI_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_MYSQLI_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_MYSQLI_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_MYSQLI_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_NETTE_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_NETTE_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_NETTE_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_NETTE_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_NETTE_ENABLED": [
@@ -1813,9 +1405,9 @@
     ],
     "DD_TRACE_OBFUSCATION_QUERY_STRING_REGEXP": [
       {
-        "implementation": "E",
+        "implementation": "G",
         "type": "string",
-        "default": "(?i)(?:(?:\"|%22)?)(?:(?:old[-_]?|new[-_]?)?p(?:ass)?w(?:or)?d(?:1|2)?|pass(?:[-_]?phrase)?|secret|(?:api[-_]?|private[-_]?|public[-_]?|access[-_]?|secret[-_]?|app(?:lication)?[-_]?)key(?:[-_]?id)?|token|consumer[-_]?(?:id|key|secret)|sign(?:ed|ature)?|auth(?:entication|orization)?)(?:(?:\\s|%20)*(?:=|%3D)[^&]+|(?:\"|%22)(?:\\s|%20)*(?::|%3A)(?:\\s|%20)*(?:\"|%22)(?:%2[^2]|%[^2]|[^\"%])+(?:\"|%22))|(?:bearer(?:\\s|%20)+[a-z0-9._\\-]+|token(?::|%3A)[a-z0-9]{13}|gh[opsu]_[0-9a-zA-Z]{36}|ey[I-L](?:[\\w=-]|%3D)+\\.ey[I-L](?:[\\w=-]|%3D)+(?:\\.(?:[\\w.+/=-]|%3D|%2F|%2B)+)?|-{5}BEGIN(?:[a-z\\s]|%20)+PRIVATE(?:\\s|%20)KEY-{5}[^\\-]+-{5}END(?:[a-z\\s]|%20)+PRIVATE(?:\\s|%20)KEY(?:-{5})?(?:\\n|%0A)?|(?:ssh-(?:rsa|dss)|ecdsa-[a-z0-9]+-[a-z0-9]+)(?:\\s|%20|%09)+(?:[a-z0-9/.+]|%2F|%5C|%2B){100,}(?:=|%3D)*(?:(?:\\s|%20|%09)+[a-z0-9._-]+)?)"
+        "default": "(?i)(?:(?:\"|%22)?)(?:(?:old[-_]?|new[-_]?)?p(?:ass)?w(?:or)?d(?:1|2)?|pass(?:[-_]?phrase)?|secret|(?:api[-_]?|private[-_]?|public[-_]?|access[-_]?|secret[-_]?|app(?:lication)?[-_]?)key(?:[-_]?id)?|token|consumer[-_]?(?:id|key|secret)|sign(?:ed|ature)?|auth(?:entication|orization)?)(?:(?:\\s|%20)*(?:=|%3D)[^&]+|(?:\"|%22)(?:\\s|%20)*(?::|%3A)(?:\\s|%20)*(?:\"|%22)(?:%2[^2]|%[^2]|[^\"%])+(?:\"|%22))|(?:bearer(?:\\s|%20)+[a-z0-9._\\-]+|token(?::|%3A)[a-z0-9]{13}|gh[opsu]_[0-9a-zA-Z]{36}|(^|[^\\w%-]|%[0-9a-f]{2})ey[I-L][\\w-]+(?:=|%3D)*\\.ey[I-L][\\w-]+(?:=|%3D)*(?:\\.(?:[\\w.+/=-]|%3D|%2F|%2B)+)?|-{5}BEGIN(?:[a-z\\s]|%20)+PRIVATE(?:\\s|%20)KEY-{5}[^\\-]+-{5}END(?:[a-z\\s]|%20)+PRIVATE(?:\\s|%20)KEY(?:-{5})?(?:\\n|%0A)?|(?:ssh-(?:rsa|dss)|ecdsa-[a-z0-9]+-[a-z0-9]+)(?:\\s|%20|%09)+(?:[a-z0-9/.+]|%2F|%5C|%2B){100,}(?:=|%3D)*(?:(?:\\s|%20|%09)+[a-z0-9._-]+)?)"
       }
     ],
     "DD_TRACE_ONCE_LOGS": [
@@ -1823,26 +1415,6 @@
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_OPENAI_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_OPENAI_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_OPENAI_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_OPENAI_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_OPENAI_ENABLED": [
@@ -1859,51 +1431,11 @@
         "default": "false"
       }
     ],
-    "DD_TRACE_PCNTL_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_PCNTL_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_PCNTL_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_PCNTL_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_PCNTL_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_PDO_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_PDO_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_PDO_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_PDO_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_PDO_ENABLED": [
@@ -1927,51 +1459,11 @@
         "default": ""
       }
     ],
-    "DD_TRACE_PHPREDIS_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_PHPREDIS_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_PHPREDIS_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_PHPREDIS_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_PHPREDIS_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_PREDIS_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_PREDIS_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_PREDIS_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_PREDIS_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_PREDIS_ENABLED": [
@@ -1995,6 +1487,13 @@
         "default": "false"
       }
     ],
+    "DD_TRACE_PROPAGATION_BEHAVIOR_EXTRACT": [
+      {
+        "implementation": "B",
+        "type": "string",
+        "default": "continue"
+      }
+    ],
     "DD_TRACE_PROPAGATION_STYLE": [
       {
         "implementation": "D",
@@ -2016,51 +1515,11 @@
         "default": "datadog,tracecontext,baggage"
       }
     ],
-    "DD_TRACE_PSR18_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_PSR18_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_PSR18_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_PSR18_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_PSR18_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_RATCHET_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_RATCHET_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_RATCHET_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_RATCHET_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_RATCHET_ENABLED": [
@@ -2175,26 +1634,6 @@
         "default": "100"
       }
     ],
-    "DD_TRACE_ROADRUNNER_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_ROADRUNNER_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_ROADRUNNER_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_ROADRUNNER_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_ROADRUNNER_ENABLED": [
       {
         "implementation": "A",
@@ -2260,29 +1699,9 @@
     ],
     "DD_TRACE_SIDECAR_TRACE_SENDER": [
       {
-        "implementation": "A",
+        "implementation": "B",
         "type": "boolean",
-        "default": "false"
-      }
-    ],
-    "DD_TRACE_SLIM_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_SLIM_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_SLIM_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_SLIM_ANALYTICS_SAMPLE_RATE"
-        ]
+        "default": "true"
       }
     ],
     "DD_TRACE_SLIM_ENABLED": [
@@ -2306,26 +1725,6 @@
         "default": "1000"
       }
     ],
-    "DD_TRACE_SQLSRV_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_SQLSRV_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_SQLSRV_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_SQLSRV_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_SQLSRV_ENABLED": [
       {
         "implementation": "A",
@@ -2340,31 +1739,25 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_STATS_COMPUTATION_ENABLED": [
+    "DD_TRACE_STATS_ADDITIONAL_TAGS": [
+      {
+        "implementation": "C",
+        "type": "array",
+        "default": ""
+      }
+    ],
+    "DD_TRACE_STATS_ADDITIONAL_TAGS_CARDINALITY_LIMIT": [
       {
         "implementation": "A",
-        "type": "boolean",
-        "default": "false"
+        "type": "int",
+        "default": "100"
       }
     ],
-    "DD_TRACE_STRIPE_ANALYTICS_ENABLED": [
+    "DD_TRACE_STATS_COMPUTATION_ENABLED": [
       {
         "implementation": "B",
         "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_STRIPE_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_STRIPE_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "B",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_STRIPE_ANALYTICS_SAMPLE_RATE"
-        ]
+        "default": "true"
       }
     ],
     "DD_TRACE_STRIPE_ENABLED": [
@@ -2374,26 +1767,6 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_SWOOLE_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_SWOOLE_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_SWOOLE_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_SWOOLE_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_SWOOLE_ENABLED": [
       {
         "implementation": "A",
@@ -2401,51 +1774,11 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_SYMFONYMESSENGER_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_SYMFONYMESSENGER_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_SYMFONYMESSENGER_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_SYMFONYMESSENGER_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_SYMFONYMESSENGER_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_SYMFONY_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_SYMFONY_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_SYMFONY_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_SYMFONY_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_SYMFONY_ENABLED": [
@@ -2490,13 +1823,6 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_WARN_LEGACY_DD_TRACE": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "true"
-      }
-    ],
     "DD_TRACE_WEBSOCKET_MESSAGES_ENABLED": [
       {
         "implementation": "A",
@@ -2518,26 +1844,6 @@
         "default": "true"
       }
     ],
-    "DD_TRACE_WEB_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_WEB_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_WEB_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_WEB_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_WEB_ENABLED": [
       {
         "implementation": "A",
@@ -2550,26 +1856,6 @@
         "implementation": "A",
         "type": "array",
         "default": ""
-      }
-    ],
-    "DD_TRACE_WORDPRESS_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_WORDPRESS_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_WORDPRESS_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_WORDPRESS_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_WORDPRESS_CALLBACKS": [
@@ -2593,51 +1879,11 @@
         "default": "512"
       }
     ],
-    "DD_TRACE_YII_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_YII_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_YII_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_YII_ANALYTICS_SAMPLE_RATE"
-        ]
-      }
-    ],
     "DD_TRACE_YII_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "true"
-      }
-    ],
-    "DD_TRACE_ZENDFRAMEWORK_ANALYTICS_ENABLED": [
-      {
-        "implementation": "A",
-        "type": "boolean",
-        "default": "false",
-        "aliases": [
-          "DD_ZENDFRAMEWORK_ANALYTICS_ENABLED"
-        ]
-      }
-    ],
-    "DD_TRACE_ZENDFRAMEWORK_ANALYTICS_SAMPLE_RATE": [
-      {
-        "implementation": "A",
-        "type": "decimal",
-        "default": "1.0",
-        "aliases": [
-          "DD_ZENDFRAMEWORK_ANALYTICS_SAMPLE_RATE"
-        ]
       }
     ],
     "DD_TRACE_ZENDFRAMEWORK_ENABLED": [
@@ -2693,7 +1939,8 @@
       {
         "implementation": "A",
         "type": "map",
-        "default": ""
+        "default": "",
+        "sensitive": true
       }
     ],
     "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": [
@@ -2707,7 +1954,8 @@
       {
         "implementation": "B",
         "type": "map",
-        "default": null
+        "default": null,
+        "sensitive": true
       }
     ],
     "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": [
@@ -2735,7 +1983,8 @@
       {
         "implementation": "A",
         "type": "map",
-        "default": null
+        "default": null,
+        "sensitive": true
       }
     ],
     "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL": [

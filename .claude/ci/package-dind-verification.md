@@ -20,7 +20,7 @@ Docker-in-Docker runners because they spin up containers internally.
 | CI Job | Image | What it does |
 |--------|-------|--------------|
 | `framework test: [{suite}]` | `docker:29.4.0-noble` | Spins up a framework-specific Docker Compose stack and runs the framework's own test suite with ddtrace installed |
-| `installer tests` | `docker:29.4.0-noble` | Runs `make -C dockerfiles/verify_packages test_installer`; verifies `datadog-setup.php` installer works on both amd64 and arm64 packages |
+| `installer tests` | `docker:29.4.0-noble` | Runs `make -C dockerfiles/verify_packages -j 8 --output-sync=target test_installer`; verifies `datadog-setup.php` installer works on both amd64 and arm64 packages |
 | `randomized tests: [amd64, {no-asan,asan}, {1..5}]` | `docker:29.4.0-noble` | Generates random PHP scenarios and runs them with ddtrace for 1m30s each; checks for crashes and unexpected behavior |
 
 Runner: `docker-in-docker:amd64`
@@ -42,7 +42,7 @@ The `_no_ddtrace` variants run without ddtrace loaded, serving as a baseline to
 confirm the framework itself is not broken.
 
 **Upstream artifacts needed:**
-- `package extension: [amd64, x86_64-unknown-linux-gnu]`
+- `package extension (installers): [amd64, x86_64-unknown-linux-gnu]`
 
 ### installer tests
 
@@ -50,8 +50,8 @@ Verifies that `datadog-setup.php` can correctly install the extension from the
 built packages. Tests both amd64 and arm64 packages.
 
 **Upstream artifacts needed:**
-- `package extension: [amd64, x86_64-unknown-linux-gnu]`
-- `package extension: [arm64, aarch64-unknown-linux-gnu]`
+- `package extension (bundles): [amd64, x86_64-unknown-linux-gnu]`
+- `package extension (bundles): [arm64, aarch64-unknown-linux-gnu]`
 - `datadog-setup.php`
 
 ### randomized tests
@@ -65,8 +65,8 @@ The no-asan variant uses the regular glibc package; the asan variant uses the
 ASAN-instrumented package to catch memory errors.
 
 **Upstream artifacts needed:**
-- `package extension: [amd64, x86_64-unknown-linux-gnu]` (no-asan) or `package
-  extension asan` (asan variant)
+- `package extension (bundles): [amd64, x86_64-unknown-linux-gnu]` (no-asan) or
+  `package extension asan` (asan variant)
 
 ## Reproducing Locally
 
@@ -74,7 +74,8 @@ All DinD verification jobs need packaged artifacts from upstream
 compile/package jobs. Two ways to obtain them:
 
 - **From CI:** use `tooling/bin/download-artifacts` (e.g., `--preset
-  extension-amd64-gnu`, `--preset extension-asan`, `--preset datadog-setup`).
+  extension-amd64-gnu-installers`, `--preset extension-amd64-gnu-bundles`,
+  `--preset extension-asan`, `--preset datadog-setup`).
   See "Downloading artifacts" in [index.md](index.md).
 - **Build locally:** see the ".deb from source" section below.
 
@@ -84,30 +85,33 @@ The framework tests need a `.deb` containing `.so` variants for the PHP
 version(s) used by the test containers. The wordpress test uses PHP 7.0 (API
 20151012).
 
-`build-tracing.sh` produces both `.a` archives and standalone `.so` files. For
-local builds, the standalone `.so` files can be used directly — no separate
-sidecar build or link step needed. See also
-[compile-artifacts.md](compile-artifacts.md) and
-[packaging-oci.md](packaging-oci.md).
+Use self-contained `extensions_*` binaries, not the slim `standalone_*`
+DSOs that require the SSI common-runtime preload. The following amd64
+fixture builds PHP 7.0 NTS only; it is not a complete release bundle. For
+PHP 7.1+, use the combined release recipe in
+[building-locally.md](building-locally.md#for-release--packaging--system-tests-centos-7).
 
-**Step 1 — Compile tracing extension for PHP 7.0 (~49s):**
+**Step 1 — Compile the PHP 7.0 NTS self-contained extension:**
 
 ```bash
 cd ~/repos/dd-trace-php
-git submodule update --init libdatadog
+git submodule update --init --recursive
 
 .claude/ci/dockerh --cache compile-tracing-7.0-gnu \
     --overlayfs --root \
     datadog/dd-trace-ci:php-7.0_centos-7 \
-    -e CI_COMMIT_SHA=$(git rev-parse HEAD) \
-    -e CI_COMMIT_BRANCH=local-build \
-    -- bash -c \
-    'PHP_VERSION=7.0 bash .gitlab/build-tracing.sh'
+    -- bash -c '
+      set -e
+      switch-php 7.0
+      make -s xlang-lto
+      mkdir -p extensions_x86_64
+      cp tmp/release-variants/x86_64/php-7.0/nts/combined/ddtrace.so \
+         extensions_x86_64/ddtrace-20151012.so
+    '
 ```
 
-Produces `.a` archives in `extensions_x86_64/` and standalone `.so` files in
-`standalone_x86_64/`, both in overlayfs volume `dd-ci-compile-tracing-7.0-gnu`.
-Repeat with different `PHP_VERSION` and `--cache` for other versions.
+The output is in overlayfs volume `dd-ci-compile-tracing-7.0-gnu`.
+PHP 7.0 stays tracer-only despite the internal `combined/` output name.
 
 **Step 2 — Package into .deb (~5s):**
 
@@ -117,7 +121,9 @@ Repeat with different `PHP_VERSION` and `--cache` for other versions.
     datadog/dd-trace-ci:php-8.1_centos-7 \
     -v dd-ci-compile-tracing-7.0-gnu:/cache-tracing:ro \
     -- bash -c '
-      cp /cache-tracing/upper/standalone_x86_64/*.so \
+      set -e
+      mkdir -p extensions_x86_64
+      cp /cache-tracing/upper/extensions_x86_64/*.so \
          extensions_x86_64/
       make .deb.x86_64
     '
@@ -155,7 +161,7 @@ The `dockerfiles/frameworks/Makefile` has two modes:
 make -f dockerfiles/frameworks/Makefile wordpress
 
 # Test with your own build:
-tooling/bin/download-artifacts --preset extension-amd64-gnu
+tooling/bin/download-artifacts --preset extension-amd64-gnu-installers
 mkdir -p build/packages
 cp packages/datadog-php-tracer_*.deb build/packages/
 CI=true make -f dockerfiles/frameworks/Makefile wordpress
@@ -204,7 +210,7 @@ docker-compose \
 ### installer tests
 
 The installer tests (`make -C dockerfiles/verify_packages test_installer`) run
-~39 test scripts. Each spins up a Docker container, runs
+~44 test scripts, 8 at a time in CI. Each spins up a Docker container, runs
 `php ./build/packages/datadog-setup.php --php-bin php`, and verifies the
 installed extension version matches `cat VERSION`.
 
@@ -235,14 +241,15 @@ The key pieces that must all agree:
 **Option A -- From CI artifacts:**
 
 ```bash
-tooling/bin/download-artifacts --preset extension-amd64-gnu \
+tooling/bin/download-artifacts --preset extension-amd64-gnu-bundles \
   -o /tmp/ci-artifacts-gnu
 tooling/bin/download-artifacts --preset extension-amd64-musl \
   -o /tmp/ci-artifacts-musl
 ```
 
-The combined tarballs are the large files (~900MB gnu, ~700MB musl) whose
-names do NOT contain a PHP API number.
+Use the per-architecture bundles whose names do NOT contain a PHP API
+number (`dd-library-php-<version>-x86_64-linux-{gnu,musl}.tar.gz`). These
+contain all packaged PHP ABIs; per-API tarballs are not a replacement.
 
 **Option B -- From local builds:**
 
@@ -256,10 +263,13 @@ TRIPLET=x86_64-alpine-linux-musl \
   bash tooling/bin/generate-final-artifact.sh "$(cat VERSION)" build/packages .
 ```
 
-The script needs compiled extensions in `extensions_x86_64/`,
-`datadog-profiling/`, `appsec_x86_64/`, and `src/`. If built via
-`dockerh --overlayfs`, extract from volumes first (see
-[compile-artifacts.md](compile-artifacts.md)).
+Run from the repository root. The script needs self-contained extensions
+in `extensions_x86_64/` (combined tracer+profiling for PHP 7.1+, tracer-only
+for PHP 7.0), `appsec_x86_64/`, `src/`, AppSec rules, and profiling licenses.
+It does not consume `ssi_*` or a separate profiler tree. If built via
+`dockerh --overlayfs`, extract from volumes first. See
+[building-locally.md](building-locally.md#release-package-assembly) for
+the complete input matrix and filenames.
 
 ##### Step 2: Determine the version
 
@@ -381,9 +391,14 @@ kill %1  # stop HTTP server
   even on an amd64 runner, because `datadog-setup.php` is tested for its
   ability to select the correct package.
 
+- **`installer tests` sets `DOCKER_LOOPBACK_SIZE: 50G`.** Images and test
+  containers live on the DinD loopback, which defaults to 20G. With `-j 8`,
+  overlapping full-bundle extractions fill 20G (a 50G run wrote ~31G); serial
+  runs used ~11.5G.
+
 - **`installer tests` VERSION mismatch.** The installer compares the installed
   extension version against `VERSION`. CI runs `append-build-id.sh` which bumps
-  it (e.g. `1.17.0` -> `1.18.0+<sha>`). Without this step, tests fail with
+  it (e.g. `1.17.0` -> `1.18.0+dev.<sha>`). Without this step, tests fail with
   "Wrong ddtrace version".
 
 - **`installer tests` downloads from S3 by default.** In CI,

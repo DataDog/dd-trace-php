@@ -12,6 +12,8 @@ DD_TRACE_GENERATE_ROOT_SPAN=0
 DD_INSTRUMENTATION_TELEMETRY_ENABLED=1
 DD_TELEMETRY_LOG_COLLECTION_ENABLED=1
 DD_TRACE_LOG_LEVEL=warn
+DD_TRACE_AGENT_TIMEOUT=200
+DD_TRACE_RETRY_INTERVAL=1
 --INI--
 datadog.trace.agent_url="file://{PWD}/integration-runtime-error-telemetry.out"
 --FILE--
@@ -35,23 +37,16 @@ foo();
 
 dd_trace_internal_fn("finalize_telemetry");
 
+require __DIR__ . '/../includes/telemetry_file.inc';
 for ($i = 0; $i < 300; ++$i) {
     ("us" . "leep")(100000);
-    if (file_exists(__DIR__ . '/integration-runtime-error-telemetry.out')) {
-        foreach (file(__DIR__ . '/integration-runtime-error-telemetry.out') as $l) {
-            if ($l) {
-                $json = json_decode($l, true);
-                $batch = $json["request_type"] == "message-batch" ? $json["payload"] : [$json];
-                foreach ($batch as $json) {
-                    if ($json["request_type"] == "logs") {
-                        $logs = $json['payload']['logs'];
-                        ksort($logs);
-                        var_dump(array_values($logs));
+    foreach (read_telemetry_file(__DIR__ . '/integration-runtime-error-telemetry.out') as $json) {
+        if ($json["request_type"] == "logs") {
+            $logs = $json['payload']['logs'];
+            ksort($logs);
+            var_dump(array_values($logs));
 
-                        break 3;
-                    }
-                }
-            }
+            break 2;
         }
     }
     if ($i == 300) {

@@ -17,16 +17,22 @@ require __DIR__ . '/../includes/clear_skipif_telemetry.inc'
 DD_TRACE_GENERATE_ROOT_SPAN=0
 DD_TRACE_AUTOFINISH_SPANS=1
 DD_INSTRUMENTATION_TELEMETRY_ENABLED=1
-DD_AGENT_HOST=
+DD_AGENT_HOST=127.0.0.2
+DD_SITE=datadoghq.eu
+DD_TRACE_AGENT_PORT=3
 DD_AUTOLOAD_NO_COMPILE=
-DD_TRACE_RETRY_INTERVAL=
+DD_ENTITY_ID=
+DD_TRACE_AGENT_TIMEOUT=200
+DD_TRACE_RETRY_INTERVAL=1
 DD_TRACE_GIT_METADATA_ENABLED=0
 DD_TRACE_IGNORE_AGENT_SAMPLING_RATES=1
 DD_EXPERIMENTAL_PROPAGATE_PROCESS_TAGS_ENABLED=0
+DD_TRACE_RATE_LIMIT=1000000
 --INI--
 datadog.trace.agent_url="file://{PWD}/config-telemetry.out"
 --FILE--
 <?php
+require __DIR__ . '/../includes/telemetry_file.inc';
 
 DDTrace\start_span();
 
@@ -40,27 +46,19 @@ dd_trace_internal_fn("finalize_telemetry");
 
 for ($i = 0; $i < 300; ++$i) {
     ("us" . "leep")(100000);
-    if (file_exists(__DIR__ . '/config-telemetry.out')) {
-        foreach (file(__DIR__ . '/config-telemetry.out') as $l) {
-            if ($l) {
-                $json = json_decode($l, true);
-                $batch = $json["request_type"] == "message-batch" ? $json["payload"] : [$json];
-                foreach ($batch as $json) {
-                    if ($json["request_type"] == "app-client-configuration-change") {
-                        $cfg = $json["payload"]["configuration"];
-                        print_r(array_values(array_filter($cfg, function ($c) {
-                            return $c["origin"] == "env_var" && $c["name"] != "DD_TRACE_SOURCES_PATH" && $c["name"] != "DD_TRACE_SIDECAR_TRACE_SENDER";
-                        })));
-                        var_dump(count(array_filter($cfg, function ($c) {
-                            return $c["origin"] == "default";
-                        })) > 100); // all the configs, no point in asserting them all here
-                        var_dump(count(array_filter($cfg, function ($c) {
-                            return $c["origin"] != "default" && $c["origin"] != "env_var";
-                        }))); // all other configs
-                        break 3;
-                    }
-                }
-            }
+    foreach (read_telemetry_file(__DIR__ . '/config-telemetry.out') as $json) {
+        if ($json["request_type"] == "app-client-configuration-change") {
+            $cfg = $json["payload"]["configuration"];
+            print_r(array_values(array_filter($cfg, function ($c) {
+                return $c["origin"] == "env_var" && $c["name"] != "DD_TRACE_SOURCES_PATH" && $c["name"] != "DD_TRACE_SIDECAR_TRACE_SENDER" && $c["name"] != "DD_TRACE_AGENT_TIMEOUT" && $c["name"] != "DD_TRACE_RETRY_INTERVAL";
+            })));
+            var_dump(count(array_filter($cfg, function ($c) {
+                return $c["origin"] == "default";
+            })) > 100); // all the configs, no point in asserting them all here
+            var_dump(count(array_filter($cfg, function ($c) {
+                return $c["origin"] != "default" && $c["origin"] != "env_var";
+            }))); // all other configs
+            break 2;
         }
     }
 }
@@ -84,8 +82,8 @@ Array
 
     [1] => Array
         (
-            [name] => DD_INSTRUMENTATION_TELEMETRY_ENABLED
-            [value] => 1
+            [name] => DD_AGENT_HOST
+            [value] => 127.0.0.2
             [origin] => env_var
             [config_id] => 
             [seq_id] => 
@@ -93,17 +91,17 @@ Array
 
     [2] => Array
         (
-            [name] => DD_TRACE_GIT_METADATA_ENABLED
-            [value] => 0
+            [name] => DD_SITE
+            [value] => datadoghq.eu
             [origin] => env_var
-            [config_id] => 
-            [seq_id] => 
+            [config_id] =>%w
+            [seq_id] =>%w
         )
 
     [3] => Array
         (
-            [name] => DD_EXPERIMENTAL_PROPAGATE_PROCESS_TAGS_ENABLED
-            [value] => 0
+            [name] => DD_TRACE_AGENT_PORT
+            [value] => 3
             [origin] => env_var
             [config_id] => 
             [seq_id] => 
@@ -111,7 +109,7 @@ Array
 
     [4] => Array
         (
-            [name] => DD_TRACE_IGNORE_AGENT_SAMPLING_RATES
+            [name] => DD_INSTRUMENTATION_TELEMETRY_ENABLED
             [value] => 1
             [origin] => env_var
             [config_id] => 
@@ -120,7 +118,7 @@ Array
 
     [5] => Array
         (
-            [name] => DD_TRACE_GENERATE_ROOT_SPAN
+            [name] => DD_TRACE_GIT_METADATA_ENABLED
             [value] => 0
             [origin] => env_var
             [config_id] => 
@@ -128,6 +126,42 @@ Array
         )
 
     [6] => Array
+        (
+            [name] => DD_EXPERIMENTAL_PROPAGATE_PROCESS_TAGS_ENABLED
+            [value] => 0
+            [origin] => env_var
+            [config_id] => 
+            [seq_id] => 
+        )
+
+    [7] => Array
+        (
+            [name] => DD_TRACE_RATE_LIMIT
+            [value] => 1000000
+            [origin] => env_var
+            [config_id] => 
+            [seq_id] => 
+        )
+
+    [8] => Array
+        (
+            [name] => DD_TRACE_IGNORE_AGENT_SAMPLING_RATES
+            [value] => 1
+            [origin] => env_var
+            [config_id] => 
+            [seq_id] => 
+        )
+
+    [9] => Array
+        (
+            [name] => DD_TRACE_GENERATE_ROOT_SPAN
+            [value] => 0
+            [origin] => env_var
+            [config_id] => 
+            [seq_id] => 
+        )
+
+    [10] => Array
         (
             [name] => ssi_forced_injection_enabled
             [value] => False

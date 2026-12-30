@@ -1,4 +1,7 @@
 #include <SAPI.h>
+#if PHP_VERSION_ID >= 80600
+#include <Zend/zend_compile.h>
+#endif
 #include <Zend/zend_extensions.h>
 #include <Zend/zend_exceptions.h>
 #include <Zend/zend_types.h>
@@ -38,10 +41,12 @@
 // Used to communicate strings from C -> Rust.
 #include <zai_string/string.h>
 
+#if PHP_VERSION_ID < 80600
 /* C11 allows a duplicate typedef provided they are the same, so this should be
  * fine as long as we compile with C11 or higher.
  */
 typedef ZEND_RESULT_CODE zend_result;
+#endif
 
 /**
  * Returns macro expansion of ZEND_EXTENSION_BUILD_ID, which bindgen cannot
@@ -61,9 +66,7 @@ const char *datadog_module_build_id(void);
 sapi_request_info datadog_sapi_globals_request_info();
 
 /**
- * Lookup module by name in the module registry. Returns NULL if not found.
- * This is meant to be called from Rust, so it uses uintptr_t, not size_t, for
- * the length for convenience.
+ * Lookup a module in the registry. Returns NULL if it is not loaded.
  */
 zend_module_entry *datadog_get_module_entry(const char *str, uintptr_t len);
 
@@ -71,6 +74,14 @@ zend_module_entry *datadog_get_module_entry(const char *str, uintptr_t len);
  * Fetches the VM interrupt address of the calling PHP thread.
  */
 void *datadog_php_profiling_vm_interrupt_addr(void);
+
+/** Visits each string key/value in a decoded map configuration. */
+typedef bool (*ddog_php_prof_config_map_visitor)(void *context,
+                                                 const char *key, size_t key_len,
+                                                 const char *value, size_t value_len);
+bool ddog_php_prof_config_visit_map(uint16_t config_id, bool memoized,
+                                    void *context,
+                                    ddog_php_prof_config_map_visitor visitor);
 
 /**
  * For Code Hotspots, we need the tracer's local root span id and the current
@@ -83,22 +94,22 @@ typedef struct ddtrace_profiling_context_s {
 } ddtrace_profiling_context;
 
 /**
- * A pointer to the tracer's ddtrace_get_profiling_context function if it was
- * found, otherwise points to a function which just returns {0, 0}.
+ * Context providers used by profiler code. Combined builds install direct
+ * tracer/common providers during Zend startup; standalone builds retain the
+ * no-op providers.
  */
 extern ddtrace_profiling_context (*datadog_php_profiling_get_profiling_context)(void);
-
-/**
- * A pointer to the tracer's ddtrace_get_process_tags_serialized function if it
- * was found, otherwise points to a function which just returns NULL;
- */
 extern zend_string *(*datadog_php_profiling_get_process_tags_serialized)(void);
 
 /**
- * Called by this zend_extension's .startup handler. Does things that are
- * burdensome in Rust, like locating the ddtrace extension in the module
- * registry and finding the ddtrace_get_profiling_context function.
+ * Returns the calling thread's record published through the standard Linux
+ * `otel_thread_ctx_v1` TLS symbol, or NULL when unavailable.
  */
+#ifdef __linux__
+const void *datadog_php_profiling_get_otel_thread_context(void);
+#endif
+
+/** Installs the direct combined-build context providers, when available. */
 void datadog_php_profiling_startup(zend_extension *extension);
 
 /**
@@ -114,18 +125,6 @@ typedef struct {
 
 void datadog_php_profiling_install_internal_function_handler(
     datadog_php_profiling_internal_function_handler handler);
-
-/**
- * Copies the bytes represented by `view` into a zend_string, which is stored
- * in `dest`, passing `persistent` along so the right allocator is used.
- *
- * Does an empty string optimization.
- *
- * `dest` is expected to be uninitialized. Any existing content will not be
- * dtor'.
- */
-void datadog_php_profiling_copy_string_view_into_zval(zval *dest, zai_str view,
-                                                      bool persistent);
 
 /**
  * Copies the number in `num` into a zval, which is stored in `dest`
@@ -169,15 +168,7 @@ void ddog_php_prof_post_startup();
 
 #if CFG_FIBERS
 zend_fiber* ddog_php_prof_get_active_fiber();
-zend_fiber* ddog_php_prof_get_active_fiber_test();
 #endif
-
-/**
- * The following two functions exist for the sole purpose of creating fake stack
- * frames that can be used in testing/benchmarking scenarios
- */
-zend_execute_data* ddog_php_test_create_fake_zend_execute_data(int depth);
-void ddog_php_test_free_fake_zend_execute_data(zend_execute_data *execute_data);
 
 void ddog_php_opcache_init_handle();
 bool ddog_php_jit_enabled();

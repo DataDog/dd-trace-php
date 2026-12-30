@@ -7,12 +7,16 @@ if (PHP_VERSION_ID < 70400) die("skip: Before PHP 7.4, the skip-task would cause
 if (PHP_VERSION_ID >= 80100) {
     echo "nocache\n";
 }
+// Clear before seeding, not in FILE: /clear-dumped-data also deletes the /info seed.
+@file_get_contents('http://request-replayer/clear-dumped-data', false, stream_context_create([
+    'http' => ['header' => 'X-Datadog-Test-Session-Token: client_side_stats_trace_filters'],
+]));
 // Configure the request-replayer to return these filter rules from the /info endpoint.
-// The sidecar will pick them up on its next poll cycle (triggered by the dummy flush below).
+// The test waits for the sidecar to receive these rules before creating spans.
 //
 // Filters configured:
 //   filter_tags.require:        filter_required:yes
-//   filter_tags.reject:         filter_reject:yes
+//   filter_tags.reject:         filter_reject:yes, reject_struct (key presence)
 //   filter_tags_regex.require:  http.method matching G.* (GET passes, DELETE fails)
 //   filter_tags_regex.reject:   http.url matching .*\.internal\..*
 //   ignore_resources:           GET /healthcheck  (exact resource match)
@@ -27,8 +31,8 @@ $ctx = stream_context_create([
             'version' => '7.65.0',
             'client_drop_p0s' => true,
             'filter_tags' => [
-                'require' => ['filter_required:yes'],
-                'reject'  => ['filter_reject:yes'],
+                'require' => ['filter_required:yes', 'env:test-env', 'version:1.2.3-filters', 'span.kind:server', 'component:filter-test'],
+                'reject'  => ['filter_reject:yes', 'reject_struct'],
             ],
             'filter_tags_regex' => [
                 'require' => ['http.method:G.*'],
@@ -45,6 +49,7 @@ DD_AGENT_HOST=request-replayer
 DD_TRACE_AGENT_PORT=80
 DD_TRACE_AGENT_FLUSH_INTERVAL=333
 DD_TRACE_GENERATE_ROOT_SPAN=0
+DD_TRACE_AUTO_FLUSH_ENABLED=0
 DD_INSTRUMENTATION_TELEMETRY_ENABLED=0
 DD_TRACE_SIDECAR_TRACE_SENDER=1
 DD_TRACE_STATS_COMPUTATION_ENABLED=1
@@ -60,19 +65,31 @@ include __DIR__ . '/../includes/request_replayer.inc';
 
 $rr = new RequestReplayer();
 
-// Block until the sidecar has received the agent's /info response before stats are computed
+// Block until the sidecar has received the agent's /info response before stats are computed.
 dd_trace_internal_fn('await_agent_info');
 
 // Each test case is a separate root span (= separate trace), because trace filters are
 // evaluated per trace (root span properties / tags).
-function makeSpan(string $name, string $resource, array $meta): void {
+function makeSpan(string $name, string $resource, array $meta, ?string $env = null, ?string $version = null): void {
     $s = \DDTrace\start_trace_span();
     $s->name     = $name;
     $s->resource = $resource;
     $s->service  = 'filter-test-service';
+    $s->meta['span.kind'] = 'server';
+    $s->meta['component'] = 'filter-test';
+    if ($env !== null) $s->env = $env;
+    if ($version !== null) $s->version = $version;
     foreach ($meta as $k => $v) {
         $s->meta[$k] = $v;
     }
+    // Children inherit the root's filter decision, even with conflicting tags.
+    $child = \DDTrace\start_span();
+    $child->name = $name . '.child';
+    $child->service = 'filter-test-service';
+    $child->meta['http.method'] = 'DELETE';
+    $child->meta['filter_reject'] = 'yes';
+    $child->metrics['_dd.measured'] = 1;
+    \DDTrace\close_span();
     \DDTrace\close_span();
 }
 
@@ -120,48 +137,55 @@ makeSpan('GET /healthcheck', '', [
     'http.method'     => 'GET',
 ]);
 
+// Promoted fields must reach the platform filter through its dedicated getters.
+makeSpan('op.blocked.env', 'GET /other5', [
+    'filter_required' => 'yes', 'http.method' => 'GET',
+], 'other-env');
+makeSpan('op.blocked.version', 'GET /other6', [
+    'filter_required' => 'yes', 'http.method' => 'GET',
+], null, 'other-version');
+makeSpan('op.blocked.span_kind', 'GET /other7', [
+    'filter_required' => 'yes', 'http.method' => 'GET', 'span.kind' => 'client',
+]);
+makeSpan('op.blocked.component', 'GET /other8', [
+    'filter_required' => 'yes', 'http.method' => 'GET', 'component' => 'other-component',
+]);
 
+// 8. BLOCKED by filter_tags.reject — a composite attribute matches the key-only "reject_struct" by presence.
+makeSpan('op.blocked.reject_struct', 'GET /other9', [
+    'filter_required' => 'yes',
+    'http.method'     => 'GET',
+    'reject_struct'   => ['exploit' => [['id' => 1]]],
+]);
+
+// Submit all cases together so a filtered span cannot arrive in a later batch
+// after the trace assertion has already completed.
+\DDTrace\flush();
 dd_trace_internal_fn('synchronous_flush');
 
-// Capture ALL trace requests from the second flush before consuming them.
-// The first flush's data was already consumed by waitForDataAndReplay() above, so only
-// second-flush requests remain.  Poll until at least one trace request arrives, then
-// collect everything that arrived in that batch.
-$secondFlushTraces = [];
-for ($i = 0; $i < 1000; $i++) {
-    usleep(50000);  // 50 ms  (same interval as RequestReplayer::flushInterval)
-    $reqs = $rr->replayAllRequests() ?? [];
-    $traces = array_values(array_filter($reqs, function ($r) {
-        return strpos($r['uri'] ?? '', 'traces') !== false;
-    }));
-    if (!empty($traces)) {
-        $secondFlushTraces = $traces;
-        break;
+// A previous pass can leave an empty trace request behind. Wait for a payload
+// containing spans, rather than stopping at the first request to /traces.
+$traceRequest = $rr->waitForRequest(function ($request) {
+    if (strpos($request['uri'] ?? '', 'traces') === false) {
+        return false;
     }
-}
+    $body = json_decode($request['body'] ?? '', true);
+    foreach ($body['chunks'] ?? $body ?? [] as $trace) {
+        if (!empty($trace['spans'] ?? $trace)) {
+            return true;
+        }
+    }
+    return false;
+});
 
-// Extract span names from every trace request in this flush.
+// Extract span names from the payload containing all test cases.
 $namesInTraces = [];
-foreach ($secondFlushTraces as $req) {
-    $body = json_decode($req['body'] ?? '', true);
-    if (!is_array($body)) continue;
-    if (isset($body['chunks'])) {
-        // v0.7 / sidecar format
-        foreach ($body['chunks'] as $chunk) {
-            foreach ($chunk['spans'] ?? [] as $span) {
-                $n = $span['name'] ?? '';
-                if ($n !== '') $namesInTraces[$n] = true;
-            }
-        }
-    } else {
-        // v0.4 format: array of traces, each trace is an array of spans
-        foreach ($body as $trace) {
-            if (!is_array($trace)) continue;
-            foreach ($trace as $span) {
-                $n = $span['name'] ?? '';
-                if ($n !== '') $namesInTraces[$n] = true;
-            }
-        }
+$body = json_decode($traceRequest['body'], true);
+// v0.7 contains chunks of spans; v0.4 contains arrays of spans directly.
+foreach ($body['chunks'] ?? $body as $trace) {
+    foreach ($trace['spans'] ?? $trace as $span) {
+        $n = $span['name'] ?? '';
+        if ($n !== '') $namesInTraces[$n] = true;
     }
 }
 ksort($namesInTraces);
@@ -169,38 +193,26 @@ foreach (array_keys($namesInTraces) as $n) {
     echo "in traces: $n\n";
 }
 
-// Wait for a stats payload that contains our service.
-// Stats from the second flush arrive a few seconds after waitForDataAndReplay() returns;
-// use a matcher so we wait for the right payload rather than returning the first one
-// (which contains the dummy span from the first flush).
-$statsRequest = $rr->waitForStats(function ($request) {
-    $payload = json_decode($request['body'], true);
-    foreach ($payload['Stats'] ?? [] as $bucket) {
+// A trace's stats can be split across payloads, and /replay-stats drops what it
+// returns: read every payload until each span in the traces has its stats.
+$ops = [];
+$rr->waitForStats(function ($request) use (&$ops, $namesInTraces) {
+    foreach (json_decode($request['body'], true)['Stats'] ?? [] as $bucket) {
         foreach ($bucket['Stats'] ?? [] as $group) {
             if ($group['Service'] === 'filter-test-service') {
-                return true;
+                $ops[] = $group['Name'];
             }
         }
     }
-    return false;
+    return !array_diff(array_keys($namesInTraces), $ops);
 });
 
 // Print which operation names appear in stats (sorted for determinism).
-// Only op.pass should survive all filters.
-$payload = json_decode($statsRequest['body'], true);
-$ops = [];
-foreach ($payload['Stats'] as $bucket) {
-    foreach ($bucket['Stats'] as $group) {
-        if ($group['Service'] === 'filter-test-service') {
-            $ops[] = $group['Name'];
-        }
-    }
-}
+// Only op.pass and its child should survive all filters.
 sort($ops);
 
 if (empty($ops)) {
     echo "ERROR: no filter-test-service stats groups found\n";
-    var_dump($payload);
 } else {
     foreach ($ops as $op) {
         echo "in stats: $op\n";
@@ -209,4 +221,6 @@ if (empty($ops)) {
 ?>
 --EXPECT--
 in traces: op.pass
+in traces: op.pass.child
 in stats: op.pass
+in stats: op.pass.child

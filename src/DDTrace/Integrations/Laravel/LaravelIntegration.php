@@ -5,6 +5,7 @@ namespace DDTrace\Integrations\Laravel;
 use DDTrace\HookData;
 use DDTrace\Integrations\Lumen\LumenIntegration;
 use DDTrace\SpanData;
+use DDTrace\SpanKind;
 use DDTrace\Integrations\Integration;
 use DDTrace\Tag;
 use DDTrace\Type;
@@ -24,12 +25,12 @@ class LaravelIntegration extends Integration
     public static $serviceName;
 
     /**
-     * {@inheritdoc}
+     * Path parameters captured by Laravel before route defaults are applied.
+     * Cleared when Router::findRoute consumes them, or at the end of the request.
+     *
+     * @var array|null
      */
-    public static function requiresExplicitTraceAnalyticsEnabling(): bool
-    {
-        return false;
-    }
+    private static $urlMatchedParams;
 
     public static function isArtisanQueueCommand(): bool
     {
@@ -54,7 +55,6 @@ class LaravelIntegration extends Integration
             ini_set("datadog.trace.generate_root_span", 0);
         }
 
-
         \DDTrace\trace_method(
             'Illuminate\Foundation\Application',
             'handle',
@@ -64,20 +64,19 @@ class LaravelIntegration extends Integration
                 $span->service = self::getServiceName();
                 Integration::tagFrameworkServiceSource($span, LaravelIntegration::NAME);
                 $span->resource = 'Illuminate\Foundation\Application@handle';
-                $span->meta[Tag::COMPONENT] = self::NAME;
+                $span->component = self::NAME;
 
                 $rootSpan = \DDTrace\root_span();
 
                 // Overwriting the default web integration
                 $rootSpan->name = 'laravel.request';
-                self::addTraceAnalyticsIfEnabled($rootSpan);
                 if (\method_exists($response, 'getStatusCode')) {
-                    $rootSpan->meta[Tag::HTTP_STATUS_CODE] = $response->getStatusCode();
+                    $rootSpan->attributes[Tag::HTTP_STATUS_CODE] = (string)$response->getStatusCode();
                 }
                 $rootSpan->service = self::getServiceName();
                 Integration::tagFrameworkServiceSource($rootSpan, LaravelIntegration::NAME);
-                $rootSpan->meta[Tag::SPAN_KIND] = 'server';
-                $rootSpan->meta[Tag::COMPONENT] = self::NAME;
+                $rootSpan->spanKind = SpanKind::SERVER;
+                $rootSpan->component = self::NAME;
             }
         );
 
@@ -85,7 +84,7 @@ class LaravelIntegration extends Integration
             'Illuminate\Contracts\Foundation\Application',
             'bootstrapWith',
             static function ($app) {
-                self::$serviceName = ddtrace_config_app_name();
+                self::$serviceName = \dd_trace_env_config('DD_SERVICE');
                 if (self::$serviceName == "" && file_exists($app->environmentPath() . '/' . $app->environmentFile())) {
                     $app->make('Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables')->bootstrap($app);
                     $configPath = realpath($app->configPath());
@@ -120,7 +119,6 @@ class LaravelIntegration extends Integration
                 list($request) = $args;
 
                 // Overwriting the default web integration
-                self::addTraceAnalyticsIfEnabled($rootSpan);
                 $routeName = self::normalizeRouteName($route->getName());
 
                 if (dd_trace_env_config("DD_HTTP_SERVER_ROUTE_BASED_NAMING")) {
@@ -133,14 +131,50 @@ class LaravelIntegration extends Integration
                     }
                 }
 
-                $rootSpan->meta['laravel.route.name'] = $routeName;
-                $rootSpan->meta['laravel.route.action'] = $route->getActionName();
+                $rootSpan->attributes['laravel.route.name'] = $routeName;
+                $rootSpan->attributes['laravel.route.action'] = $route->getActionName();
 
-                if (!array_key_exists(Tag::HTTP_URL, $rootSpan->meta)) {
-                    $rootSpan->meta[Tag::HTTP_URL] = \DDTrace\Util\Normalizer::urlSanitize($request->fullUrl());
+                if (!Integration::hasTag($rootSpan, Tag::HTTP_URL)) {
+                    $rootSpan->attributes[Tag::HTTP_URL] = \DDTrace\Util\Normalizer::urlSanitize($request->fullUrl());
                 }
                 if (\method_exists($route, 'uri')) {
-                    $rootSpan->meta[Tag::HTTP_ROUTE] = $route->uri();
+                    $httpRoute = $route->uri();
+                    $rootSpan->attributes[Tag::HTTP_ROUTE] = $httpRoute;
+                    if (self::apiSecurityEnabled()) {
+                        $allParams = \method_exists($route, 'parameters') ? ($route->parameters() ?? []) : [];
+                        $urlMatchedParams = self::takeLaravelUrlMatchedParams();
+                        if (strpos($httpRoute, '?}') !== false) {
+                            // For routes with optional params, filter out default-injected values
+                            // (e.g. ->defaults('format', 'html')) that weren't present in the URL.
+                            if ($urlMatchedParams === null) {
+                                // Presence of the optionals is unknown: fall back to
+                                // the route with only its mandatory parameters.
+                                $matchedParams = [];
+                                $cacheKey = "laravel\0" . $httpRoute . '#';
+                            } else {
+                                $matchedParams = array_intersect_key($allParams, $urlMatchedParams);
+                                // The cache key encodes which params are present. Laravel
+                                // parameter names are word characters, so ',' separates them.
+                                $cacheKey = "laravel\0" . $httpRoute . '#' . implode(',', array_keys($matchedParams));
+                            }
+                        } else {
+                            $matchedParams = $allParams;
+                            $cacheKey = "laravel\0" . $httpRoute;
+                        }
+                        $normalizedRoute = \DDTrace\normalized_route_cache_get($cacheKey);
+                        if ($normalizedRoute === false) {
+                            $normalizedRoute = \DDTrace\Util\RouteNormalizer::normalizeFromLaravel(
+                                $httpRoute,
+                                $matchedParams
+                            );
+                            if ($normalizedRoute !== null) {
+                                \DDTrace\normalized_route_cache_set($cacheKey, $normalizedRoute);
+                            }
+                        }
+                        if ($normalizedRoute !== null && $normalizedRoute !== false) {
+                            $rootSpan->attributes[Tag::APPSEC_NORMALIZED_ROUTE] = $normalizedRoute;
+                        }
+                    }
                 }
                 if (\method_exists($route, 'parameters') && function_exists('\datadog\appsec\push_addresses')) {
                     $parameters = $route->parameters();
@@ -148,8 +182,8 @@ class LaravelIntegration extends Integration
                         \datadog\appsec\push_addresses(["server.request.path_params" => $parameters]);
                     }
                 }
-                $rootSpan->meta[Tag::HTTP_METHOD] = $request->method();
-                $rootSpan->meta[Tag::SPAN_KIND] = 'server';
+                $rootSpan->attributes[Tag::HTTP_METHOD] = $request->method();
+                $rootSpan->spanKind = SpanKind::SERVER;
 
                 if (!\DDTrace\are_endpoints_collected()) {
                     $routeCollection = $This->getRoutes();
@@ -165,6 +199,41 @@ class LaravelIntegration extends Integration
             }
         );
 
+        // Laravel 5.4+ returns the path-only capture map here, before
+        // RouteParameterBinder::replaceDefaults() injects route defaults.
+        \DDTrace\hook_method(
+            'Illuminate\Routing\RouteParameterBinder',
+            'bindPathParameters',
+            null,
+            static function ($This, $scope, $args, $matchedParams) {
+                if (is_array($matchedParams) && self::urlMatchedParamsWanted()) {
+                    self::rememberLaravelUrlMatchedParams($matchedParams);
+                }
+            }
+        );
+
+        // Laravel <= 5.3 has the binder methods on Route itself and returns the
+        // raw preg_match result. Reproduce only Laravel's cheap match-to-keys
+        // step; the framework's route regex is not evaluated a second time.
+        \DDTrace\hook_method(
+            'Illuminate\Routing\Route',
+            'bindPathParameters',
+            null,
+            static function ($This, $scope, $args, $matches) {
+                if (!is_array($matches) || !method_exists($This, 'parameterNames')
+                    || !self::urlMatchedParamsWanted()) {
+                    return;
+                }
+
+                $parameterNames = $This->parameterNames();
+                $matchedParams = array_intersect_key(array_slice($matches, 1), array_flip($parameterNames));
+                $matchedParams = array_filter($matchedParams, static function ($value) {
+                    return is_string($value) && strlen($value) > 0;
+                });
+                self::rememberLaravelUrlMatchedParams($matchedParams);
+            }
+        );
+
         \DDTrace\trace_method(
             'Illuminate\Routing\Route',
             'run',
@@ -174,7 +243,7 @@ class LaravelIntegration extends Integration
                 $span->service = LaravelIntegration::getServiceName();
                 Integration::tagFrameworkServiceSource($span, LaravelIntegration::NAME);
                 $span->resource = $this->uri;
-                $span->meta[Tag::COMPONENT] = LaravelIntegration::NAME;
+                $span->component = LaravelIntegration::NAME;
             }
         );
 
@@ -187,8 +256,7 @@ class LaravelIntegration extends Integration
                     return;
                 }
 
-                $ignoreError = isset($rootSpan->meta['error.ignored']) && $rootSpan->meta['error.ignored'];
-                if (isset($This->exception) && $This->getStatusCode() >= 500 && !$ignoreError) {
+                if (isset($This->exception) && $This->getStatusCode() >= 500 && !$rootSpan->ignoreError) {
                     $rootSpan->exception = $This->exception;
                 }
             }
@@ -207,7 +275,7 @@ class LaravelIntegration extends Integration
                     $span->service = self::getServiceName();
                     Integration::tagFrameworkServiceSource($span, LaravelIntegration::NAME);
                     $span->resource = $args[0];
-                    $span->meta[Tag::COMPONENT] = self::NAME;
+                    $span->component = self::NAME;
 
                     //New user created, assume sign up
                     if ($span->resource == 'eloquent.created: User') {
@@ -247,7 +315,7 @@ class LaravelIntegration extends Integration
                     $span->service = self::getServiceName();
                     Integration::tagFrameworkServiceSource($span, LaravelIntegration::NAME);
                     $span->resource = is_object($args[0]) ? get_class($args[0]) : $args[0];
-                    $span->meta[Tag::COMPONENT] = self::NAME;
+                    $span->component = self::NAME;
                 },
                 'recurse' => true,
             ]
@@ -259,7 +327,7 @@ class LaravelIntegration extends Integration
             $span->service = LaravelIntegration::getServiceName();
             Integration::tagFrameworkServiceSource($span, LaravelIntegration::NAME);
             $span->resource = $this->view;
-            $span->meta[Tag::COMPONENT] = LaravelIntegration::NAME;
+            $span->component = LaravelIntegration::NAME;
         });
 
         \DDTrace\trace_method(
@@ -271,7 +339,7 @@ class LaravelIntegration extends Integration
                 // This is used by both laravel and lumen. For consistency we rename it for lumen traces as otherwise
                 // users would see a span changing name as they upgrade to the new version.
                 $span->name = self::isLumen($rootSpan) ? 'lumen.view' : 'laravel.view';
-                $span->meta[Tag::COMPONENT] = $span->name === 'laravel.view'
+                $span->component = $span->name === 'laravel.view'
                     ? self::NAME
                     : LumenIntegration::NAME;
                 $span->type = Type::WEB_SERVLET;
@@ -294,7 +362,7 @@ class LaravelIntegration extends Integration
                 $span->service = $serviceName;
                 Integration::tagFrameworkServiceSource($span, LaravelIntegration::NAME);
                 $span->resource = 'Illuminate\Foundation\ProviderRepository::load';
-                $span->meta[Tag::COMPONENT] = self::NAME;
+                $span->component = self::NAME;
 
                 Integration::handleOrphan($span);
 
@@ -315,8 +383,8 @@ class LaravelIntegration extends Integration
 
                 $rootSpan->name = 'laravel.artisan';
                 $rootSpan->resource = !empty($_SERVER['argv'][1]) ? 'artisan ' . $_SERVER['argv'][1] : 'artisan';
-                unset($rootSpan->meta[Tag::SPAN_KIND]);
-                $rootSpan->meta[Tag::COMPONENT] = self::NAME;
+                $rootSpan->spanKind = SpanKind::UNSPECIFIED;
+                $rootSpan->component = self::NAME;
             }
         );
 
@@ -361,10 +429,10 @@ class LaravelIntegration extends Integration
 
                     if ($args[0] && $exceptionHandler->shouldReport($args[0])) {
                         $rootSpan->exception = $args[0];
-                        $rootSpan->meta['error.ignored'] = 0;
+                        $rootSpan->ignoreError = false;
                     } elseif ($args[0] && !$exceptionHandler->shouldReport($args[0])) {
                         $rootSpan->exception = $args[0];
-                        $rootSpan->meta['error.ignored'] = 1;
+                        $rootSpan->ignoreError = true;
                     }
                 },
                 'recurse' => true,
@@ -655,7 +723,7 @@ class LaravelIntegration extends Integration
         if (!empty(self::$serviceName)) {
             return self::$serviceName;
         }
-        self::$serviceName = \ddtrace_config_app_name();
+        self::$serviceName = \dd_trace_env_config('DD_SERVICE');
         try {
             if (empty(self::$serviceName) && is_callable('config')) {
                 self::$serviceName = config('app.name');
@@ -752,5 +820,33 @@ class LaravelIntegration extends Integration
         }
 
         return $routeName;
+    }
+
+    private static function apiSecurityEnabled(): bool
+    {
+        return function_exists('\datadog\appsec\is_enabled') && \datadog\appsec\is_enabled()
+            && dd_trace_env_config("DD_API_SECURITY_ENABLED");
+    }
+
+    /**
+     * Whether the binder hooks should record the URL capture map: only the
+     * normalized route reads it, so it is skipped without API Security.
+     */
+    private static function urlMatchedParamsWanted(): bool
+    {
+        return \DDTrace\root_span() !== null && self::apiSecurityEnabled();
+    }
+
+    private static function rememberLaravelUrlMatchedParams(array $matchedParams)
+    {
+        self::$urlMatchedParams = $matchedParams;
+    }
+
+    /** @return array|null */
+    private static function takeLaravelUrlMatchedParams()
+    {
+        $matchedParams = self::$urlMatchedParams;
+        self::$urlMatchedParams = null;
+        return $matchedParams;
     }
 }
