@@ -221,8 +221,34 @@ static void datadog_shutdown(zend_extension *extension) {
     UNUSED(extension);
 }
 
+static bool dd_is_cli_autodisabled(void) {
+    if (zai_config_memoized_entries[DATADOG_CONFIG_DD_TRACE_CLI_ENABLED].name_index != ZAI_CONFIG_ORIGIN_DEFAULT || !SG(request_info).argv) {
+        return false;
+    }
+    const char *arg = SG(request_info).argv[0];
+    const char *slashend = strrchr(arg, '/');
+    const char *backslashend = strrchr(arg, '\\');
+    if (slashend) {
+        arg = slashend + 1;
+    }
+    if (backslashend && (!slashend || backslashend > slashend)) {
+        arg = backslashend + 1;
+    }
+    return strcmp(arg, "composer") == 0 || strcmp(arg, "composer.phar") == 0;
+}
+
+static bool dd_cli_autodisabled;
+
 static void dd_activate_once(void) {
     datadog_config_first_rinit();
+
+    // Before the sidecar and the background sender start: CLI-disabled processes need neither.
+    if (!datadog_disable && strcmp(sapi_module.name, "cli") == 0) {
+        dd_cli_autodisabled = dd_is_cli_autodisabled();
+        if (dd_cli_autodisabled || !get_global_DD_TRACE_CLI_ENABLED()) {
+            datadog_disable = 2;
+        }
+    }
 #ifdef SIDECAR
     if (dd_main_pid != getpid()) {
         datadog_generate_runtime_id();
@@ -264,18 +290,6 @@ static void dd_clear_stale_date_tzcache(void);
 static pthread_once_t dd_tracer_first_rinit_control = PTHREAD_ONCE_INIT;
 #endif
 
-static bool dd_is_cli_autodisabled(const char *arg) {
-    const char *slashend = strrchr(arg, '/');
-    const char *backslashend = strrchr(arg, '\\');
-    if (slashend) {
-        arg = slashend + 1;
-    }
-    if (backslashend && (!slashend || backslashend > slashend)) {
-        arg = backslashend + 1;
-    }
-    return strcmp(arg, "composer") == 0 || strcmp(arg, "composer.phar") == 0;
-}
-
 static void datadog_activate(void) {
 #ifndef ZTS
     // Before anything that may log; see dd_clear_stale_date_tzcache().
@@ -303,16 +317,17 @@ static void datadog_activate(void) {
     datadog_sidecar_activate();
 #endif
 
-    if (!datadog_disable && strcmp(sapi_module.name, "cli") == 0) {
-        if (zai_config_memoized_entries[DATADOG_CONFIG_DD_TRACE_CLI_ENABLED].name_index == ZAI_CONFIG_ORIGIN_DEFAULT && SG(request_info).argv && dd_is_cli_autodisabled(SG(request_info).argv[0])) {
-            zend_string *zero = zend_string_init("0", 1, 0);
-            zend_alter_ini_entry(zai_config_memoized_entries[DATADOG_CONFIG_DD_TRACE_CLI_ENABLED].ini_entries[0]->name, zero,
-                                 ZEND_INI_USER, ZEND_INI_STAGE_RUNTIME);
-            zend_string_release(zero);
-        }
-        if (!get_DD_TRACE_CLI_ENABLED()) {
-            datadog_disable = 2;
-        }
+    // With opcache preloading, the once-init runs in the preload request, before the CLI sets argv.
+    if (!datadog_disable && strcmp(sapi_module.name, "cli") == 0 && dd_is_cli_autodisabled()) {
+        dd_cli_autodisabled = true;
+        datadog_disable = 2;
+    }
+    if (dd_cli_autodisabled) {
+        // Reflect the auto-disable in ini_get().
+        zend_string *zero = zend_string_init("0", 1, 0);
+        zend_alter_ini_entry(zai_config_memoized_entries[DATADOG_CONFIG_DD_TRACE_CLI_ENABLED].ini_entries[0]->name, zero,
+                             ZEND_INI_USER, ZEND_INI_STAGE_RUNTIME);
+        zend_string_release(zero);
     }
 
 #ifdef TRACER
