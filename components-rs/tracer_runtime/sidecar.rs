@@ -178,6 +178,13 @@ pub extern "C" fn ddog_sidecar_connect_master_php() -> MaybeError {
     datadog_sidecar_ffi::ddog_sidecar_connect_master()
 }
 
+/// Call in the parent right before fork when this process runs a thread-mode listener: builds the
+/// default HTTP connector, or waits for the build in progress, so no child inherits it half-built.
+#[no_mangle]
+pub extern "C" fn ddog_sidecar_before_fork_php() {
+    let _ = libdd_networking::connector::Connector::default();
+}
+
 /// # Safety
 /// Call in the child after fork, before starting threads. Inherited sidecar tasks
 /// and references to their state must not be used afterward.

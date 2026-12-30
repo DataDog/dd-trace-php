@@ -1127,6 +1127,12 @@ static PHP_MINFO_FUNCTION(datadog) {
 #endif
 }
 
+void datadog_internal_handle_prefork(void) {
+#ifdef SIDECAR
+    datadog_sidecar_handle_prefork();
+#endif
+}
+
 void datadog_internal_handle_fork(void) {
     // CHILD PROCESS
 #ifdef SIDECAR
