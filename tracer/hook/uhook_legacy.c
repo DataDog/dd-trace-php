@@ -16,20 +16,62 @@ typedef struct {
     dd_uhook_callback end;
     bool tracing;
     bool run_if_limited;
-    bool active;
+    bool active; // recursion guard of the main fiber context
     bool allow_recursion;
     bool begin_hook_active;
     bool end_hook_active;
+#if PHP_VERSION_ID >= 80100
+    HashTable *active_fibers; // recursion guards of the other fiber contexts, keyed by context address
+#endif
 } dd_uhook_def;
 
 typedef struct {
     zend_array *args;
     ddtrace_span_data *span;
     zend_class_entry *called_scope;
+#if PHP_VERSION_ID >= 80100
+    zend_fiber_context *guard_context;
+#endif
     bool skipped;
     bool dropped_span;
     bool was_primed;
+    bool holds_guard;
 } dd_uhook_dynamic;
+
+/* Recursion means nesting on the current fiber's stack: a fiber suspended inside a hooked function must not
+ * stop other fibers from tracing it, and their end hooks must not clear its guard. */
+static bool dd_uhook_acquire_guard(dd_uhook_def *def, dd_uhook_dynamic *dyn) {
+#if PHP_VERSION_ID >= 80100
+    dyn->guard_context = EG(current_fiber_context);
+    if (dyn->guard_context != EG(main_fiber_context)) {
+        if (!def->active_fibers) {
+            ALLOC_HASHTABLE(def->active_fibers);
+            zend_hash_init(def->active_fibers, 8, NULL, NULL, 0);
+        }
+        dyn->holds_guard = zend_hash_index_add_empty_element(def->active_fibers, (zend_ulong)(uintptr_t)dyn->guard_context) != NULL;
+        return dyn->holds_guard;
+    }
+#endif
+    if (def->active) {
+        return false;
+    }
+    def->active = dyn->holds_guard = true;
+    return true;
+}
+
+static void dd_uhook_release_guard(dd_uhook_def *def, dd_uhook_dynamic *dyn) {
+    if (!dyn->holds_guard) {
+        return;
+    }
+    dyn->holds_guard = false;
+#if PHP_VERSION_ID >= 80100
+    if (dyn->guard_context != EG(main_fiber_context)) {
+        zend_hash_index_del(def->active_fibers, (zend_ulong)(uintptr_t)dyn->guard_context);
+        return;
+    }
+#endif
+    def->active = false;
+}
 
 static bool dd_uhook_call(dd_uhook_callback *callback, bool tracing, dd_uhook_dynamic *dyn, zend_execute_data *execute_data, zval *retval) {
     int args;
@@ -100,12 +142,12 @@ static bool dd_uhook_begin(zend_ulong invocation, zend_execute_data *execute_dat
     dd_uhook_def *def = auxiliary;
     dd_uhook_dynamic *dyn = dynamic;
 
-    if ((!def->run_if_limited && ddtrace_tracer_is_limited()) || (def->active && !def->allow_recursion) || !get_DD_TRACE_ENABLED()) {
+    if ((!def->run_if_limited && ddtrace_tracer_is_limited()) || !get_DD_TRACE_ENABLED()
+            || (!def->allow_recursion && !dd_uhook_acquire_guard(def, dyn))) {
         dyn->skipped = true;
         return true;
     }
 
-    def->active = true; // recursion protection
     dyn->skipped = false;
     dyn->was_primed = false;
     dyn->dropped_span = false;
@@ -252,13 +294,19 @@ static void dd_uhook_end(zend_ulong invocation, zend_execute_data *execute_data,
         ddtrace_clear_execute_data_span(invocation, keep_span);
     }
 
-    def->active = false;
+    dd_uhook_release_guard(def, dyn);
 }
 
 static void dd_uhook_dtor(void *data) {
     dd_uhook_def *def = data;
     dd_uhook_callback_destroy(&def->begin);
     dd_uhook_callback_destroy(&def->end);
+#if PHP_VERSION_ID >= 80100
+    if (def->active_fibers) {
+        zend_hash_destroy(def->active_fibers);
+        FREE_HASHTABLE(def->active_fibers);
+    }
+#endif
     efree(def);
 }
 
@@ -370,6 +418,9 @@ static void dd_uhook(INTERNAL_FUNCTION_PARAMETERS, bool tracing, bool method) {
     def->run_if_limited = !tracing || run_when_limited;
     def->active = false;
     def->allow_recursion = allow_recursion;
+#if PHP_VERSION_ID >= 80100
+    def->active_fibers = NULL;
+#endif
 
     zai_str class_str = ZAI_STR_EMPTY;
     if (method) {
