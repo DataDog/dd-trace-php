@@ -285,3 +285,46 @@ runners), so a faithful local run needs a comparable machine.
   and in [apm-sdks-benchmarks](https://github.com/DataDog/apm-sdks-benchmarks/tree/main/.gitlab).
 - `dsm-throughput`: steps live in the `php/data-streams-monitoring` branch of
   benchmarking-platform.
+- The Speedlab macrobenchmarks: see below.
+
+## Macrobenchmarks: Speedlab
+
+`.gitlab/benchmarks.yml` includes the Speedlab macrobenchmark jobs from
+[`DataDog/apm-reliability/speedlab`](https://gitlab.ddbuild.io/DataDog/apm-reliability/speedlab)
+in the `benchmarks` stage of the `package-trigger` child pipeline, next to the
+`macrobenchmarks` and `linux-php-*-parallel` jobs. They measure this
+pipeline's commit: each benchmark job stages the bundle and `datadog-setup.php`
+that the package jobs built, runs the suite on its own EC2 host, and its
+convert job turns the results into Benchmarking Platform format.
+
+| Include | Workload |
+| --- | --- |
+| `ci-sdk-php-laravel-realworld.yml` | Laravel RealWorld: baseline, tracing, tracing without telemetry, and the sidecar trace sender |
+| `ci-sdk-php-symfony-realworld.yml` | Symfony RealWorld: baseline and tracing |
+| `ci-sdk-php-wordpress.yml` | WordPress: baseline and tracing |
+
+The jobs are allowed to fail. Setting `SPEEDLAB_RUN=true` on a pipeline starts
+them; `SPEEDLAB_RUN_JOBS`, a job-name regex, limits that to matching jobs and
+leaves the others manual. The `workflow:rules` in `.gitlab/benchmarks.yml` set
+these variables per pipeline. They key on `CI_PARENT_PIPELINE_SOURCE`, the
+parent pipeline's source, which `package-trigger` passes down:
+
+| Pipeline | Benchmark jobs started |
+| --- | --- |
+| `master`, nightly schedule | all |
+| `ddtrace-*` release branches | all |
+| `master`, any other pipeline (e.g. push) | `speedlab-php-laravel-realworld` |
+| libdatadog-latest schedule (`SCHEDULED_LIBDATADOG_LATEST=true`), benchmark flakiness-monitoring pipelines, PRs and other branches, tags | none (manual) |
+
+Convert and check jobs run after their benchmark job succeeds.
+
+To start them on another pipeline, run it with the pipeline variable
+`SPEEDLAB_RUN=true`, optionally with `SPEEDLAB_RUN_JOBS=/regex/` to start only
+the matching jobs; `package-trigger` forwards pipeline variables to the child
+pipeline. Pipeline variables take precedence over the `workflow:rules` ones;
+on `master`, such a pipeline still gets the `SPEEDLAB_RUN_JOBS` subset above
+unless it also sets `SPEEDLAB_RUN_JOBS=/.*/`.
+
+`speedlab-check-*` jobs compare each suite's Datadog condition with thresholds
+committed in Speedlab. Suites, conditions and thresholds are maintained in
+Speedlab; see its `docs/sdk-ci.md`.
