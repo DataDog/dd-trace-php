@@ -116,6 +116,7 @@ for architecture in "${architectures[@]}"; do
     # Trace and profiling licenses
     mkdir -p "${root}/trace/profiling-licenses"
     cp -r ./src "${root}/trace/"
+    find "${root}/trace" -name '*.manifest.yaml' -delete
     cp ./profiling/LICENSE* ./profiling/NOTICE "${root}/trace/profiling-licenses/"
 
     # AppSec rules
