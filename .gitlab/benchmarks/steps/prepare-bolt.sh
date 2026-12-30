@@ -2,6 +2,8 @@
 
 set -euo pipefail
 
+STEPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
 if [ "$#" -ne 3 ]; then
   echo "Usage: $0 <candidate-source> <baseline-source-or-empty> <output-directory>" >&2
   exit 1
@@ -47,6 +49,9 @@ for VARIANT in "${VARIANTS[@]}"; do
   cp -a "$SRC" "$BUILD_ROOT"
   # Never reuse a previous build (or a BOLT output) from a manually used tree.
   rm -rf "$BUILD_ROOT/tmp"
+  # Stamp VERSION with a +dev suffix before building so extension, sidecar,
+  # profiler, and AppSec helper all report the same non-stable version.
+  "$STEPS_DIR/set-benchmark-version.sh" "$BUILD_ROOT" "$SRC"
   (cd "$BUILD_ROOT" && make -j"$(nproc)" compile_combined)
   cp "$BUILD_ROOT/tmp/build_combined/modules/ddtrace.so" "$BOLT_DIR/$VARIANT-natural.so"
 done

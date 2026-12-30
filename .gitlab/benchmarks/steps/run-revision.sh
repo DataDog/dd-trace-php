@@ -2,11 +2,14 @@
 
 set -euo pipefail
 
+STEPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export SCENARIO=$BP_SCENARIO
 unset CI DD_TRACE_ASSUME_COMPILED
 
-# Both revisions share VERSION, hence the sidecar socket: stop the previous revision's sidecar,
-# whose IPC protocol may differ, so that this revision's processes start their own.
+# Stop any lingering sidecar from the previous revision before starting this one:
+# revisions that end up with the same VERSION (e.g. same commit or +dev fallback)
+# share the sidecar socket whose IPC protocol may differ, and any leftover sidecar
+# from the previous revision would otherwise run in the background during this run.
 sidecar_pids() {
   local stat pid comm state rest
   for stat in /proc/[0-9]*/stat; do
@@ -37,6 +40,17 @@ if [ "$BOLT_MODE" != off ]; then
   chmod 755 "$TEMP_MODULE"
   mv -f "$TEMP_MODULE" "$EXTENSION_DIR/ddtrace.so"
   export DD_TRACE_ASSUME_COMPILED=1
+else
+  # Without BOLT, runall.sh compiles directly in CODE_SRC; stamp VERSION with +dev
+  # for the build and restore it on exit so the checkout stays clean for analysis.
+  ORIG_VERSION_FILE=$(mktemp)
+  cp "$CODE_SRC/VERSION" "$ORIG_VERSION_FILE"
+  restore_version() {
+    cp "$ORIG_VERSION_FILE" "$CODE_SRC/VERSION"
+    rm -f "$ORIG_VERSION_FILE"
+  }
+  trap restore_version EXIT
+  "$STEPS_DIR/set-benchmark-version.sh" "$CODE_SRC"
 fi
 
 cd "$CODE_SRC/benchmark/"
