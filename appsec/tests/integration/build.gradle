@@ -1074,6 +1074,7 @@ def runMainTask = { String phpVersion, String variant ->
 
         it.systemProperty 'PHP_VERSION', phpVersion
         it.systemProperty 'VARIANT', variant
+        it.systemProperty 'WITH_PROFILER', withProfiler.toString()
         if (project.hasProperty('XDEBUG')) {
             it.systemProperty 'XDEBUG', '1'
         }

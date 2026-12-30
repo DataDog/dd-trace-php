@@ -41,16 +41,19 @@ pub unsafe fn ginit(globals: *mut ProfilerGlobals) {
     }
 }
 
-/// Reinitializes allocation sampling with the configured distance.
+/// Refreshes the current thread's sampler if its configured distance changed.
 ///
 /// # Safety
-/// Must be called during MINIT, before allocation hooks can access the state.
-pub unsafe fn minit(sampling_distance: NonZeroU64) {
+/// Must run on the owning PHP thread after GINIT and before installing its
+/// allocation hooks.
+pub unsafe fn refresh_sampling_distance(sampling_distance: NonZeroU64) {
     // SAFETY: GINIT has initialized the current thread's globals, and
     // allocation hooks have not started accessing the sampling state.
     let globals = unsafe { module_globals::get_profiler_globals() };
     let stats = unsafe { (*(*globals).allocation_profiling_stats.get()).assume_init_mut() };
-    *stats = AllocationProfilingStats::new(sampling_distance);
+    if stats.mean != sampling_distance.get() as f64 {
+        *stats = AllocationProfilingStats::new(sampling_distance);
+    }
 }
 
 /// Drops the allocation sampling state.
