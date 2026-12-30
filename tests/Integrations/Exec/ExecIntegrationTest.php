@@ -742,6 +742,9 @@ class ExecIntegrationTest extends IntegrationTestCase
             }
             unset($pipes);
             if (isset($opts['unset'])) {
+                if (!isset($opts['no_wait'])) {
+                    self::waitProcessExit($h);
+                }
                 unset($h);
             } else {
                 $opts['exit_code'] = proc_close($h);
@@ -804,11 +807,11 @@ class ExecIntegrationTest extends IntegrationTestCase
                 return;
             }
 
-            if (!preg_match('/\A[^)]+\)(?:\s\S+){49}\s(\d+)/', $c, $matches)) {
+            if (!preg_match('/\A\d+ \(.*\) (\S) /', $c, $matches)) {
                 throw new Exception("Could not parse /proc/$pid/stat");
             }
 
-            if ($matches[1] !== '0') {
+            if ($matches[1] === 'Z') {
                 return;
             }
             usleep(10000);
