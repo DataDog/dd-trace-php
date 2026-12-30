@@ -998,8 +998,8 @@ foreach ($xdebug_test_matrix as [$major_minor, $xdebug]):
       aud: dd-octo-sts
   script:
     - git config --global --add safe.directory "$CI_PROJECT_DIR"
-    - git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-    - git config --global user.name "github-actions[bot]"
+    - git config --global user.email "200755185+dd-octo-sts[bot]@users.noreply.github.com"
+    - git config --global user.name "dd-octo-sts[bot]"
     - dd-octo-sts debug --scope DataDog/dd-trace-php --policy gitlab-ci-aggregate-versions
     - dd-octo-sts token --scope DataDog/dd-trace-php --policy gitlab-ci-aggregate-versions > github_token.txt
     - export GITHUB_TOKEN=$(cat github_token.txt)

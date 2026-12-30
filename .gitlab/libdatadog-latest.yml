@@ -17,8 +17,8 @@ stages:
       set -xuo pipefail
       git config --global --add safe.directory "${CI_PROJECT_DIR}"
       git config --global --add safe.directory "${CI_PROJECT_DIR}/libdatadog"
-      git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-      git config --global user.name "github-actions[bot]"
+      git config --global user.email "200755185+dd-octo-sts[bot]@users.noreply.github.com"
+      git config --global user.name "dd-octo-sts[bot]"
 
       if [ "${LIBDATADOG_NO_CHANGES:-false}" = "true" ]; then
         echo "libdatadog is already at the latest commit — nothing to do."
@@ -317,8 +317,8 @@ stages:
       Full CI result: ${BUILD_STATUS}"
 
       if ! git diff --cached --quiet; then
-        git commit -m "${COMMIT_MSG}" \
-          --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+        git commit -m "${COMMIT_MSG}"
+        .gitlab/github-sign-head-commit.sh DataDog/dd-trace-php || exit 1
         set +x
         git push --force \
           "https://x-access-token:${GITHUB_TOKEN}@github.com/DataDog/dd-trace-php.git" \
@@ -326,8 +326,8 @@ stages:
         set -x
       elif [ "${LIBDATADOG_FEEDBACK_RUN:-}" == "true" ]; then
         # Original schedule run with no code changes: still push the submodule bump.
-        git commit --allow-empty -m "${COMMIT_MSG}" \
-          --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+        git commit --allow-empty -m "${COMMIT_MSG}"
+        .gitlab/github-sign-head-commit.sh DataDog/dd-trace-php || exit 1
         set +x
         git push --force \
           "https://x-access-token:${GITHUB_TOKEN}@github.com/DataDog/dd-trace-php.git" \
