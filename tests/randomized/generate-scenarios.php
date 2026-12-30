@@ -156,12 +156,13 @@ function generateOne($scenarioSeed, array $restrictedPHPVersions, array $restric
     (new RequestTargetsGenerator())->generate("$scenarioFolder/vegeta-request-targets.txt", 2000, $skipApache);
     (new MakefileScenarioGenerator())->generate("$scenarioFolder/Makefile", $identifier);
     (new EnvFileGenerator())->generate("$scenarioFolder/.env", $identifier);
+    $imageRepo = getenv('RANDOMIZED_IMAGE_REPO') ?: ((getenv('DOCKER_MIRROR_PREFIX') ?: '') . 'datadog/dd-trace-ci');
     (new DockerComposeFileGenerator())->generate(
         "$scenarioFolder/docker-compose.yml",
         [
             'identifier' => $identifier,
             'scenario_folder' => $scenarioFolder,
-            'image' => "datadog/dd-trace-ci:php-randomizedtests-$selectedOs-$selectedPhpVersion-" . ($selectedOs == "centos7" ? 3 : 2),
+            'image' => "$imageRepo:php-randomizedtests-$selectedOs-$selectedPhpVersion-" . ($selectedOs == "centos7" ? 3 : 2),
             'php_version' => $selectedPhpVersion,
             'installation_method' => $selectedInstallationMethod,
             'project_root' => '../../../../',

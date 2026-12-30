@@ -102,4 +102,11 @@ if grep -Eq '(Err:[0-9]+|E: Failed to fetch) https?://depot-read-api-bzl\.us1\.d
     exit 75
 fi
 
+# Docker Hub intermittently serves Cloudflare bot challenges or transient registry
+# errors even on authenticated pulls; exit 75 so GitLab retries the job.
+if grep -Eq 'challenges\.cloudflare\.com|toomanyrequests:|registry-1\.docker\.io/v2/.*(denied: <!DOCTYPE html|toomanyrequests|429|50[0234]|TLS handshake timeout|unexpected EOF)' "$build_log"; then
+    echo "Transient Docker Hub registry/Cloudflare error; exiting 75 for GitLab retry." >&2
+    exit 75
+fi
+
 exit "$build_status"

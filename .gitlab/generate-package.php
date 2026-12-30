@@ -1297,6 +1297,7 @@ endforeach;
     KUBERNETES_MEMORY_LIMIT: 40Gi
     RUST_BACKTRACE: 1
     DOCKER_COMPOSE_DOWNLOAD_NAME: docker-compose-linux-x86_64
+    DOCKER_MIRROR_PREFIX: "registry.ddbuild.io/images/mirror/"
   before_script:
 <?php dockerhub_login() ?>
     - .gitlab/apt-install-ubuntu.sh php-cli make || exit $?
@@ -1322,6 +1323,7 @@ endforeach;
   tags: [ "docker-in-docker:amd64" ]
   variables:
     RANDOMIZED_RESTRICT_PLATFORMS: centos7
+    RANDOMIZED_IMAGE_REPO: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci"
   needs:
     - job: "package extension (bundles): [amd64, x86_64-unknown-linux-gnu]"
       artifacts: true
@@ -1393,6 +1395,9 @@ endforeach;
     INSTALLER_ARTIFACT_SERVER: installer-artifacts
     INSTALLER_DOCKER_NETWORK: installer-tests
     INSTALLER_REPOSITORY_URL: http://installer-artifacts
+    DOCKER_MIRROR_PREFIX: "registry.ddbuild.io/images/mirror/"
+    DD_TRACE_CI_IMAGE: "registry.ddbuild.io/ci/dd-trace-php/dd-trace-ci:php-7.4_bookworm-19"
+    REQUEST_REPLAYER_IMAGE: "registry.ddbuild.io/ci/dd-trace-php/request-replayer:6.0"
     # Expand the DinD loopback volume to avoid running out of disk space.
     DOCKER_LOOPBACK_SIZE: 50G
     KUBERNETES_CPU_REQUEST: 8
@@ -1430,7 +1435,7 @@ endforeach;
         --name "$INSTALLER_ARTIFACT_SERVER" \
         --network "$INSTALLER_DOCKER_NETWORK" \
         --volume "$CI_PROJECT_DIR/build/packages:/usr/share/nginx/html/releases/download/$(<VERSION):ro" \
-        nginx:1.27-alpine
+        registry.ddbuild.io/images/mirror/nginx:1.25-alpine
     - |
       for attempt in $(seq 1 10); do
         if docker exec "$INSTALLER_ARTIFACT_SERVER" wget --quiet --spider \
@@ -1491,6 +1496,8 @@ endforeach;
     KUBERNETES_CPU_REQUEST: 2
     KUBERNETES_MEMORY_REQUEST: 2Gi
     KUBERNETES_MEMORY_LIMIT: 4Gi
+    DOCKER_MIRROR_PREFIX: "registry.ddbuild.io/images/mirror/"
+    NGINX_FILE_SERVER_IMAGE: "registry.ddbuild.io/images/mirror/nginx:1.23.2"
   needs:
     - job: "package extension (deb): [amd64, x86_64-unknown-linux-gnu]"
       artifacts: true
@@ -1528,19 +1535,17 @@ endforeach;
       arch=$([ "$(uname -m)" = "aarch64" ] && echo aarch64 || echo amd64)
       cp build/packages/*"${arch}"*.deb dockerfiles/frameworks/nginx_file_server/ddtrace.deb
       docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml build --no-cache nginx_file_server
-      case "$TESTSUITE" in
-        *_no_ddtrace)
-          suite="${TESTSUITE%_no_ddtrace}"
-          echo "Running without ddtrace enabled ${suite}"
-          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${suite}.yml" pull
-          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${suite}.yml" run -e NO_DDTRACE=true "$suite"
-          ;;
-        *)
-          echo "Running ${TESTSUITE}"
-          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${TESTSUITE}.yml" pull
-          docker-compose --log-level debug -f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${TESTSUITE}.yml" run "$TESTSUITE"
-          ;;
-      esac
+      suite="${TESTSUITE%_no_ddtrace}"
+      compose_files=(-f dockerfiles/frameworks/nginx_file_server.yml -f "dockerfiles/frameworks/${suite}.yml")
+      run_args=()
+      if [ "$suite" != "$TESTSUITE" ]; then
+        echo "Running without ddtrace enabled ${suite}"
+        run_args=(-e NO_DDTRACE=true)
+      else
+        echo "Running ${suite}"
+      fi
+      .gitlab/run-with-retryable-download.sh docker-compose --log-level debug "${compose_files[@]}" pull || exit $?
+      docker-compose --log-level debug "${compose_files[@]}" run "${run_args[@]}" "$suite"
   artifacts:
     paths:
       - tests/randomized/.tmp.scenarios/.results

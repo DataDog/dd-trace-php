@@ -6,7 +6,7 @@ services:
     environment:
       - "REDIS_HOST=redis"
       - "MEMCACHED_HOST=memcached"
-    image: 'datadog/dd-trace-ci:php-framework-laravel'
+    image: '${DOCKER_MIRROR_PREFIX:-}datadog/dd-trace-ci:php-framework-laravel'
     build:
       context: contrib
       target: laravel
@@ -16,11 +16,11 @@ services:
       - SYS_PTRACE
 
   redis:
-    image: redis:5.0.5
+    image: ${DOCKER_MIRROR_PREFIX:-}redis:5.0.5
     expose:
       - 6379
   memcached:
-    image: memcached
+    image: ${DOCKER_MIRROR_PREFIX:-}library/memcached:latest
     expose:
       - 11211
 

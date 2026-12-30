@@ -17,7 +17,7 @@ services:
       - SYS_PTRACE
 
   redis:
-    image: redis:5.0.5
+    image: ${DOCKER_MIRROR_PREFIX:-}redis:5.0.5
     expose:
       - 6379
   redis_cluster:
@@ -31,7 +31,7 @@ services:
       - 7004
       - 7005
   memcached:
-    image: memcached
+    image: ${DOCKER_MIRROR_PREFIX:-}library/memcached:latest
     expose:
       - 11211
 
