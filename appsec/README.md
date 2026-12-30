@@ -97,6 +97,25 @@ To execute the tests with memcheck (requires valgrind), use the following comman
 ```
 make xtest TESTS="--show-diff --show-mem -m"
 ```
+The harness of the libcurl linkage detection, which builds fake libcurl and
+ext/curl objects without PHP, is not part of `xtest` (Linux only). Run it with:
+```
+make curl_linkage_test
+```
+Nor is the harness of the calibration of libcurl's callback slots, which runs
+against the libcurl that `dlopen("libcurl.so.4")` finds (select another build
+with `LD_LIBRARY_PATH=<prefix>/lib`). CI runs it on every leg of the
+extension test job, with the libcurl of the image:
+```
+make curl_calibrate_test
+```
+The same goes for the harness of the PHP-agnostic core of the downstream curl
+collector (heads, hops, body sink) and the one of the fault-safe memory probe
+that validates `CURL *` handles:
+```
+make curl_collect_test
+make curl_handle_validate_test
+```
 #### Testing the helper
 
 The helper lives in the `helper-rust/` directory. See

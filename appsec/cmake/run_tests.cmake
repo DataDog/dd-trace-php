@@ -44,6 +44,45 @@ if(DD_APPSEC_ENABLE_COVERAGE)
 endif()
 
 add_dependencies(xtest xtest-prepare)
+
+# The libcurl linkage detection, against fake libcurl/ext/curl objects linked
+# in ways the CI PHP builds don't exercise (static libcurl, preloads, ...).
+# Not a dependency of xtest: CI runs it as its own step ("make
+# curl_linkage_test").
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_custom_target(curl_linkage_test
+        COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}"
+            ${CMAKE_SOURCE_DIR}/tests/curl_linkage/run.sh
+            ${CMAKE_BINARY_DIR}/curl_linkage_test
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+    # The calibration of libcurl's callback slots, against the system libcurl
+    # and a fake one. Not a dependency of xtest either: it belongs to the
+    # libcurl matrix job, which runs it against real libcurl builds.
+    add_custom_target(curl_calibrate_test
+        COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}"
+            ${CMAKE_SOURCE_DIR}/tests/curl_calibrate/run.sh
+            ${CMAKE_BINARY_DIR}/curl_calibrate_test
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+    # The PHP-agnostic core of the downstream curl collector (heads, hops and
+    # the phase rule, the body sink). Not a dependency of xtest: CI runs it as
+    # its own step ("make curl_collect_test").
+    add_custom_target(curl_collect_test
+        COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}"
+            ${CMAKE_SOURCE_DIR}/tests/curl_collect/run.sh
+            ${CMAKE_BINARY_DIR}/curl_collect_test
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+    # The fault-safe memory probe under seccomp filters and across fork. Not a
+    # dependency of xtest: CI runs it as its own step ("make
+    # curl_handle_validate_test").
+    add_custom_target(curl_handle_validate_test
+        COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}"
+            ${CMAKE_SOURCE_DIR}/tests/curl_handle_validate/run.sh
+            ${CMAKE_BINARY_DIR}/curl_handle_validate_test
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()
 if(TARGET ddtrace)
     add_dependencies(xtest ddtrace)
 endif()
