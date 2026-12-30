@@ -2459,13 +2459,7 @@ foreach ($arch_targets as $arch) {
   image: registry.ddbuild.io/images/base/gbi-ubuntu_2404:release
   tags: [ "arch:amd64" ]
   rules:
-    # NIGHTLY_BUILD is non-empty outside the rel-env nightly, so a bare `if: $NIGHTLY_BUILD` matched every pipeline.
-    - if: $NIGHTLY_BUILD == "true"
-      when: on_success
-    - if: $CI_COMMIT_REF_NAME =~ /^ddtrace-/
-      when: on_success
-    - when: manual
-      allow_failure: true
+    - when: on_success
   needs:
     - job: "prepare code"
       artifacts: true
@@ -2486,30 +2480,6 @@ foreach ($arch_targets as $arch) {
     paths:
       - 'upstream.env'
       - 'datadog-setup-x86_64-linux-gnu.tar'
-
-deploy_to_reliability_env:
-  stage: shared-pipeline-publish
-  allow_failure: true
-  needs:
-    - job: "bundle for reliability env"
-  rules:
-    - if: $NIGHTLY_BUILD == "true"
-      when: on_success
-    - when: manual
-      allow_failure: true
-  # Global variables (GIT_SUBMODULE_*) are forwarded downstream and override the reliability-env checkout.
-  inherit:
-    variables: [ RELIABILITY_ENV_BRANCH ]
-  trigger:
-    project: DataDog/apm-reliability/datadog-reliability-env
-    branch: $RELIABILITY_ENV_BRANCH
-  variables:
-    UPSTREAM_PACKAGE_JOB: "bundle for reliability env"
-    UPSTREAM_PROJECT_ID: $CI_PROJECT_ID
-    UPSTREAM_PROJECT_NAME: $CI_PROJECT_NAME
-    UPSTREAM_PIPELINE_ID: $CI_PIPELINE_ID
-    UPSTREAM_BRANCH: $CI_COMMIT_REF_NAME
-    UPSTREAM_COMMIT_SHA: $CI_COMMIT_SHA
 
 "generate github token":
   stage: pre-release
