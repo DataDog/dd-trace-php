@@ -70,6 +70,10 @@
             <directory>./Integrations/Laravel/V11_x</directory>
             <directory>./Integrations/CLI/Laravel/V11_X</directory>
         </testsuite>
+        <testsuite name="laravel-12x-test">
+            <directory>./Integrations/Laravel/V12_x</directory>
+            <directory>./Integrations/CLI/Laravel/V12_X</directory>
+        </testsuite>
         <testsuite name="laravel-latest-test">
             <directory>./Integrations/Laravel/Latest</directory>
             <directory>./Integrations/CLI/Laravel/Latest</directory>
