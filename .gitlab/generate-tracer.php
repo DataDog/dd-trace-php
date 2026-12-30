@@ -1010,6 +1010,7 @@ foreach ($xdebug_test_matrix as [$major_minor, $xdebug]):
   artifacts:
     paths:
       - "aggregated_tested_versions.json"
+      - "aggregated_tested_versions_by_runtime.json"
       - "integration_versions.md"
     when: "always"
   rules:

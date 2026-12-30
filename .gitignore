@@ -72,3 +72,6 @@ tests/tested_versions
 .gitlab/*-gen.yml
 .gitlab-ci-local/
 /.claude/settings.local.json
+
+# Written in CI by tooling/tested_versions/generate_supported_versions.py
+/supported_versions.json
