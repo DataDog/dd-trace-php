@@ -515,7 +515,10 @@ ddog_MaybeError ddog_sidecar_watch_process(struct ddog_SidecarTransport **transp
                                            int32_t *reader_fd);
 #endif
 
-bool ddog_shm_limiter_inc(const struct ddog_MaybeShmLimiter *limiter, uint32_t limit);
+/**
+ * Try to consume one admission at `admissions_per_second`, which may be fractional.
+ */
+bool ddog_shm_limiter_inc(const struct ddog_MaybeShmLimiter *limiter, double admissions_per_second);
 
 bool ddog_exception_hash_limiter_inc(struct ddog_SidecarTransport *connection,
                                      uint64_t hash,
