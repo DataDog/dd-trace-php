@@ -21,6 +21,7 @@ ZEND_EXTERN_MODULE_GLOBALS(datadog)
 #define DDAPPSEC_G(v) (DATADOG_G(appsec).v)
 
 void dd_appsec_rinit_once(void);
+bool dd_appsec_fully_disabled(void);
 int dd_appsec_rshutdown(bool ignore_verdict);
 
 #endif // DDAPPSEC_H

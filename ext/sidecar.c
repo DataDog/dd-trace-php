@@ -797,11 +797,8 @@ static void dd_sidecar_close_inherited_thread_transports(void) {
 // the state of the inherited one.
 static ddog_SidecarTransport *dd_sidecar_connect_after_fork(void) {
     if (datadog_sidecar_active_mode == DD_SIDECAR_CONNECTION_SUBPROCESS) {
-        ddog_SidecarTransport *transport = dd_sidecar_connect_with_mode(false);
-        if (!transport && datadog_endpoint) {
-            dd_free_endpoints();
-        }
-        return transport;
+        // On failure, the endpoints are kept: datadog_sidecar_ensure_active() needs them to retry.
+        return dd_sidecar_connect_with_mode(false);
     }
     if (datadog_sidecar_active_mode != DD_SIDECAR_CONNECTION_THREAD) {
         return NULL;
@@ -834,8 +831,10 @@ static ddog_SidecarTransport *dd_sidecar_connect_after_fork(void) {
     return transport;
 }
 
-void datadog_sidecar_handle_fork(void) {
 #ifndef _WIN32
+// Resets what refers to the connections of the parent, except for the one of this thread. Nothing
+// must be sent on them anymore.
+static void dd_sidecar_reset_inherited_state(void) {
 #ifdef __linux__
     // Do not change O_ASYNC/F_SETOWN on the inherited reader: its open file description
     // still belongs to the parent.
@@ -847,19 +846,25 @@ void datadog_sidecar_handle_fork(void) {
     // POSIX timers are not inherited across fork.
     dd_sidecar_retry_timer_created = false;
     atomic_store(&dd_sidecar_retry_after_ns, 0);
+    // Holds a duplicate of the connection.
     datadog_signals_reset_sidecar_flush_after_fork();
 #endif
     atomic_store(&dd_sidecar_signal_owner, 0);
 #ifdef __APPLE__
     atomic_store(&datadog_sidecar_crash_fd, -1);
 #endif
-    datadog_ffi_try("Failed clearing inherited sidecar state",
-                    ddog_sidecar_handle_fork_php());
-
-    // The inherited connections belong to the parent: nothing must be sent on them anymore.
 #ifdef ZTS
     dd_sidecar_close_inherited_thread_transports();
 #endif
+}
+#endif
+
+void datadog_sidecar_handle_fork(void) {
+#ifndef _WIN32
+    dd_sidecar_reset_inherited_state();
+    datadog_ffi_try("Failed clearing inherited sidecar state",
+                    ddog_sidecar_handle_fork_php());
+
     ddog_SidecarTransport *inherited = DATADOG_G(sidecar);
     DATADOG_G(sidecar) = NULL;
 
@@ -887,6 +892,19 @@ void datadog_sidecar_handle_fork(void) {
 
     dd_sidecar_arm_signal_transport(DATADOG_G(sidecar), DATADOG_G(sidecar), false);
 #endif
+}
+
+void datadog_sidecar_drop_inherited(void) {
+#ifndef _WIN32
+    dd_sidecar_reset_inherited_state();
+#endif
+    // This process does not use the sidecar: do not connect again.
+    datadog_sidecar_active_mode = DD_SIDECAR_CONNECTION_NONE;
+    if (DATADOG_G(sidecar)) {
+        // Only closes our copy of the socket, nothing is sent.
+        ddog_sidecar_transport_drop(DATADOG_G(sidecar));
+        DATADOG_G(sidecar) = NULL;
+    }
 }
 
 void datadog_sidecar_ensure_active(void) {

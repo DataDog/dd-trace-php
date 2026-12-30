@@ -70,8 +70,9 @@ final class PhpFpm implements Sapi
      * @param string|null $fpmGroup
      * @param bool $runAsSudo
      * @param array $masterInis
+     * @param int $maxRequests Requests after which FPM replaces a worker, 0 for no limit.
      */
-    public function __construct($rootPath, $host, $port, array $envs = [], array $inis = [], $maxChildren = 1, $fpmUser = null, $fpmGroup = null, $runAsSudo = false, array $masterInis = [])
+    public function __construct($rootPath, $host, $port, array $envs = [], array $inis = [], $maxChildren = 1, $fpmUser = null, $fpmGroup = null, $runAsSudo = false, array $masterInis = [], $maxRequests = 0)
     {
         $this->envs = $envs;
         $this->inis = $inis;
@@ -92,6 +93,7 @@ final class PhpFpm implements Sapi
             '{{fcgi_host}}' => $host,
             '{{fcgi_port}}' => $port,
             '{{max_children}}' => $maxChildren,
+            '{{max_requests}}' => $maxRequests,
             '{{envs}}' => $this->envsForConfFile(),
             '{{inis}}' => $this->inisForConfFile(),
             '{{error_log}}' => $logPath,

@@ -35,6 +35,8 @@
 #include <dlfcn.h>
 #include <limits.h>
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #else
 #include <components/pthread_polyfill.h>
 #include "crashtracking_windows.h"
@@ -50,6 +52,11 @@ bool datadog_has_excluded_module;
 zend_module_entry *datadog_module;
 #ifdef SIDECAR
 static int dd_main_pid;
+#ifndef _WIN32
+// The process whose sidecar state is set up. Negative while a forked process replaces the
+// inherited state.
+static _Atomic(int64_t) dd_activated_pid;
+#endif
 #endif
 #if PHP_VERSION_ID >= 80000 && PHP_VERSION_ID < 80200
 static bool dd_has_other_observers;
@@ -252,10 +259,51 @@ static void dd_activate_once(void) {
     // Complete default changes before other threads snapshot configuration.
     ddtrace_activate_once();
 #endif
+#ifndef _WIN32
+    atomic_store(&dd_activated_pid, (int64_t)getpid());
+#endif
 #endif
 }
 
 static pthread_once_t dd_activate_once_control = PTHREAD_ONCE_INIT;
+
+#if defined(SIDECAR) && !defined(_WIN32)
+// SAPIs fork their workers without pcntl_fork(), so no fork handler runs. That is fine as long as
+// the first request runs in the worker. But opcache.preload runs a request during startup: unless
+// PHP preloads in a separate process (opcache.preload_user), dd_activate_once() has then already
+// run in the parent, and all workers inherit its sidecar connection. They must not share it: each
+// one would consume acks meant for the others, until it considers the sidecar too busy and drops
+// its data.
+// Returns true in the first request of such a worker.
+static bool dd_activate_after_sapi_fork(void) {
+    int64_t pid = (int64_t)getpid();
+    int64_t owner = atomic_load(&dd_activated_pid);
+    while (owner != pid) {
+        // A negative PID owns the reset, other threads of this process wait for it. One inherited
+        // from a different process can be reclaimed.
+        if (owner != -pid && atomic_compare_exchange_strong(&dd_activated_pid, &owner, -pid)) {
+#ifdef APPSEC
+            if (datadog_appsec_initialized) {
+                dd_appsec_drop_inherited();
+            }
+#endif
+            if (datadog_disable) {
+                // E.g. ddtrace.disable=1 for a single FPM pool: RINIT and RSHUTDOWN still use an
+                // existing connection.
+                datadog_sidecar_drop_inherited();
+            } else {
+                datadog_force_new_instance_id();
+                datadog_sidecar_handle_fork();
+            }
+            atomic_store(&dd_activated_pid, pid);
+            return true;
+        }
+        sched_yield();
+        owner = atomic_load(&dd_activated_pid);
+    }
+    return false;
+}
+#endif
 #ifndef ZTS
 static zend_module_entry *dd_date_module;
 static void dd_clear_stale_date_tzcache(void);
@@ -294,8 +342,25 @@ static void datadog_activate(void) {
 
     // ZAI config is always set up
     pthread_once(&dd_activate_once_control, dd_activate_once);
+#if defined(SIDECAR) && !defined(_WIN32)
+    // Before zai_config_rinit(): applying the environment of the request may use the connection.
+    bool after_sapi_fork = dd_activate_after_sapi_fork();
+#endif
     zai_config_rinit();
 
+#if defined(SIDECAR) && !defined(_WIN32)
+#if defined(__linux__) && defined(TRACER)
+    if (after_sapi_fork && !datadog_disable) {
+        // The parent published its own context in its first RINIT. Like there, the process tags
+        // depend on the configuration of the request.
+        ddtrace_otel_tid_fork_handler();
+        zend_string *process_tags = datadog_process_tags_get_serialized();
+        datadog_publish_otel_process_context(dd_zend_string_to_CharSlice(process_tags));
+    }
+#else
+    UNUSED(after_sapi_fork);
+#endif
+#endif
 #ifdef SIDECAR
     if (!datadog_disable) {
         datadog_sidecar_ensure_active();
@@ -807,6 +872,18 @@ static PHP_MINIT_FUNCTION(datadog) {
 static PHP_MSHUTDOWN_FUNCTION(datadog) {
     UNUSED(module_number, type);
 
+#if defined(SIDECAR) && !defined(_WIN32)
+    if (atomic_load(&dd_activated_pid) != (int64_t)getpid()) {
+        // A worker which never handled a request: do not flush on the connection of its parent.
+#ifdef APPSEC
+        if (datadog_appsec_initialized) {
+            dd_appsec_drop_inherited();
+        }
+#endif
+        datadog_sidecar_drop_inherited();
+    }
+#endif
+
 #ifdef APPSEC
     if (datadog_appsec_initialized) {
         dd_appsec_mshutdown();
@@ -1132,6 +1209,9 @@ void datadog_internal_handle_fork(void) {
 #ifdef SIDECAR
     datadog_force_new_instance_id();
     datadog_sidecar_handle_fork();
+#ifndef _WIN32
+    atomic_store(&dd_activated_pid, (int64_t)getpid());
+#endif
 #endif
 #if defined(__linux__) && defined(TRACER)
     zend_string *process_tags = datadog_process_tags_get_serialized();
