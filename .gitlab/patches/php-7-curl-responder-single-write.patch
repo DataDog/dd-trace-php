@@ -1,0 +1,12 @@
+--- a/ext/curl/tests/responder/get.php
++++ b/ext/curl/tests/responder/get.php
+@@ -35,8 +35,7 @@
+       echo $_SERVER['REQUEST_METHOD'];
+       break;
+     default:
+-      echo "Hello World!\n";
+-      echo "Hello World!";
++      echo "Hello World!\nHello World!";
+       break;
+   }
+ ?>
