@@ -351,10 +351,10 @@ const char *ddog_remote_config_get_path(const struct ddog_RemoteConfigState *rem
 bool ddog_process_remote_configs(struct ddog_RemoteConfigState *remote_config);
 
 /**
- * Returns all loaded remote config entries as a JSON object:
- *   { "config_id": "content_summary", ... }
- * For live debugger entries the value is the probe ID (or "service_config").
- * For dynamic config entries the value is "apm_tracing".
+ * Returns all loaded remote config entries as a JSON object, which maps each config id to a
+ * summary of its content. Live debugger entries are summarized as
+ * `{"type": "probe", "id": <probe id>}` and `{"type": "service_config", "id": <config id>}`,
+ * dynamic config entries as `{"type": "apm_tracing"}`.
  * The returned pointer must be freed with `ddog_remote_config_loaded_configs_free`.
  */
 char *ddog_remote_config_get_loaded_configs(const struct ddog_RemoteConfigState *remote_config);
@@ -440,6 +440,15 @@ ddog_MaybeError ddog_send_debugger_diagnostics(const struct ddog_RemoteConfigSta
                                                const struct ddog_InstanceId *instance_id,
                                                const struct ddog_Probe *probe,
                                                uint64_t timestamp);
+
+/**
+ * Sends the ERROR diagnostics of a probe whose definition is invalid.
+ */
+ddog_MaybeError ddog_send_invalid_probe_diagnostics(const struct ddog_RemoteConfigState *remote_config_state,
+                                                    struct ddog_SidecarTransport **transport,
+                                                    const struct ddog_InstanceId *instance_id,
+                                                    const struct ddog_InvalidProbe *probe,
+                                                    uint64_t timestamp);
 
 struct ddog_VoidResult datadog_crasht_init_with_sidecar(struct ddog_Config ffi_config,
                                                         ddog_crasht_Metadata metadata,

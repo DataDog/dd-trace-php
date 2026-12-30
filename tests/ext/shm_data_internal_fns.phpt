@@ -1,5 +1,5 @@
 --TEST--
-get_loaded_remote_configs, get_agent_info, get_agent_sampling_config return correct content
+get_loaded_remote_configs, get_agent_info, get_agent_sampling_config return correct content, including probe ids which contain JSON string delimiters
 --SKIPIF--
 <?php include __DIR__ . '/includes/skipif_no_dev_env.inc'; ?>
 <?php if (getenv('USE_ZEND_ALLOC') === '0' && !getenv('SKIP_ASAN')) die('skip: valgrind is too slow for timing-sensitive RC polling'); ?>
@@ -81,9 +81,10 @@ var_dump(isset($sampling['rate_by_service'][$marker]));
 var_dump((float)($sampling['rate_by_service']['service:shm_data_test,env:test'] ?? -1));
 
 $apmPath = put_dynamic_config_file(['tracing_sampling_rate' => 0.5], 'shm_data_test', 'test');
-$probeId = "log1a2b3c4d-0000-0000-0000-000000000001";
+$probePath = "datadog/2/LIVE_DEBUGGING/logProbe_log1a2b3c4d-0000-0000-0000-000000000001/config";
+$probeId = 'log1a2b3c4d "quoted" \\ id';
 put_rc_file(
-    "datadog/2/LIVE_DEBUGGING/logProbe_{$probeId}/config",
+    $probePath,
     json_encode([
         "id"             => $probeId,
         "version"        => 0,
@@ -123,7 +124,7 @@ foreach ($loaded as $entry) {
 }
 
 del_rc_file($apmPath);
-del_rc_file("datadog/2/LIVE_DEBUGGING/logProbe_{$probeId}/config");
+del_rc_file($probePath);
 
 ?>
 --CLEAN--
