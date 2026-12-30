@@ -285,34 +285,61 @@ windows_test_c_job("windows test_c: zts", "zts", [
       "${REQUEST_REPLAYER_PHP}" -r "copy('https://getcomposer.org/installer', '/tmp/composer-setup.php');"
       "${REQUEST_REPLAYER_PHP}" /tmp/composer-setup.php --install-dir=/tmp --filename=composer.phar
       (cd dockerfiles/services/request-replayer/src && "${REQUEST_REPLAYER_PHP}" /tmp/composer.phar install --no-interaction)
-      # `sudo -b` (not `sudo ... &`): a non-interactive shell's `&` doesn't put the
-      # backgrounded job in its own process group, so it stays in sudo's -- and sudo,
-      # with pty allocation (common on macOS), waits for the whole process group to exit
-      # before returning. `-b` is sudo's own flag for backgrounding the command, so sudo
-      # itself returns immediately instead of waiting on this long-lived server. Even so,
-      # explicitly kill the server in after_script below (via its captured PID) rather than
-      # relying purely on detachment: the job still hung once even with -b, most likely
-      # some other inherited handle back to the runner's own output pipe, and killing it
-      # outright sidesteps whatever that is rather than chasing it further.
-      sudo -b bash -c "cd '${CI_PROJECT_DIR}/dockerfiles/services/request-replayer/src' && PHP_CLI_SERVER_WORKERS='${PHP_CLI_SERVER_WORKERS}' DD_REQUEST_DUMPER_FILE='${DD_REQUEST_DUMPER_FILE}' nohup '${REQUEST_REPLAYER_PHP}' -S 127.0.0.1:80 index.php < /dev/null > '${CI_PROJECT_DIR}/artifacts/request-replayer.log' 2>&1 & echo \$! > '${CI_PROJECT_DIR}/artifacts/request-replayer.pid'"
   script:
     - export PATH="${PHP_INSTALL_DIR}/bin:${PATH}"
     - export TEST_PHP_JUNIT="${CI_PROJECT_DIR}/artifacts/tests/php-tests.xml"
     - php --version
     - sh appsec/tests/run-body-parser-rust-tests.sh
     - make -j"$(sysctl -n hw.ncpu)"
-    - timeout 20m make test_c
-    # GitLab's "step_script" (before_script + script) itself doesn't return while
-    # request-replayer is still alive -- confirmed by a run where the test suite finished
-    # cleanly (0 failures) but the job then sat idle until GitLab's own 1h job timeout
-    # killed it, with after_script never even starting. So kill it here, at the end of
-    # script itself, not only in after_script (kept below as a backstop for a failing
-    # script: that never reaches this line).
-    - test -f "${CI_PROJECT_DIR}/artifacts/request-replayer.pid" && sudo kill -9 "$(cat "${CI_PROJECT_DIR}/artifacts/request-replayer.pid")" || true
+    - |
+      # Start and tear down request-replayer inside the same shell block as `make test_c`.
+      # GitLab's step_script hangs until the 1h job timeout if request-replayer is still
+      # alive when script exits (including on early build or test failure), with
+      # after_script never starting. An EXIT trap guarantees the server and its
+      # PHP_CLI_SERVER_WORKERS children are terminated on every exit path.
+      cleanup_request_replayer() {
+        if [ -f "${CI_PROJECT_DIR}/artifacts/request-replayer.pid" ]; then
+          pid="$(cat "${CI_PROJECT_DIR}/artifacts/request-replayer.pid")"
+          if [ -n "${pid}" ]; then
+            sudo pkill -9 -P "${pid}" 2>/dev/null || true
+            sudo kill -9 "${pid}" 2>/dev/null || true
+          fi
+          rm -f "${CI_PROJECT_DIR}/artifacts/request-replayer.pid"
+        fi
+        sudo pkill -9 -f 'request-replayer/src/metricsserver\.php' 2>/dev/null || true
+      }
+      trap cleanup_request_replayer EXIT
+      REQUEST_REPLAYER_PHP="${REQUEST_REPLAYER_PHP:-$(brew --prefix php)/bin/php}"
+      # `sudo -b` puts the backgrounded server in its own process group so sudo returns immediately.
+      sudo -b bash -c "cd '${CI_PROJECT_DIR}/dockerfiles/services/request-replayer/src' && PHP_CLI_SERVER_WORKERS='${PHP_CLI_SERVER_WORKERS}' DD_REQUEST_DUMPER_FILE='${DD_REQUEST_DUMPER_FILE}' nohup '${REQUEST_REPLAYER_PHP}' -S 127.0.0.1:80 index.php < /dev/null > '${CI_PROJECT_DIR}/artifacts/request-replayer.log' 2>&1 & echo \$! > '${CI_PROJECT_DIR}/artifacts/request-replayer.pid'"
+      # Polling loop (--retry intentionally omitted); /info is non-recording.
+      ready=0
+      for _ in $(seq 1 20); do
+        if [ -s "${CI_PROJECT_DIR}/artifacts/request-replayer.pid" ] && curl -sf --max-time 1 http://127.0.0.1:80/info >/dev/null 2>&1; then
+          ready=1
+          break
+        fi
+        sleep 0.25
+      done
+      if [ "${ready}" -ne 1 ]; then
+        echo "ERROR: request-replayer failed to become ready on 127.0.0.1:80" >&2
+        cat "${CI_PROJECT_DIR}/artifacts/request-replayer.log" >&2 || true
+        exit 1
+      fi
+      timeout 20m make test_c
   after_script:
     - mkdir -p "${CI_PROJECT_DIR}/artifacts/diffs"
     - find . -type f \( -name '*.diff' -o -name '*.mem' \) -not -path '*/vendor/*' -exec cp '{}' "${CI_PROJECT_DIR}/artifacts/diffs/" \; || true
-    - test -f "${CI_PROJECT_DIR}/artifacts/request-replayer.pid" && sudo kill -9 "$(cat "${CI_PROJECT_DIR}/artifacts/request-replayer.pid")" || true
+    - |
+      if [ -f "${CI_PROJECT_DIR}/artifacts/request-replayer.pid" ]; then
+        pid="$(cat "${CI_PROJECT_DIR}/artifacts/request-replayer.pid")"
+        if [ -n "${pid}" ]; then
+          sudo pkill -9 -P "${pid}" 2>/dev/null || true
+          sudo kill -9 "${pid}" 2>/dev/null || true
+        fi
+        rm -f "${CI_PROJECT_DIR}/artifacts/request-replayer.pid"
+      fi
+      sudo pkill -9 -f 'request-replayer/src/metricsserver\.php' 2>/dev/null || true
   artifacts:
     when: always
     reports:
