@@ -331,21 +331,41 @@ unsafe extern "C" fn alloc_prof_malloc_custom(
 }
 
 #[inline(always)]
+unsafe fn current_execute_data() -> *mut zend::zend_execute_data {
+    #[cfg(php_zts)]
+    return current_execute_data_from_cache(module_globals::get_tsrm_ls_cache());
+    #[cfg(not(php_zts))]
+    ptr::addr_of!(zend::executor_globals.current_execute_data).read()
+}
+
+#[inline(always)]
 unsafe fn alloc_prof_malloc_impl<const CUSTOM: bool>(len: size_t) -> *mut c_void {
     #[cfg(feature = "debug_stats")]
     ALLOCATION_PROFILING_COUNT.fetch_add(1, Relaxed);
     #[cfg(feature = "debug_stats")]
     ALLOCATION_PROFILING_SIZE.fetch_add(len as u64, Relaxed);
 
-    #[cfg(php_zts)]
-    let ls_cache = module_globals::get_tsrm_ls_cache();
-    #[cfg(php_zts)]
-    let globals = module_globals::get_profiler_globals_from_cache(ls_cache);
-    #[cfg(not(php_zts))]
     let globals = module_globals::get_profiler_globals();
+
+    // Decide whether to sample before forwarding so the common unsampled path
+    // ends in a tail call into the allocator.
+    if let Some(reported_len) = allocation_size_class(len) {
+        if ProfilerGlobals::consume_sampling_budget(globals, reported_len) {
+            return alloc_prof_malloc_slow::<CUSTOM>(globals, len, reported_len);
+        }
+    }
+
+    forward_malloc::<CUSTOM>(globals, len)
+}
+
+#[inline(always)]
+unsafe fn forward_malloc<const CUSTOM: bool>(
+    globals: *mut ProfilerGlobals,
+    len: size_t,
+) -> *mut c_void {
     let state = (*globals).zend_mm_state.get();
 
-    let ptr = if CUSTOM {
+    if CUSTOM {
         let alloc = state.prev_custom_mm_alloc.unwrap();
         #[cfg(php_debug)]
         let ptr = alloc(len, ptr::null(), 0, ptr::null(), 0);
@@ -361,24 +381,26 @@ unsafe fn alloc_prof_malloc_impl<const CUSTOM: bool>(len: size_t) -> *mut c_void
         #[cfg(not(php_debug))]
         let ptr = zend::_zend_mm_alloc(heap, len);
         ptr
-    };
-
-    let Some(len) = allocation_size_class(len) else {
-        return ptr;
-    };
-    if ProfilerGlobals::should_collect(globals, len) {
-        #[cfg(php_zts)]
-        let execute_data = current_execute_data_from_cache(ls_cache);
-        #[cfg(not(php_zts))]
-        let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
-        collect_allocation(
-            unsafe { &(*globals).interrupt_count },
-            execute_data,
-            ptr,
-            len,
-        );
     }
+}
 
+// Keep refill and sample collection out of line so the unsampled path saves no
+// extra registers.
+#[cold]
+#[inline(never)]
+unsafe fn alloc_prof_malloc_slow<const CUSTOM: bool>(
+    globals: *mut ProfilerGlobals,
+    len: size_t,
+    reported_len: size_t,
+) -> *mut c_void {
+    ProfilerGlobals::refill_sampling_interval(globals);
+    let ptr = forward_malloc::<CUSTOM>(globals, len);
+    collect_allocation(
+        &(*globals).interrupt_count,
+        current_execute_data(),
+        ptr,
+        reported_len,
+    );
     ptr
 }
 
@@ -522,15 +544,60 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
     #[cfg(feature = "debug_stats")]
     ALLOCATION_PROFILING_SIZE.fetch_add(len as u64, Relaxed);
 
-    #[cfg(php_zts)]
-    let ls_cache = module_globals::get_tsrm_ls_cache();
-    #[cfg(php_zts)]
-    let globals = module_globals::get_profiler_globals_from_cache(ls_cache);
-    #[cfg(not(php_zts))]
     let globals = module_globals::get_profiler_globals();
+
+    if !UNTRACK {
+        // Without live-heap tracking, decide whether to sample first so the
+        // common path ends in a tail call, like in `alloc_prof_malloc_impl`.
+        if let Some(reported_len) = allocation_size_class(len) {
+            if ProfilerGlobals::consume_sampling_budget(globals, reported_len) {
+                return alloc_prof_realloc_slow::<CUSTOM>(globals, prev_ptr, len, reported_len);
+            }
+        }
+        return forward_realloc::<CUSTOM>(globals, prev_ptr, len);
+    }
+
+    let ptr = forward_realloc::<CUSTOM>(globals, prev_ptr, len);
+
+    if ptr.is_null() {
+        // Under custom libc-backed allocators (e.g. USE_ZEND_ALLOC=0 on glibc),
+        // realloc(prev_ptr, 0) frees prev_ptr and returns NULL. Otherwise a NULL
+        // return means realloc failed (e.g. fallible _ferealloc) and left
+        // prev_ptr live.
+        if CUSTOM && len == 0 && !prev_ptr.is_null() {
+            untrack_allocation(prev_ptr);
+        }
+        return ptr;
+    }
+
+    if !prev_ptr.is_null() {
+        untrack_allocation(prev_ptr);
+    }
+
+    let Some(len) = allocation_size_class(len) else {
+        return ptr;
+    };
+    if ProfilerGlobals::should_collect(globals, len) {
+        collect_allocation(
+            &(*globals).interrupt_count,
+            current_execute_data(),
+            ptr,
+            len,
+        );
+    }
+
+    ptr
+}
+
+#[inline(always)]
+unsafe fn forward_realloc<const CUSTOM: bool>(
+    globals: *mut ProfilerGlobals,
+    prev_ptr: *mut c_void,
+    len: size_t,
+) -> *mut c_void {
     let state = (*globals).zend_mm_state.get();
 
-    let ptr = if CUSTOM {
+    if CUSTOM {
         let realloc = state.prev_custom_mm_realloc.unwrap();
         #[cfg(php_debug)]
         let ptr = realloc(prev_ptr, len, ptr::null(), 0, ptr::null(), 0);
@@ -546,39 +613,28 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
         #[cfg(not(php_debug))]
         let ptr = zend::_zend_mm_realloc(heap, prev_ptr, len);
         ptr
-    };
-
-    if ptr.is_null() {
-        // Under custom libc-backed allocators (e.g. USE_ZEND_ALLOC=0 on glibc),
-        // realloc(prev_ptr, 0) frees prev_ptr and returns NULL. Otherwise a NULL
-        // return means realloc failed (e.g. fallible _ferealloc) and left
-        // prev_ptr live.
-        if UNTRACK && CUSTOM && len == 0 && !prev_ptr.is_null() {
-            untrack_allocation(prev_ptr);
-        }
-        return ptr;
     }
+}
 
-    if UNTRACK && !prev_ptr.is_null() {
-        untrack_allocation(prev_ptr);
-    }
-
-    let Some(len) = allocation_size_class(len) else {
-        return ptr;
-    };
-    if ProfilerGlobals::should_collect(globals, len) {
-        #[cfg(php_zts)]
-        let execute_data = current_execute_data_from_cache(ls_cache);
-        #[cfg(not(php_zts))]
-        let execute_data = ptr::addr_of!(zend::executor_globals.current_execute_data).read();
+// See `alloc_prof_malloc_slow`.
+#[cold]
+#[inline(never)]
+unsafe fn alloc_prof_realloc_slow<const CUSTOM: bool>(
+    globals: *mut ProfilerGlobals,
+    prev_ptr: *mut c_void,
+    len: size_t,
+    reported_len: size_t,
+) -> *mut c_void {
+    ProfilerGlobals::refill_sampling_interval(globals);
+    let ptr = forward_realloc::<CUSTOM>(globals, prev_ptr, len);
+    if !ptr.is_null() {
         collect_allocation(
-            unsafe { &(*globals).interrupt_count },
-            execute_data,
+            &(*globals).interrupt_count,
+            current_execute_data(),
             ptr,
-            len,
+            reported_len,
         );
     }
-
     ptr
 }
 
