@@ -69,6 +69,7 @@ dd_dump_spans();
 --EXPECTF--
 The span stack after a fiber start is not equal to the primary one: bool(true)
 Hook: Fiber->start
+Hook: Fiber->start
 Hook: Fiber::suspend
 The span stack after a fiber resumption is not equal to the primary one: bool(true)
 Hook: inFiber
@@ -82,13 +83,14 @@ spans(\DDTrace\SpanData) (1) {
     _dd.top_level => 1
     Fiber.start (fiber_stack_switch.php, Fiber.start, cli)
       inFiber (fiber_stack_switch.php, inFiber, cli)
-        otherFiber (fiber_stack_switch.php, otherFiber, cli) (error: Thrown Exception: ex in %s:%d)
-          error.message => Thrown Exception: ex in %s:%d
-          error.type => Exception
-          error.stack => #0 [internal function]: otherFiber()
+        Fiber.start (fiber_stack_switch.php, Fiber.start, cli)
+          otherFiber (fiber_stack_switch.php, otherFiber, cli) (error: Thrown Exception: ex in %s:%d)
+            error.message => Thrown Exception: ex in %s:%d
+            error.type => Exception
+            error.stack => #0 [internal function]: otherFiber()
 #1 %s(%d): Fiber->resume()
 #2 {main}
-          Fiber.suspend (fiber_stack_switch.php, Fiber.suspend, cli)
+            Fiber.suspend (fiber_stack_switch.php, Fiber.suspend, cli)
         Fiber.suspend (fiber_stack_switch.php, Fiber.suspend, cli)
     Fiber.resume (fiber_stack_switch.php, Fiber.resume, cli)
     Fiber.resume (fiber_stack_switch.php, Fiber.resume, cli) (error: Thrown Exception: ex in %s:%d)

@@ -72,6 +72,8 @@ typedef struct {
     ddtrace_span_stack *active_stack; // never NULL except tracer is disabled
     ddtrace_span_stack *top_closed_stack;
     HashTable traced_spans; // tie a span to a specific active execute_data
+    // NULL in the main fiber. Swoole with fiber mock does not set EG(current_fiber_context), thus the fiber switch observer sets this value.
+    void *current_fiber_context;
     uint32_t open_spans_count;
     uint32_t baggage_extract_count;
     uint32_t baggage_inject_count;
