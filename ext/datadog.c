@@ -256,6 +256,7 @@ static void dd_activate_once(void) {
 }
 
 static pthread_once_t dd_activate_once_control = PTHREAD_ONCE_INIT;
+static pthread_once_t dd_rinit_once_control = PTHREAD_ONCE_INIT;
 #ifndef ZTS
 static zend_module_entry *dd_date_module;
 static void dd_clear_stale_date_tzcache(void);
@@ -711,8 +712,11 @@ static PHP_MINIT_FUNCTION(datadog) {
     __cxa_atexit(dd_clean_main_thread_locals, NULL, __dso_handle);
 #endif
 
-    // Reset on every minit for `apachectl graceful`.
+    // Reset on every minit for `apachectl graceful` and FrankenPHP reloads.
+    datadog_disable = 0;
+    datadog_has_excluded_module = false;
     dd_activate_once_control = (pthread_once_t)PTHREAD_ONCE_INIT;
+    dd_rinit_once_control = (pthread_once_t)PTHREAD_ONCE_INIT;
 #ifdef TRACER
     dd_tracer_first_rinit_control = (pthread_once_t)PTHREAD_ONCE_INIT;
 #endif
@@ -882,8 +886,6 @@ static void dd_rinit_once(void) {
     datadog_startup_logging_first_rinit();
 #endif
 }
-
-static pthread_once_t dd_rinit_once_control = PTHREAD_ONCE_INIT;
 
 static PHP_RINIT_FUNCTION(datadog) {
     UNUSED(module_number, type);

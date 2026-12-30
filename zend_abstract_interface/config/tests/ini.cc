@@ -6,6 +6,7 @@ extern "C" {
 }
 
 #include "zai_tests_common.hpp"
+#include <thread>
 
 typedef enum {
     EXT_CFG_INI_FOO_BOOL,
@@ -651,3 +652,36 @@ TEA_TEST_CASE_BARE("config/ini", "second consumer extension causes original_on_m
     tea_sapi_mshutdown();
     tea_sapi_sshutdown();
 })
+
+#define CHECK_STEP(cond) do { if (!(cond)) { failed_line = __LINE__; return; } } while (0)
+TEA_TEST_CASE_BARE("config/ini", "reloading across mshutdown resets runtime and first-rinit state", {
+    // Run each SAPI lifecycle on a fresh OS thread: FrankenPHP spawns a new php-main thread on
+    // reload, and PHP 7.0/7.1 ZTS does not clear libphp7's hidden _tsrm_ls_cache in tsrm_shutdown().
+    for (int round = 0; round < 2; round++) {
+        int failed_line = 0;
+        std::thread([&]() {
+            CHECK_STEP(::tea_sapi_sinit());
+            ext_zai_config_ctor(PHP_MINIT(zai_config_ini));
+            if (round == 0) {
+                CHECK_STEP(::tea_sapi_append_system_ini_entry("zai_config.INI_FOO_BOOL", "0"));
+            }
+            CHECK_STEP(::tea_sapi_minit());
+            CHECK_STEP(!zai_config_is_initialized() && !zai_config_first_rinit_done);
+
+            CHECK_STEP(::tea_sapi_rinit());
+            zval *value = zai_config_get_value(EXT_CFG_INI_FOO_BOOL);
+            bool ok = zai_config_is_initialized() && zai_config_first_rinit_done
+                && value != NULL && Z_TYPE_P(value) == (round == 0 ? IS_FALSE : IS_TRUE);
+            ::tea_sapi_rshutdown();
+            CHECK_STEP(ok && !zai_config_is_initialized());
+
+            ::tea_sapi_mshutdown();
+            bool reset = !zai_config_first_rinit_done;
+            ::tea_sapi_sshutdown();
+            CHECK_STEP(reset);
+        }).join();
+        INFO("round=" << round << " failed_line=" << failed_line);
+        REQUIRE(failed_line == 0);
+    }
+})
+#undef CHECK_STEP

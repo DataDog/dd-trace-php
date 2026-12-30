@@ -167,8 +167,6 @@ zai_config_entry datadog_config_entries[] = {DD_ALL_CONFIGURATIONS};
 #undef CALIAS
 #undef CONFIG
 
-bool runtime_config_first_init = false;
-
 static char dd_tolower_ascii(char c) { return c >= 'A' && c <= 'Z' ? c - ('A' - 'a') : c; }
 
 #if defined(_WIN32) && PHP_VERSION_ID < 80000 && !defined(restrict)
@@ -260,6 +258,4 @@ void datadog_config_first_rinit() {
     if (!get_global_DD_INSTRUMENTATION_TELEMETRY_ENABLED() && get_DD_APPSEC_SCA_ENABLED()) {
         LOG(WARN, "DD_APPSEC_SCA_ENABLED requires DD_INSTRUMENTATION_TELEMETRY_ENABLED in order to work");
     }
-
-    runtime_config_first_init = true;
 }

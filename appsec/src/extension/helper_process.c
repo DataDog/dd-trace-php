@@ -79,6 +79,7 @@ void dd_helper_shutdown(void)
 {
     if (_shared_state) {
         munmap(_shared_state, sizeof(dd_helper_shared_state));
+        _shared_state = NULL;
     }
 }
 

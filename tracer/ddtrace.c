@@ -390,6 +390,7 @@ void ddtrace_minit_late() {
 }
 
 void ddtrace_mshutdown() {
+    dd_rinit_once_done = false;
     ddtrace_ffe_shutdown();
     zai_uhook_mshutdown();
     zai_hook_mshutdown();

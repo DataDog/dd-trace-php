@@ -948,11 +948,16 @@ void datadog_sidecar_finalize(bool clear_application) {
 void datadog_sidecar_shutdown(void) {
 #ifdef __linux__
     dd_sidecar_cancel_retry();
-    dd_sidecar_liveness_t watch = atomic_exchange(&dd_sidecar_liveness, ((dd_sidecar_liveness_t){.fd = -1}));
+    dd_sidecar_liveness_t watch = atomic_load(&dd_sidecar_liveness);
+    while (!atomic_compare_exchange_weak(
+        &dd_sidecar_liveness, &watch,
+        ((dd_sidecar_liveness_t){.fd = -1, .generation = watch.generation}))) {
+    }
     if (watch.fd >= 0) {
         close(watch.fd);
     }
     dd_sidecar_transport_generation = 0;
+    atomic_store(&dd_sidecar_retry_after_ns, 0);
 #endif
     // Prevent reconnect from firing during shutdown-phase sidecar calls.
     if (DATADOG_G(sidecar)) {

@@ -397,6 +397,7 @@ static void zai_interceptor_find_opcache_handle(void *ext) {
 
 // opcache startup NULLs its handle. MINIT is executed before extension startup.
 void zai_interceptor_minit(void) {
+    opcache_handle = NULL;
     zend_llist_apply(&zend_extensions, zai_interceptor_find_opcache_handle);
 }
 

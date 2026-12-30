@@ -248,8 +248,10 @@ void ddtrace_ffe_startup(void) {
 void ddtrace_ffe_shutdown(void) {
     if (dd_ffe.cdn_config) {
         ddog_ffe_cdn_config_drop(dd_ffe.cdn_config);
-        dd_ffe.cdn_config = NULL;
     }
+    memset(&dd_ffe, 0, sizeof(dd_ffe));
+    atomic_store(&dd_ffe_diagnostics_reported, 0);
+    atomic_store(&dd_ffe_initialization_deadline_ns, 0);
 }
 
 void ddtrace_ffe_handle_fork(void) {
