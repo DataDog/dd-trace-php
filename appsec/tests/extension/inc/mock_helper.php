@@ -59,10 +59,16 @@ class Helper {
             $esc_resp .= " " . escapeshellarg(json_encode($response));
         }
 
-        $cmd = "'{$this->mock_helper_path}' --lock {$this->lock_path}" .
+        // exec, so that proc_get_status() and SIGTERM target mock_helper
+        // rather than the shell
+        $cmd = "exec '{$this->mock_helper_path}' --lock {$this->lock_path}" .
             ($continuous ? ' --continuous ' : '') .
             ($no_wait_shutdown ? ' --no-wait-shutdown ' : '') . ' ' . $esc_resp;
 
+        // Truncating a reused log makes ext4 flush it on the last close, which
+        // can stall mock_helper's exit for seconds under I/O load
+        @unlink(STDOUT_PATH);
+        @unlink(STDERR_PATH);
         $this->process = proc_open($cmd, $this->descriptors, $pipes, null,
             array('GLOG_logtostderr' => '1', 'GLOG_v' => '1'));
         $this->command_pipe = end($pipes);
