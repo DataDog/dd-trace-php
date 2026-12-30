@@ -11,7 +11,8 @@ You are analyzing whether the latest libdatadog is API-compatible with dd-trace-
 
 ## Important constraints
 
-- You **cannot** run cargo, make, or any other build/test commands. There is no Rust compiler available. Reason about changes from the error messages and source code alone.
+- You **cannot** run cargo, make, or any other build/test commands. There is no Rust compiler available in this job. Reason about changes from the error messages and source code alone.
+- Do **not** edit `Cargo.lock`. A downstream `sync cargo lock` job runs real `cargo` to update and verify `Cargo.lock` after your edits.
 - Do **not** edit anything under the `libdatadog/` source directory.
 - Do **not** skip existing code just to satisfy tests, do not comment out failing tests, do not downgrade trait bounds or version requirements to hide incompatibilities.
 
