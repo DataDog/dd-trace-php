@@ -5,6 +5,12 @@
 unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
 
 RUSTFLAGS="${RUSTFLAGS:-} --cfg tokio_unstable"
+# Unwinders outside the process (eBPF profilers, debuggers) and the crash
+# tracker need .eh_frame for every function, including the profiler's
+# frameless function trampolines. With panic=abort, rustc only emits it when
+# fat LTO merges in the standard library's unwind tables; without LTO (e.g.
+# the php-debug profile) it would only emit .debug_frame.
+RUSTFLAGS="$RUSTFLAGS -C force-unwind-tables=yes"
 
 if test -n "$SHARED"; then
   RUSTFLAGS="$RUSTFLAGS --cfg php_shared_build"

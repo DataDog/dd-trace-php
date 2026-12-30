@@ -146,6 +146,176 @@ extern "C" fn collect_time_if_enabled(execute_data: *mut zend_execute_data, inte
     }
 }
 
+/// Trampolines for frameless function (FLF) handlers.
+///
+/// Since PHP 8.4 the VM calls frameless functions directly, without an
+/// execute_data frame or a call to zend_execute_internal, so their samples
+/// can't be collected when they return. The profiler instead replaces each
+/// handler with a trampoline that calls the original handler and then the
+/// interrupt function.
+///
+/// The trampolines are ordinary functions of this library, so unwinders find
+/// their unwind information like any other function's: libgcc's and LLVM's
+/// _Unwind_*, nongnu libunwind (the crashtracker), debuggers, perf and eBPF
+/// profilers. compile_rust.sh forces unwind tables, which panic=abort
+/// otherwise leaves out unless LTO merges in the standard library's.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    any(php_frameless, test)
+))]
+pub(crate) mod flf_trampolines {
+    use std::ffi::c_void;
+    use std::ptr;
+    use std::sync::atomic::{AtomicPtr, Ordering};
+
+    /// Number of trampolines. PHP 8.6 registers 37 frameless handlers.
+    pub const COUNT: usize = 256;
+
+    /// A frameless handler takes the return value and 0 to 3 arguments, all
+    /// pointers. They are passed in registers on x86_64 and aarch64, so a
+    /// handler with fewer parameters ignores the extra ones.
+    type Handler = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void);
+
+    /// The handler trampoline `i` calls.
+    static TARGETS: [AtomicPtr<c_void>; COUNT] = [const { AtomicPtr::new(ptr::null_mut()) }; COUNT];
+
+    /// The function every trampoline calls after its handler returns.
+    static INTERRUPT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+    /// # Safety
+    /// Only called by PHP, as a frameless handler, after [set_target] and
+    /// [set_interrupt].
+    #[inline(never)]
+    unsafe extern "C" fn trampoline<const I: usize>(
+        return_value: *mut c_void,
+        arg1: *mut c_void,
+        arg2: *mut c_void,
+        arg3: *mut c_void,
+    ) {
+        let target: Handler = std::mem::transmute(TARGETS[I].load(Ordering::Relaxed));
+        target(return_value, arg1, arg2, arg3);
+        let interrupt: unsafe extern "C" fn() =
+            std::mem::transmute(INTERRUPT.load(Ordering::Relaxed));
+        interrupt();
+    }
+
+    /// Expands `trampolines!(0 ; 1 2 4 ...)` to `[trampoline::<0>, ...]`,
+    /// doubling the list once per bit: [0], [0, 1], [0, 1, 2, 3], ...
+    macro_rules! trampolines {
+        ($($i:expr),* ; ) => { [$(trampoline::<{ $i }> as Handler),*] };
+        ($($i:expr),* ; $bit:literal $($rest:literal)*) => {
+            trampolines!($($i),* , $($i + $bit),* ; $($rest)*)
+        };
+    }
+
+    static TRAMPOLINES: [Handler; COUNT] = trampolines!(0 ; 1 2 4 8 16 32 64 128);
+
+    /// The address of trampoline `i`.
+    pub fn trampoline_addr(i: usize) -> *mut c_void {
+        TRAMPOLINES[i] as *mut c_void
+    }
+
+    /// Whether `addr` is one of the trampolines.
+    pub fn is_trampoline(addr: *const c_void) -> bool {
+        TRAMPOLINES
+            .iter()
+            .any(|&trampoline| trampoline as *const c_void == addr)
+    }
+
+    /// Makes trampoline `i` call `target`, a frameless handler.
+    pub fn set_target(i: usize, target: *const c_void) {
+        TARGETS[i].store(target as *mut c_void, Ordering::Relaxed);
+    }
+
+    /// Makes every trampoline call `interrupt` after its handler returns.
+    pub fn set_interrupt(interrupt: unsafe extern "C" fn()) {
+        INTERRUPT.store(interrupt as *mut c_void, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::RefCell;
+        use std::sync::Mutex;
+
+        #[derive(Debug, PartialEq)]
+        enum Call {
+            Target(&'static str, [usize; 4]),
+            Interrupt,
+        }
+
+        thread_local! {
+            static CALLS: RefCell<Vec<Call>> = const { RefCell::new(Vec::new()) };
+        }
+
+        /// Tests run in parallel and the slots are global.
+        static SLOTS: Mutex<()> = Mutex::new(());
+
+        extern "C" fn handler_a(
+            rv: *mut c_void,
+            a1: *mut c_void,
+            a2: *mut c_void,
+            a3: *mut c_void,
+        ) {
+            let args = [rv as usize, a1 as usize, a2 as usize, a3 as usize];
+            CALLS.with_borrow_mut(|calls| calls.push(Call::Target("a", args)));
+        }
+
+        extern "C" fn handler_b(
+            rv: *mut c_void,
+            a1: *mut c_void,
+            a2: *mut c_void,
+            a3: *mut c_void,
+        ) {
+            let args = [rv as usize, a1 as usize, a2 as usize, a3 as usize];
+            CALLS.with_borrow_mut(|calls| calls.push(Call::Target("b", args)));
+        }
+
+        extern "C" fn interrupt() {
+            CALLS.with_borrow_mut(|calls| calls.push(Call::Interrupt));
+        }
+
+        #[test]
+        fn calls_its_handler_then_the_interrupt_function() {
+            let _slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+            set_interrupt(interrupt);
+            let indices = [0, 1, 17, COUNT - 1];
+            for (n, &i) in indices.iter().enumerate() {
+                let (name, handler): (_, Handler) = if n % 2 == 0 {
+                    ("a", handler_a)
+                } else {
+                    ("b", handler_b)
+                };
+                set_target(i, handler as *const c_void);
+                // Neighbours call the other handler, to catch a wrong slot.
+                for j in [i.wrapping_sub(1), i + 1] {
+                    if j < COUNT {
+                        let other: Handler = if n % 2 == 0 { handler_b } else { handler_a };
+                        set_target(j, other as *const c_void);
+                    }
+                }
+                let trampoline: Handler = unsafe { std::mem::transmute(trampoline_addr(i)) };
+                unsafe { trampoline(1 as _, 2 as _, 3 as _, 4 as _) };
+                assert_eq!(
+                    CALLS.take(),
+                    [Call::Target(name, [1, 2, 3, 4]), Call::Interrupt],
+                    "trampoline {i}"
+                );
+            }
+        }
+
+        #[test]
+        fn trampolines_are_distinct() {
+            let mut addrs: Vec<_> = (0..COUNT).map(trampoline_addr).collect();
+            assert!(addrs.iter().all(|&addr| is_trampoline(addr)));
+            addrs.sort();
+            addrs.dedup();
+            assert_eq!(addrs.len(), COUNT);
+            assert!(!is_trampoline(handler_a as *const c_void));
+        }
+    }
+}
+
 #[cfg(php_frameless)]
 mod frameless {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -157,22 +327,14 @@ mod frameless {
         use crate::profiling::module_globals;
         use crate::profiling::wall_time::collect_time_if_enabled;
         use crate::profiling::zend;
-        use dynasmrt::{dynasm, DynasmApi, ExecutableBuffer};
-        use log::{error, warn};
+        use log::warn;
         use std::ffi::c_void;
         use std::sync::atomic::Ordering;
 
-        #[cfg(target_arch = "aarch64")]
-        use dynasmrt::aarch64::Assembler;
-        #[cfg(target_arch = "x86_64")]
-        use dynasmrt::x64::Assembler;
-
-        #[cfg(target_arch = "aarch64")]
-        use dynasmrt::DynasmLabelApi;
+        use super::super::flf_trampolines;
 
         // This ensures that the memory stays reachable and is replaced on apache reload for example
         static mut INFOS: Vec<zend_frameless_function_info> = Vec::new();
-        static mut BUFFER: Option<ExecutableBuffer> = None;
 
         pub unsafe fn install() {
             if ddog_php_prof_has_disabled_functions() {
@@ -181,9 +343,7 @@ mod frameless {
                 );
             }
 
-            // Collect frameless functions ahead of time to batch-process them.
-            // Otherwise we get a new memory page per function.
-            let mut originals = Vec::new();
+            let mut originals: Vec<*mut c_void> = Vec::new();
             let mut i = 0;
             loop {
                 let original = *zend_flf_handlers.add(i);
@@ -193,62 +353,28 @@ mod frameless {
                 originals.push(original);
                 i += 1;
             }
-
-            let mut assembler = match Assembler::new() {
-                Ok(assembler) => assembler,
-                Err(e) => {
-                    error!("Failed to create assembler for FLF trampolines: {e}. Frameless functions will not appear in wall-time profiles.");
-                    return;
-                }
-            };
-            let interrupt_addr = ddog_php_prof_icall_trampoline_target as *const ();
-            let mut offsets = Vec::new(); // keep function offsets
-            for orig in originals.iter() {
-                offsets.push(assembler.offset());
-                // Calls original function, then calls interrupt function.
-                #[cfg(target_arch = "aarch64")]
-                {
-                    // We need labels on aarch64 as immediates cannot be more than 16 bits
-                    dynasm!(assembler
-                        ; stp x29, x30, [sp, -16]! // save link register and allow clobber of x29
-                        ; mov x29, sp // store stack pointer
-                        ; ldr x16, >orig_label
-                        ; blr x16
-                        ; ldp x29, x30, [sp], 16 // restore link register and x29
-                        ; ldr x16, >interrupt_label
-                        ; br x16  // tail call
-                        ; .align 8
-                        ; orig_label: ; .i64 *orig as i64
-                    );
-                }
-                #[cfg(target_arch = "x86_64")]
-                dynasm!(assembler
-                    ; push rbp  // align stack
-                    ; mov rax, QWORD *orig as i64
-                    ; call rax
-                    ; pop rbp  // restore stack
-                    ; mov rax, QWORD interrupt_addr as i64
-                    ; jmp rax  // tail call
+            if originals.len() > flf_trampolines::COUNT {
+                warn!(
+                    "PHP has {} frameless function handlers, but the profiler only has trampolines for {}. Time spent in the other frameless functions is attributed to their callers.",
+                    originals.len(),
+                    flf_trampolines::COUNT
                 );
+                originals.truncate(flf_trampolines::COUNT);
             }
-            #[cfg(target_arch = "aarch64")]
-            dynasm!(assembler
-                ; .align 8
-                ; interrupt_label: ; .i64 interrupt_addr as i64 );
+
+            flf_trampolines::set_interrupt(ddog_php_prof_icall_trampoline_target);
 
             // Allocate enough space for all frameless_function_infos including trailing NULLs
             let mut infos = Vec::with_capacity(originals.len() * 2);
 
-            let buffer = match assembler.finalize() {
-                Ok(buffer) => buffer,
-                Err(_) => {
-                    error!("Failed to finalize FLF trampolines (mprotect PROT_EXEC denied?). Frameless functions will not appear in cpu/wall-time profiles. This may be caused by security policies (SELinux, seccomp, etc.).");
-                    return;
-                }
-            };
             let mut last_infos = std::ptr::null_mut();
-            for (i, offset) in offsets.iter().enumerate() {
-                let wrapper = buffer.as_ptr().add(offset.0) as *mut c_void;
+            for (i, &original) in originals.iter().enumerate() {
+                // Trampoline i calling itself would recurse forever.
+                if flf_trampolines::is_trampoline(original) {
+                    continue;
+                }
+                flf_trampolines::set_target(i, original);
+                let wrapper = flf_trampolines::trampoline_addr(i);
                 *zend_flf_handlers.add(i) = wrapper;
                 let func = &mut (**zend_flf_functions.add(i)).internal_function;
 
@@ -274,7 +400,7 @@ mod frameless {
                     if info.handler.is_null() {
                         break;
                     }
-                    if info.handler == originals[i] {
+                    if info.handler == original {
                         info.handler = wrapper;
                     }
                     ptr = ptr.add(1);
@@ -282,7 +408,6 @@ mod frameless {
             }
 
             INFOS = infos;
-            BUFFER = Some(buffer);
         }
 
         #[no_mangle]
