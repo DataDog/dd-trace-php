@@ -1,4 +1,7 @@
-use crate::profiling::allocation::{allocation_size_class, collect_allocation, untrack_allocation};
+use crate::profiling::allocation::{
+    allocation_size_class, collect_allocation, untrack_allocation, ZendMmAllocFn, ZendMmFreeFn,
+    ZendMmReallocFn,
+};
 use crate::profiling::bindings as zend;
 use crate::profiling::module_globals::{self, ProfilerGlobals};
 use crate::profiling::PROFILER_NAME;
@@ -17,8 +20,11 @@ use libc::c_uint;
 #[cfg(feature = "debug_stats")]
 use crate::profiling::allocation::{ALLOCATION_PROFILING_COUNT, ALLOCATION_PROFILING_SIZE};
 
-/// `#[repr(C)]` keeps `heap` last at a 16-byte-aligned offset so it shares
-/// a cache line with `ProfilerGlobals::allocation_profiling_stats.next_sample`.
+/// `#[repr(C)]` packs the 40-byte hot tail last with zero padding, right before
+/// `AllocationProfilingStats::next_sample`. Keeping `heap` 16-byte aligned
+/// between `orig_mm_free` and `orig_mm_alloc` keeps `(heap, orig_mm_alloc)` in
+/// one cache line on 16-byte-aligned `pemalloc` allocations and lets ARM64 pair
+/// `(orig_mm_free, heap)` and `(heap, orig_mm_alloc)` into `ldp` loads.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct ZendMMState {
@@ -46,11 +52,17 @@ pub struct ZendMMState {
     /// `ZEND_MM_STATE.prev_custom_mm_shutdown` is initialised to a valid function
     /// pointer, otherwise there will be dragons.
     shutdown: unsafe fn(bool, bool),
+    /// Cached resolved `_zend_mm_realloc` pointer to avoid per-call PLT/stub hops.
+    pub(crate) orig_mm_realloc: ZendMmReallocFn,
+    /// Cached resolved `_zend_mm_free` pointer, adjacent to `heap`.
+    pub(crate) orig_mm_free: ZendMmFreeFn,
     /// The heap installed in ZendMM at the time we install our custom
     /// handlers, this is also the heap our custom handlers are installed in.
     /// We need this in case there is no custom handlers installed prior to us,
     /// in order to forward our allocation calls to this heap.
     pub(crate) heap: Option<NonNull<zend::zend_mm_heap>>,
+    /// Cached resolved `_zend_mm_alloc` pointer, between `heap` and `next_sample`.
+    pub(crate) orig_mm_alloc: ZendMmAllocFn,
 }
 
 unsafe fn alloc_prof_panic_gc() -> size_t {
@@ -73,7 +85,10 @@ impl ZendMMState {
             prev_custom_mm_shutdown: None,
             gc: alloc_prof_panic_gc,
             shutdown: alloc_prof_panic_shutdown,
+            orig_mm_realloc: zend::_zend_mm_realloc,
+            orig_mm_free: zend::_zend_mm_free,
             heap: None,
+            orig_mm_alloc: zend::_zend_mm_alloc,
         }
     }
 }
@@ -356,10 +371,11 @@ unsafe fn alloc_prof_malloc_impl<const CUSTOM: bool>(len: size_t) -> *mut c_void
         // SAFETY: this callback is only invoked after rinit stores the heap and
         // before rshutdown clears it.
         let heap = state.heap.unwrap_unchecked().as_ptr();
+        let alloc = state.orig_mm_alloc;
         #[cfg(php_debug)]
-        let ptr = zend::_zend_mm_alloc(heap, len, ptr::null(), 0, ptr::null(), 0);
+        let ptr = alloc(heap, len, ptr::null(), 0, ptr::null(), 0);
         #[cfg(not(php_debug))]
-        let ptr = zend::_zend_mm_alloc(heap, len);
+        let ptr = alloc(heap, len);
         ptr
     };
 
@@ -450,10 +466,11 @@ unsafe fn alloc_prof_free_impl<const TRACK: bool, const CUSTOM: bool>(ptr: *mut 
         // SAFETY: this callback is only invoked after rinit stores the heap and
         // before rshutdown clears it.
         let heap = state.heap.unwrap_unchecked().as_ptr();
+        let free = state.orig_mm_free;
         #[cfg(php_debug)]
-        zend::_zend_mm_free(heap, ptr, core::ptr::null(), 0, core::ptr::null(), 0);
+        free(heap, ptr, core::ptr::null(), 0, core::ptr::null(), 0);
         #[cfg(not(php_debug))]
-        zend::_zend_mm_free(heap, ptr);
+        free(heap, ptr);
     }
 }
 
@@ -541,10 +558,11 @@ unsafe fn alloc_prof_realloc_impl<const UNTRACK: bool, const CUSTOM: bool>(
         // SAFETY: this callback is only invoked after rinit stores the heap and
         // before rshutdown clears it.
         let heap = state.heap.unwrap_unchecked().as_ptr();
+        let realloc = state.orig_mm_realloc;
         #[cfg(php_debug)]
-        let ptr = zend::_zend_mm_realloc(heap, prev_ptr, len, ptr::null(), 0, ptr::null(), 0);
+        let ptr = realloc(heap, prev_ptr, len, ptr::null(), 0, ptr::null(), 0);
         #[cfg(not(php_debug))]
-        let ptr = zend::_zend_mm_realloc(heap, prev_ptr, len);
+        let ptr = realloc(heap, prev_ptr, len);
         ptr
     };
 
