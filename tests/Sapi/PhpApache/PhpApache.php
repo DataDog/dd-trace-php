@@ -55,6 +55,16 @@ final class PhpApache implements Sapi
     private $runDir;
 
     /**
+     * @var string
+     */
+    private $host;
+
+    /**
+     * @var int
+     */
+    private $port;
+
+    /**
      * @param string $rootPath
      * @param string $host
      * @param int $port
@@ -69,6 +79,8 @@ final class PhpApache implements Sapi
             "opcache.jit" => "1255",
         ];
 
+        $this->host = $host;
+        $this->port = $port;
         $this->envs = $envs;
         $this->inis = $defaultInis + $inis;
 
@@ -133,6 +145,37 @@ final class PhpApache implements Sapi
 
         $this->process = new Process($processCmd);
         $this->process->start();
+
+        // apache2 resolves hostnames (getaddrinfo) before binding its port, which can take seconds on a loaded CI node
+        if (!$this->waitUntilServerRunning()) {
+            $message = sprintf(
+                "[apache] Server never came up (%s)...\nstdout: %s\nstderr: %s",
+                $this->process->isRunning() ? 'still running' : 'exit code ' . $this->process->getExitCode(),
+                $this->process->getOutput(),
+                $this->process->getErrorOutput()
+            );
+            error_log($message);
+            throw new \RuntimeException($message);
+        }
+        error_log("[apache] Server is up and responding...");
+    }
+
+    public function waitUntilServerRunning($timeout = 30)
+    {
+        $deadline = microtime(true) + $timeout;
+        do {
+            $socket = @fsockopen($this->host, $this->port);
+            if ($socket !== false) {
+                fclose($socket);
+                return true;
+            }
+            if (!$this->process->isRunning()) {
+                return false;
+            }
+            usleep(50000);
+        } while (microtime(true) < $deadline);
+
+        return false;
     }
 
     public function start()

@@ -40,4 +40,25 @@ final class ApacheReloadTest extends WebFrameworkTestCase
             SpanAssertion::exists('web.request'),
         ]);
     }
+
+    public function testRequestRightAfterRestartForConfigChange()
+    {
+        if (\getenv('DD_TRACE_TEST_SAPI') !== 'apache2handler') {
+            $this->markTestSkipped('Only apache2handler restarts its server when the config changes');
+        }
+
+        // A unique env changes the config on every (re)try, so apache2 restarts each time
+        self::setUpWebServer(['APACHE_RESTART_ID' => uniqid()]);
+
+        // One request without sendRequest()'s retry loop: start() must only return once apache2 accepts connections
+        $traces = $this->tracesFromWebRequest(function () {
+            $ch = curl_init(self::HOST . ':' . self::PORT . '/');
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+            $this->assertNotFalse(curl_exec($ch), curl_error($ch));
+        });
+
+        $this->assertSpans($traces, [
+            SpanAssertion::exists('web.request'),
+        ]);
+    }
 }
