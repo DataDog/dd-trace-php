@@ -405,7 +405,7 @@ Covers: `package extension [*]`, `package loader [*]`, `package extension asan/w
 
 ### Group J — Benchmarks
 
-Runner: `runner:apm-k8s-tweaked-metal` / `runner:apm-k8s-same-cpu`
+Runner: `runner:apm-k8s-tweaked-metal` / `runner:apm-k8s-m7i-metal`
 Dedicated performance hardware — not easily reproducible locally.
 
 → **[benchmarks.md](benchmarks.md)**
