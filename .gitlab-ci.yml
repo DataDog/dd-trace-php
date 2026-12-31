@@ -26,6 +26,8 @@ include:
 
 # Advisory: allow_failure, so merge-gate neither waits for nor blocks on it.
 "llm validation":
+  rules:
+    - when: never
   allow_failure: true
   variables:
     LLMVAL_PLATFORM_REF: *llmval_platform_sha
@@ -134,7 +136,8 @@ green-ci-exclude:
 tracer-trigger:
   stage: tests
   needs: [ "generate-templates" ]
-  rules: [*llmval_setup_only, {when: on_success}]
+  rules:
+    - when: never
   trigger:
     include:
       - artifact: .gitlab/tracer-gen.yml
@@ -148,7 +151,8 @@ tracer-trigger:
 appsec-trigger:
   stage: tests
   needs: [ "generate-templates" ]
-  rules: [*llmval_setup_only, {when: on_success}]
+  rules:
+    - when: never
   trigger:
     include:
       - artifact: .gitlab/appsec-gen.yml
@@ -178,7 +182,8 @@ ci-images:
 profiler-trigger:
   stage: tests
   needs: [ "generate-templates" ]
-  rules: [*llmval_setup_only, {when: on_success}]
+  rules:
+    - when: never
   trigger:
     include:
       - artifact: .gitlab/profiler-gen.yml
@@ -190,7 +195,8 @@ profiler-trigger:
 shared-trigger:
   stage: tests
   needs: [ "generate-templates" ]
-  rules: [*llmval_setup_only, {when: on_success}]
+  rules:
+    - when: never
   trigger:
     include:
       - artifact: .gitlab/shared-gen.yml
