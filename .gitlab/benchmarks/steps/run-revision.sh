@@ -2,11 +2,13 @@
 
 set -euo pipefail
 
+STEPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export SCENARIO=$BP_SCENARIO
 unset CI DD_TRACE_ASSUME_COMPILED
+CODE_SRC=$(cd -- "$CODE_SRC" >/dev/null && pwd)
 
-# Both revisions share VERSION, hence the sidecar socket: stop the previous revision's sidecar,
-# whose IPC protocol may differ, so that this revision's processes start their own.
+# Revisions with the same VERSION share the sidecar socket, whose IPC protocol may
+# differ: stop the previous revision's sidecar so this revision starts its own.
 sidecar_pids() {
   local stat pid comm state rest
   for stat in /proc/[0-9]*/stat; do
@@ -37,6 +39,15 @@ if [ "$BOLT_MODE" != off ]; then
   chmod 755 "$TEMP_MODULE"
   mv -f "$TEMP_MODULE" "$EXTENSION_DIR/ddtrace.so"
   export DD_TRACE_ASSUME_COMPILED=1
+else
+  ORIG_VERSION_FILE=$(mktemp)
+  cp "$CODE_SRC/VERSION" "$ORIG_VERSION_FILE"
+  restore_version() {
+    cp "$ORIG_VERSION_FILE" "$CODE_SRC/VERSION"
+    rm -f "$ORIG_VERSION_FILE"
+  }
+  trap restore_version EXIT
+  "$STEPS_DIR/set-benchmark-version.sh" "$CODE_SRC"
 fi
 
 cd "$CODE_SRC/benchmark/"
