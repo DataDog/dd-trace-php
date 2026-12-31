@@ -524,7 +524,7 @@ dsm-throughput:
     - job: datadog-setup.php
       artifacts: true
   rules: *benchmarks-dsm-rules
-  tags: ["runner:apm-k8s-same-cpu"]
+  tags: ["runner:apm-k8s-m7i-metal"]
   timeout: 1h
   image: $DSM_THROUGHPUT_CI_IMAGE
   script:
@@ -582,7 +582,7 @@ check-big-regressions:
     - job: datadog-setup.php
       artifacts: true
   rules: *macrobenchmarks-rules
-  tags: ["runner:apm-k8s-same-cpu"]
+  tags: ["runner:apm-k8s-m7i-metal"]
   timeout: 1h
   image: $MACROBENCHMARKS_CI_IMAGE
   script:

@@ -26,7 +26,7 @@
 | `check-slo-breaches` | (benchmarking-platform-tools template) | Post-macrobenchmark gate: evaluates SLO breaches |
 | `notify-slo-breaches` | (benchmarking-platform-tools template) | Posts SLO breach notifications to `#guild-dd-php` Slack channel |
 
-Runner: `runner:apm-k8s-tweaked-metal` (microbenchmarks); `runner:apm-k8s-same-cpu`
+Runner: `runner:apm-k8s-tweaked-metal` (microbenchmarks); `runner:apm-k8s-m7i-metal`
 (macrobenchmarks); `arch:amd64` (gate and report jobs).
 
 **Trigger rules:**
