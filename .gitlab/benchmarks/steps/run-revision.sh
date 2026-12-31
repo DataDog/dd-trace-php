@@ -5,7 +5,7 @@ set -euo pipefail
 STEPS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export SCENARIO=$BP_SCENARIO
 unset CI DD_TRACE_ASSUME_COMPILED
-CODE_SRC=$(cd "$CODE_SRC" && pwd)
+CODE_SRC=$(cd -- "$CODE_SRC" >/dev/null && pwd)
 
 # Revisions with the same VERSION share the sidecar socket, whose IPC protocol may
 # differ: stop the previous revision's sidecar so this revision starts its own.
