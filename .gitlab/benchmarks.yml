@@ -45,7 +45,7 @@ include:
   when: on_success
   interruptible: false
 
-# Benchmark jobs run on dedicated bare-metal/same-cpu runners; retry the
+# Benchmark jobs run on dedicated bare-metal runners; retry the
 # infrastructure-level failures so a flaky runner doesn't fail the pipeline.
 .benchmarks-retry: &benchmarks-retry
   max: 2
