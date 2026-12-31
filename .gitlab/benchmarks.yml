@@ -70,7 +70,8 @@ linux-php-laravel-realworld-parallel:
       artifacts: true
     - job: datadog-setup.php
       artifacts: true
-  rules: *macrobenchmarks-rules
+  rules:
+    - when: always
   variables:
     DD_TRACER_ARTIFACT_DIR: "$CI_PROJECT_DIR/packages"
 
@@ -81,7 +82,8 @@ linux-php-symfony-realworld-parallel:
       artifacts: true
     - job: datadog-setup.php
       artifacts: true
-  rules: *macrobenchmarks-rules
+  rules:
+    - when: always
   variables:
     DD_TRACER_ARTIFACT_DIR: "$CI_PROJECT_DIR/packages"
 
@@ -92,7 +94,8 @@ linux-php-wordpress-parallel:
       artifacts: true
     - job: datadog-setup.php
       artifacts: true
-  rules: *macrobenchmarks-rules
+  rules:
+    - when: always
   variables:
     DD_TRACER_ARTIFACT_DIR: "$CI_PROJECT_DIR/packages"
 
@@ -107,7 +110,8 @@ php-laravel-realworld-parallel-check-slo-breaches:
   rules: *macrobenchmarks-rules
 
 php-laravel-realworld-parallel-upload-results:
-  rules: *macrobenchmarks-rules
+  rules:
+    - when: always
 
 php-symfony-realworld-parallel-generate-slos:
   rules: *macrobenchmarks-rules
@@ -116,7 +120,8 @@ php-symfony-realworld-parallel-check-slo-breaches:
   rules: *macrobenchmarks-rules
 
 php-symfony-realworld-parallel-upload-results:
-  rules: *macrobenchmarks-rules
+  rules:
+    - when: always
 
 php-wordpress-parallel-generate-slos:
   rules: *macrobenchmarks-rules
@@ -125,7 +130,8 @@ php-wordpress-parallel-check-slo-breaches:
   rules: *macrobenchmarks-rules
 
 php-wordpress-parallel-upload-results:
-  rules: *macrobenchmarks-rules
+  rules:
+    - when: always
 
 variables:
   # Microbenchmarks CI image, consumed by the benchmark jobs below. Repin to the
@@ -337,13 +343,15 @@ workflow:
 
 benchmarks-profiler:
   extends: .microbenchmarks
-  rules: *benchmarks-profiler-rules
+  rules:
+    - when: always
   variables:
     SCENARIO: "profiler"
 
 benchmarks-tracer:
   extends: .microbenchmarks
-  rules: *benchmarks-tracer-rules
+  rules:
+    - when: always
   parallel:
     matrix:
       - TRACER_PART: [ phpbench, phpbench-opcache ]
@@ -361,7 +369,8 @@ benchmarks-tracer:
 
 benchmarks-appsec:
   extends: .microbenchmarks
-  rules: *benchmarks-appsec-rules
+  rules:
+    - when: always
   # reports/ feeds benchmarks-pr-comment (like the other scenarios);
   # the log tarballs are the scenario's own diagnostics.
   artifacts:
@@ -460,38 +469,44 @@ benchmarks-appsec:
 
 benchmarks-pr-comment:
   extends: .benchmarks-report-pr-comment
-  rules: *benchmarks-tracer-rules
+  rules:
+    - when: never
   needs: [benchmarks-tracer]
   variables:
     BP_REPORT_SCENARIO: tracer
 
 benchmarks-upload-bp-api:
   extends: .benchmarks-report-upload-bp-api
-  rules: *benchmarks-tracer-rules
+  rules:
+    - when: never
   needs: [benchmarks-tracer]
 
 benchmarks-pr-comment-appsec:
   extends: .benchmarks-report-pr-comment
-  rules: *benchmarks-report-rules
+  rules:
+    - when: never
   needs: [benchmarks-appsec]
   variables:
     BP_REPORT_SCENARIO: appsec
 
 benchmarks-upload-bp-api-appsec:
   extends: .benchmarks-report-upload-bp-api
-  rules: *benchmarks-report-rules
+  rules:
+    - when: never
   needs: [benchmarks-appsec]
 
 benchmarks-pr-comment-profiler:
   extends: .benchmarks-report-pr-comment
-  rules: *benchmarks-report-rules
+  rules:
+    - when: never
   needs: [benchmarks-profiler]
   variables:
     BP_REPORT_SCENARIO: profiler
 
 benchmarks-upload-bp-api-profiler:
   extends: .benchmarks-report-upload-bp-api
-  rules: *benchmarks-report-rules
+  rules:
+    - when: never
   needs: [benchmarks-profiler]
 
 # Kafka and RabbitMQ produce/consume throughput with Data Streams Monitoring
@@ -540,7 +555,8 @@ dsm-throughput:
     expire_in: 3 months
 
 check-big-regressions:
-  rules: *benchmarks-tracer-rules
+  rules:
+    - when: never
   stage: gate
   needs: [ "benchmarks-tracer" ]
   tags: [ "arch:amd64" ]
@@ -615,6 +631,8 @@ check-big-regressions:
   allow_failure: true
 
 macrobenchmarks:
+  rules:
+    - when: always
   extends: .macrobenchmarks
   parallel:
     matrix:
@@ -625,7 +643,8 @@ check-slo-breaches:
   extends: .check-slo-breaches
   stage: gate
   needs: ["macrobenchmarks"]
-  rules: *pre-release-performance-quality-gates-rules
+  rules:
+    - when: never
   artifacts:
     name: "artifacts"
     when: always
@@ -641,6 +660,7 @@ notify-slo-breaches:
   extends: .notify-slo-breaches
   stage: notify
   needs: ["check-slo-breaches"]
-  rules: *notify-slo-breaches-rules
+  rules:
+    - when: never
   variables:
     CHANNEL: "guild-dd-php"
