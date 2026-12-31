@@ -34,7 +34,6 @@ trait SpanAssertionTrait
      * Checks that the provide span exists in the provided traces and matches expectations.
      *
      * @param array[] $traces
-     * @param SpanAssertion $expectedSpan
      */
     public function assertOneExpectedSpan($traces, SpanAssertion $expectedSpan)
     {

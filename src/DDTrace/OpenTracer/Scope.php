@@ -17,9 +17,6 @@ final class Scope implements OTScope
      */
     private $span;
 
-    /**
-     * @param ScopeInterface $scope
-     */
     public function __construct(ScopeInterface $scope)
     {
         $this->scope = $scope;

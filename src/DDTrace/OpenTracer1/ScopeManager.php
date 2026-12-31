@@ -14,9 +14,6 @@ final class ScopeManager implements OTScopeManager
      */
     private $scopeManager;
 
-    /**
-     * @param ScopeManagerInterface $scopeManager
-     */
     public function __construct(ScopeManagerInterface $scopeManager)
     {
         $this->scopeManager = $scopeManager;

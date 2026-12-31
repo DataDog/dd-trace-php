@@ -9,8 +9,6 @@ trait RetryTraitFactory
 {
     /**
      * Get the appropriate version-specific trait based on PHP version.
-     *
-     * @return string
      */
     private static function getVersionSpecificTrait(): string
     {

@@ -202,7 +202,6 @@ abstract class IntegrationTestCase extends BaseTestCase
      * Checks that the provide span exists in the provided traces and matches expectations.
      *
      * @param array[] $traces
-     * @param SpanAssertion $expectedSpan
      */
     public function assertOneSpan($traces, SpanAssertion $expectedSpan)
     {

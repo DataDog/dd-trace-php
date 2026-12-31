@@ -43,8 +43,6 @@ final class FrankenphpServer implements Sapi
      * @param string $indexFile
      * @param string $host
      * @param int $port
-     * @param array $envs
-     * @param array $inis
      * @param bool $workerMode
      */
     public function __construct($indexFile, $host, $port, array $envs = [], array $inis = [], $workerMode = true)

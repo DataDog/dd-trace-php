@@ -217,7 +217,6 @@ abstract class WebFrameworkTestCase extends IntegrationTestCase
     /**
      * Executed a call to the test web server.
      *
-     * @param RequestSpec $spec
      * @return mixed|null
      */
     protected function call(RequestSpec $spec, $options = [])

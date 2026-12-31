@@ -25,8 +25,6 @@ final class GlobalTracer
      * should call GlobalTracer::set as early as possible in bootstrap, prior to
      * start a new span. Prior to calling GlobalTracer::set, any Spans started
      * via the `Tracer::startActiveSpan` (etc) globals are noops.
-     *
-     * @param TracerInterface $tracer
      */
     public static function set(TracerInterface $tracer)
     {

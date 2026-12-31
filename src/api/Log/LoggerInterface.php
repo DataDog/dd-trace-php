@@ -11,7 +11,6 @@ interface LoggerInterface
      * Logs a message at the debug level.
      *
      * @param string $message
-     * @param array  $context
      *
      * @return void
      */
@@ -21,7 +20,6 @@ interface LoggerInterface
      * Logs a warning at the debug level.
      *
      * @param string $message
-     * @param array  $context
      *
      * @return void
      */
@@ -31,7 +29,6 @@ interface LoggerInterface
      * Logs a error at the debug level.
      *
      * @param string $message
-     * @param array  $context
      *
      * @return void
      */

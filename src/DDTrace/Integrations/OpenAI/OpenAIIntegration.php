@@ -1176,7 +1176,6 @@ class OpenAIIntegration extends Integration
      * 1 token ~= 4 chars
      * 1 token ~= ¾ words
      * @param string|array<int> $prompt
-     * @return int
      */
     public static function estimateTokens(string|array $prompt): int
     {

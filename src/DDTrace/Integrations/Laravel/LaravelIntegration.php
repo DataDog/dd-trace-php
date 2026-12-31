@@ -45,9 +45,6 @@ class LaravelIntegration extends Integration
             ]);
     }
 
-    /**
-     * @return int
-     */
     public static function init(): int
     {
         if (dd_trace_env_config("DD_TRACE_REMOVE_ROOT_SPAN_LARAVEL_QUEUE") && self::isArtisanQueueCommand()) {
@@ -734,9 +731,6 @@ class LaravelIntegration extends Integration
         return self::$serviceName ?: 'laravel';
     }
 
-    /**
-     * @param $args
-     */
     public static function getLoginFromArgs($args)
     {
         if (\is_array($args) || $args instanceof \ArrayAccess) {
@@ -787,7 +781,6 @@ class LaravelIntegration extends Integration
     /**
      * Tells whether a span is a lumen request.
      *
-     * @param SpanData $rootSpan
      * @return bool
      */
     public static function isLumen(SpanData $rootSpan)

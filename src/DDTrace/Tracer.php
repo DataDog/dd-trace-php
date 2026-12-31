@@ -78,7 +78,6 @@ final class Tracer implements TracerInterface
     /**
      * @param Transport $transport
      * @param Propagator[] $propagators
-     * @param array $config
      */
     public function __construct($transport = null, $propagators = null, array $config = [])
     {
@@ -358,8 +357,6 @@ final class Tracer implements TracerInterface
 
     /**
      * Handles the priority sampling for the current span.
-     *
-     * @param SpanInterface $span
      */
     private function setPrioritySamplingFromSpan(SpanInterface $span)
     {

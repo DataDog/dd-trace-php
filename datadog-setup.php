@@ -149,7 +149,6 @@ class IniRecord
 }
 
 /**
- * @param array $options
  * @return array<string, IniRecord>
  */
 function config_list(array $options)
@@ -1002,7 +1001,6 @@ function loads_ddtrace_extension($contents)
  * may a php.ini, which `--ini` can point at.
  *
  * @param string $iniFilePath
- * @param array $phpProperties
  * @param bool $userSupplied Whether the path comes from `--ini` rather than from
  *                           `find_main_ini_files()`
  * @return bool
@@ -1684,7 +1682,6 @@ function print_warning($message)
  * should be installed to.
  *
  * @param array $options
- * @param array $php_binaries
  * @return array
  */
 function pick_binaries_interactive($options, array $php_binaries)

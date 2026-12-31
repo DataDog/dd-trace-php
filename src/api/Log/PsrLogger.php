@@ -32,7 +32,6 @@ final class PsrLogger extends AbstractLogger
      * Emits a debug level message.
      *
      * @param string $message
-     * @param array $context
      */
     public function debug($message, array $context = array())
     {
@@ -43,7 +42,6 @@ final class PsrLogger extends AbstractLogger
      * Logs a warning at the debug level.
      *
      * @param string $message
-     * @param array $context
      *
      * @return void
      */
@@ -56,7 +54,6 @@ final class PsrLogger extends AbstractLogger
      * Logs a error at the debug level.
      *
      * @param string $message
-     * @param array $context
      *
      * @return void
      */

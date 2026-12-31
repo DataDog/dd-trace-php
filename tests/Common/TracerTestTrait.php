@@ -56,7 +56,6 @@ trait TracerTestTrait
     }
 
     /**
-     * @param $fn
      * @param null $tracer
      * @return array[]
      */
@@ -133,7 +132,6 @@ trait TracerTestTrait
     }
 
     /**
-     * @param $fn
      * @param null $tracer
      * @return array[]
      */
@@ -162,7 +160,6 @@ trait TracerTestTrait
     }
 
     /**
-     * @param $fn
      * @param null $tracer
      * @return array[]
      */
@@ -336,7 +333,6 @@ trait TracerTestTrait
      * This method can be used to request data to a real request dumper and to rebuild the traces
      * based on the dumped data.
      *
-     * @param $fn
      * @param null $tracer
      * @param callable|null $until
      * @return array[]
@@ -714,8 +710,6 @@ trait TracerTestTrait
     /**
      * Set a property into an object from an array optionally applying a converter.
      *
-     * @param $obj
-     * @param array $data
      * @param string $property
      * @param string|null $field
      * @param mixed|null $converter
@@ -769,7 +763,6 @@ trait TracerTestTrait
 
     /**
      * @param $name string
-     * @param $fn
      * @return array[]
      */
     public function inTestScope($name, $fn)
@@ -784,7 +777,6 @@ trait TracerTestTrait
     /**
      * Extracts traces from a real tracer using reflection.
      *
-     * @param Tracer $tracer
      * @return array
      */
     private function readTraces(Tracer $tracer)

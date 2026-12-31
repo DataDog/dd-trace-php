@@ -159,7 +159,6 @@ abstract class BaseTestCase extends MultiPHPUnitVersionAdapter
     /**
      * Tells whether or not an array is associative.
      *
-     * @param array $input
      * @return bool
      */
     protected static function isListArray(array $input)

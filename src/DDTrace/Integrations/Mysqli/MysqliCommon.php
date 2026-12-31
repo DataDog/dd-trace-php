@@ -10,7 +10,6 @@ class MysqliCommon
     /**
      * Given a mysqli instance, it extract an array containing host info.
      *
-     * @param $mysqli
      * @return array
      */
     public static function extractHostInfo($mysqli)
