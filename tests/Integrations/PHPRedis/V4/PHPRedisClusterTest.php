@@ -30,7 +30,6 @@ class PHPRedisClusterTest extends IntegrationTestCase
     private $connection2;
     private $connection3;
 
-    /** Redis */
     private $redis;
     private $redisSecondInstance;
 

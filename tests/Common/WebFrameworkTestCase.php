@@ -147,9 +147,6 @@ abstract class WebFrameworkTestCase extends IntegrationTestCase
         ] + ($enableOpcache ? ["zend_extension" => "opcache.so"] : []);
     }
 
-    /**
-     * Sets up a web server.
-     */
     protected static function setUpWebServer(array $additionalEnvs = [], array $additionalInis = [], $ddprofServiceName = null)
     {
         $rootPath = static::getAppIndexScript();
@@ -195,9 +192,6 @@ abstract class WebFrameworkTestCase extends IntegrationTestCase
     {
     }
 
-    /**
-     * Tear down the  web server.
-     */
     private static function tearDownWebServer()
     {
         if (self::$appServer) {
