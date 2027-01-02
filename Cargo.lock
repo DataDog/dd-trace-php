@@ -262,10 +262,10 @@ dependencies = [
  "axum-core",
  "bytes",
  "futures-util",
- "http 1.4.2",
+ "http",
  "http-body",
  "http-body-util",
- "itoa 1.0.14",
+ "itoa",
  "matchit",
  "memchr",
  "mime",
@@ -286,7 +286,7 @@ checksum = "08c78f31d7b1291f7ee735c1c6780ccde7785daae9a9206026862dab7d8792d1"
 dependencies = [
  "bytes",
  "futures-core",
- "http 1.4.2",
+ "http",
  "http-body",
  "http-body-util",
  "mime",
@@ -322,6 +322,12 @@ name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
+name = "base64"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bincode"
@@ -783,12 +789,11 @@ checksum = "5b63caa9aa9397e2d9480a9b13673856c78d8ac123288526c37d7839f2a86990"
 
 [[package]]
 name = "colored"
-version = "2.2.0"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "117725a109d387c937a1533ce01b450cbde6b88abceea8473c4d7a85853cda3c"
+checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "lazy_static",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -878,9 +883,9 @@ dependencies = [
 
 [[package]]
 name = "constcat"
-version = "0.4.1"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d5cd0c57ef83705837b1cb872c973eff82b070846d3e23668322b2c0f8246d0"
+checksum = "136d3e02915a2cea4d74caa8681e2d44b1c3254bdbf17d11d41d587ff858832c"
 
 [[package]]
 name = "core-foundation"
@@ -1053,7 +1058,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "acdc4883a9c96732e4733212c01447ebd805833b7275a73ca3ee080fd77afdaf"
 dependencies = [
  "csv-core",
- "itoa 1.0.14",
+ "itoa",
  "ryu",
  "serde",
 ]
@@ -1189,7 +1194,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "arc-swap",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bincode",
  "bindgen",
  "cc",
@@ -1204,7 +1209,7 @@ dependencies = [
  "dynasmrt",
  "env_logger",
  "hashbrown 0.17.1",
- "http 1.4.2",
+ "http",
  "itertools 0.11.0",
  "lazy_static",
  "libc",
@@ -1259,7 +1264,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "arc-swap",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bincode",
  "bindgen",
  "cc",
@@ -1274,7 +1279,7 @@ dependencies = [
  "dynasmrt",
  "env_logger",
  "hashbrown 0.17.1",
- "http 1.4.2",
+ "http",
  "itertools 0.11.0",
  "lazy_static",
  "libc",
@@ -1327,7 +1332,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "arc-swap",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bincode",
  "chrono",
  "console-subscriber",
@@ -1335,7 +1340,7 @@ dependencies = [
  "datadog-sidecar-macros",
  "flate2",
  "futures",
- "http 1.4.2",
+ "http",
  "httpmock",
  "libc",
  "libdd-capabilities",
@@ -1354,7 +1359,6 @@ dependencies = [
  "libdd-remote-config",
  "libdd-telemetry",
  "libdd-tinybytes",
- "libdd-trace-model",
  "libdd-trace-normalization",
  "libdd-trace-stats",
  "libdd-trace-utils",
@@ -1394,7 +1398,7 @@ dependencies = [
  "build_common",
  "cc",
  "datadog-sidecar",
- "http 1.4.2",
+ "http",
  "httpmock",
  "libc",
  "libdd-crashtracker",
@@ -1499,11 +1503,11 @@ dependencies = [
 
 [[package]]
 name = "derp"
-version = "0.0.14"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9b84cfd9b6fa437e498215e5625e9e3ae3bf9bb54d623028a181c40820db169"
+checksum = "071e692e5a98cc563dd1ccb9fcc1a019c92717d88d7bae0d88d7d0ca2b8e1e0c"
 dependencies = [
- "untrusted 0.7.1",
+ "untrusted",
 ]
 
 [[package]]
@@ -2047,7 +2051,7 @@ dependencies = [
  "fnv",
  "futures-core",
  "futures-sink",
- "http 1.4.2",
+ "http",
  "indexmap 2.12.1",
  "slab",
  "tokio",
@@ -2148,7 +2152,7 @@ dependencies = [
  "base64 0.21.7",
  "bytes",
  "headers-core",
- "http 1.4.2",
+ "http",
  "httpdate",
  "mime",
  "sha1",
@@ -2160,7 +2164,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54b4a22553d4242c49fddb9ba998a99962b5cc6f22cb5a3482bec22522403ce4"
 dependencies = [
- "http 1.4.2",
+ "http",
 ]
 
 [[package]]
@@ -2185,7 +2189,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arc-swap",
- "base64 0.22.1",
+ "base64 0.23.1",
  "cc",
  "crossbeam-epoch",
  "datadog-sidecar",
@@ -2277,23 +2281,12 @@ dependencies = [
 
 [[package]]
 name = "http"
-version = "0.2.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "601cbb57e577e2f5ef5be8e7b83f0f63994f25aa94d673e54a92d5c516d101f1"
-dependencies = [
- "bytes",
- "fnv",
- "itoa 1.0.14",
-]
-
-[[package]]
-name = "http"
 version = "1.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6970f50e31d6fc17d3fa27329444bfa74e196cf62e95052a3f6fee181dba6425"
 dependencies = [
  "bytes",
- "itoa 1.0.14",
+ "itoa",
 ]
 
 [[package]]
@@ -2303,7 +2296,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1efedce1fb8e6913f23e0c92de8e62cd5b772a67e7b3946df930a62566c93184"
 dependencies = [
  "bytes",
- "http 1.4.2",
+ "http",
 ]
 
 [[package]]
@@ -2314,7 +2307,7 @@ checksum = "793429d76616a256bcb62c2a2ec2bed781c8307e797e2598c50010f2bee2544f"
 dependencies = [
  "bytes",
  "futures-util",
- "http 1.4.2",
+ "http",
  "http-body",
  "pin-project-lite",
 ]
@@ -2347,7 +2340,7 @@ dependencies = [
  "futures-timer",
  "futures-util",
  "headers",
- "http 1.4.2",
+ "http",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2382,11 +2375,11 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "h2",
- "http 1.4.2",
+ "http",
  "http-body",
  "httparse",
  "httpdate",
- "itoa 1.0.14",
+ "itoa",
  "pin-project-lite",
  "smallvec",
  "tokio",
@@ -2399,7 +2392,7 @@ version = "0.27.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3c93eb611681b207e1fe55d5a71ecf91572ec8a6705cdb6857f7d8d5242cf58"
 dependencies = [
- "http 1.4.2",
+ "http",
  "hyper",
  "hyper-util",
  "rustls",
@@ -2435,7 +2428,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-util",
- "http 1.4.2",
+ "http",
  "http-body",
  "hyper",
  "ipnet",
@@ -2715,12 +2708,6 @@ dependencies = [
 
 [[package]]
 name = "itoa"
-version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b71991ff56294aa922b450139ee08b3bfc70982c6b2c7562771375cf73542dd4"
-
-[[package]]
-name = "itoa"
 version = "1.0.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d75a2a4b1b190afb6f5425f10f6a8f959d2ea0b9c2b1d79553551850539e4674"
@@ -2837,17 +2824,17 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-util",
- "http 1.4.2",
+ "http",
  "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "libdd-capabilities-impl"
-version = "9.0.0"
+version = "9.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "http 1.4.2",
+ "http",
  "http-body-util",
  "libdd-capabilities",
  "libdd-networking",
@@ -2870,7 +2857,7 @@ dependencies = [
  "cxx-build",
  "errno",
  "goblin",
- "http 1.4.2",
+ "http",
  "libc",
  "libdd-capabilities",
  "libdd-capabilities-impl",
@@ -2883,6 +2870,7 @@ dependencies = [
  "libdd-process-utils",
  "libdd-telemetry",
  "libdd-trace-model",
+ "libdd-trace-protobuf",
  "libdd-trace-utils",
  "libdd-types",
  "nix 0.29.0",
@@ -2891,6 +2879,7 @@ dependencies = [
  "os_info",
  "page_size",
  "portable-atomic",
+ "prost",
  "rand 0.8.8",
  "schemars 0.8.21",
  "serde",
@@ -2925,7 +2914,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-data-pipeline"
-version = "14.0.0"
+version = "15.0.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2937,7 +2926,7 @@ dependencies = [
  "either",
  "futures",
  "h2",
- "http 1.4.2",
+ "http",
  "http-body-util",
  "httpmock",
  "hyper",
@@ -2980,12 +2969,12 @@ dependencies = [
 
 [[package]]
 name = "libdd-data-pipeline-core"
-version = "5.0.0"
+version = "6.0.0"
 dependencies = [
  "anyhow",
  "bytes",
  "futures",
- "http 1.4.2",
+ "http",
  "libdd-capabilities",
  "libdd-host-identity",
  "libdd-regex",
@@ -3002,7 +2991,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-ddsketch"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "criterion",
  "prost",
@@ -3014,12 +3003,12 @@ dependencies = [
 
 [[package]]
 name = "libdd-dogstatsd-client"
-version = "10.0.0"
+version = "11.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "cadence",
- "http 1.4.2",
+ "http",
  "libdd-networking",
  "libdd-process-utils",
  "libdd-shared-runtime",
@@ -3031,13 +3020,13 @@ dependencies = [
 
 [[package]]
 name = "libdd-env"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "libdd-ffe"
 version = "2.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "bincode",
  "chrono",
  "derive_more",
@@ -3046,7 +3035,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "hashbrown 0.17.1",
- "http 1.4.2",
+ "http",
  "http-body-util",
  "httpdate",
  "httpmock",
@@ -3060,11 +3049,13 @@ dependencies = [
  "libdd-trace-normalization",
  "libdd-trace-protobuf",
  "libdd-types",
- "log",
  "lru",
  "md5",
  "percent-encoding",
  "prost",
+ "prost-build",
+ "prost-types",
+ "protoc-bin-vendored",
  "pyo3",
  "semver",
  "serde",
@@ -3075,6 +3066,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-util",
+ "tracing",
  "url",
 ]
 
@@ -3088,9 +3080,9 @@ dependencies = [
 
 [[package]]
 name = "libdd-host-identity"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
- "http 1.4.2",
+ "http",
  "indexmap 2.12.1",
  "libc",
  "libdd-env",
@@ -3143,7 +3135,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-library-config"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -3191,7 +3183,7 @@ dependencies = [
  "bytes",
  "constcat",
  "futures",
- "http 1.4.2",
+ "http",
  "libdd-capabilities",
  "libdd-capabilities-impl",
  "libdd-data-pipeline",
@@ -3240,13 +3232,13 @@ dependencies = [
 
 [[package]]
 name = "libdd-networking"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "bytes",
  "futures",
  "hex",
- "http 1.4.2",
+ "http",
  "http-body",
  "http-body-util",
  "httparse",
@@ -3265,7 +3257,6 @@ dependencies = [
  "rustls-platform-verifier",
  "rustls-webpki",
  "tempfile",
- "thiserror 2.0.18",
  "tokio",
  "tokio-rustls",
  "tools",
@@ -3276,7 +3267,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-otel-thread-ctx"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "elf",
@@ -3286,7 +3277,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-process-utils"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "nix 0.29.0",
@@ -3311,7 +3302,7 @@ dependencies = [
  "cxx",
  "cxx-build",
  "hashbrown 0.17.1",
- "http 1.4.2",
+ "http",
  "indexmap 2.12.1",
  "libdd-alloc",
  "libdd-host-identity",
@@ -3351,7 +3342,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-regex"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "regex",
  "regex-lite",
@@ -3359,17 +3350,17 @@ dependencies = [
 
 [[package]]
 name = "libdd-remote-config"
-version = "9.0.0"
+version = "10.0.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "chrono",
  "futures",
  "futures-util",
  "getrandom 0.2.15",
  "hashbrown 0.17.1",
- "http 1.4.2",
+ "http",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -3401,7 +3392,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-shared-runtime"
-version = "8.0.0"
+version = "9.0.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -3429,18 +3420,18 @@ dependencies = [
 
 [[package]]
 name = "libdd-telemetry"
-version = "12.0.0"
+version = "13.0.0"
 dependencies = [
  "anyhow",
  "assert_no_alloc",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "embedded-io",
  "embedded-io-async",
  "futures",
  "hashbrown 0.17.1",
- "http 1.4.2",
+ "http",
  "httpmock",
  "libc",
  "libdd-capabilities",
@@ -3487,7 +3478,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-tinybytes"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "libdd-tinybytes",
  "libdd-trace-model",
@@ -3502,14 +3493,14 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-model"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "libdd-trace-normalization"
-version = "4.3.1"
+version = "4.4.0"
 dependencies = [
  "anyhow",
  "arbitrary",
@@ -3523,7 +3514,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-obfuscation"
-version = "12.0.0"
+version = "13.0.0"
 dependencies = [
  "anyhow",
  "criterion",
@@ -3534,6 +3525,7 @@ dependencies = [
  "libdd-tinybytes",
  "libdd-trace-model",
  "libdd-trace-protobuf",
+ "libdd-trace-semantics",
  "libdd-trace-utils",
  "log",
  "percent-encoding",
@@ -3545,7 +3537,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-protobuf"
-version = "5.1.1"
+version = "5.2.0"
 dependencies = [
  "bolero",
  "libdd-trace-model",
@@ -3560,7 +3552,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-semantics"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libdd-trace-model",
  "proc-macro2",
@@ -3571,7 +3563,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-stats"
-version = "13.0.0"
+version = "14.0.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3579,7 +3571,7 @@ dependencies = [
  "criterion",
  "futures",
  "hashbrown 0.17.1",
- "http 1.4.2",
+ "http",
  "httpmock",
  "libdd-capabilities",
  "libdd-capabilities-impl",
@@ -3604,11 +3596,11 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-utils"
-version = "16.0.0"
+version = "17.0.0"
 dependencies = [
  "allocator-api2",
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bolero",
  "bytes",
  "cargo-platform",
@@ -3621,13 +3613,13 @@ dependencies = [
  "getrandom 0.2.15",
  "hashbrown 0.17.1",
  "hex",
- "http 1.4.2",
+ "http",
  "http-body",
  "http-body-util",
  "httpmock",
  "hyper",
  "indexmap 2.12.1",
- "itoa 1.0.14",
+ "itoa",
  "libdd-capabilities",
  "libdd-capabilities-impl",
  "libdd-host-identity",
@@ -3637,6 +3629,7 @@ dependencies = [
  "libdd-trace-model",
  "libdd-trace-normalization",
  "libdd-trace-protobuf",
+ "libdd-trace-semantics",
  "libdd-trace-utils",
  "libdd-types",
  "prost",
@@ -3661,17 +3654,16 @@ dependencies = [
 
 [[package]]
 name = "libdd-tuf"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f7e7c44ae16b25063087e576b0ec25b46ef3a84c8a2239ea85ef7685fd46fb6"
+checksum = "392234c9db598ab365fbab665165ec39ecd1780c65bbc8311b85fad835a37624"
 dependencies = [
  "chrono",
  "data-encoding",
  "derp",
  "futures-io",
  "futures-util",
- "http 0.2.12",
- "itoa 0.4.8",
+ "itoa",
  "log",
  "percent-encoding",
  "ring",
@@ -3679,20 +3671,20 @@ dependencies = [
  "serde_derive",
  "serde_json",
  "tempfile",
- "thiserror 1.0.69",
- "untrusted 0.7.1",
- "url",
+ "thiserror 2.0.18",
+ "untrusted",
 ]
 
 [[package]]
 name = "libdd-types"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "arc-swap",
+ "bytes",
  "const_format",
  "hex",
- "http 1.4.2",
+ "http",
  "proptest",
  "serde",
  "static_assertions",
@@ -3717,7 +3709,7 @@ dependencies = [
 
 [[package]]
 name = "libdd-weak-waker"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "futures",
  "futures-util",
@@ -3815,7 +3807,6 @@ version = "0.4.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 dependencies = [
- "serde_core",
  "value-bag",
 ]
 
@@ -4000,7 +3991,7 @@ dependencies = [
  "bytes",
  "encoding_rs",
  "futures-util",
- "http 1.4.2",
+ "http",
  "httparse",
  "memchr",
  "mime",
@@ -4069,13 +4060,13 @@ checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
 
 [[package]]
 name = "num-derive"
-version = "0.4.2"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed3955f1a9c7c0c15e092f9c887db08b1fc683305fdf6eb6684f22555355e202"
+checksum = "e4e98dc3b890f6c23a0f9d3d491a2823d0dea0fa656302a13dd225fa924112a8"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.118",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -5058,7 +5049,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "h2",
- "http 1.4.2",
+ "http",
  "http-body",
  "http-body-util",
  "hyper",
@@ -5097,7 +5088,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "hickory-resolver",
- "http 1.4.2",
+ "http",
  "http-body",
  "http-body-util",
  "hyper",
@@ -5159,7 +5150,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.15",
  "libc",
- "untrusted 0.9.0",
+ "untrusted",
  "windows-sys 0.52.0",
 ]
 
@@ -5310,7 +5301,7 @@ dependencies = [
  "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted 0.9.0",
+ "untrusted",
 ]
 
 [[package]]
@@ -5596,7 +5587,7 @@ version = "1.0.150"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
 dependencies = [
- "itoa 1.0.14",
+ "itoa",
  "memchr",
  "serde",
  "serde_core",
@@ -5650,7 +5641,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd"
 dependencies = [
  "form_urlencoded",
- "itoa 1.0.14",
+ "itoa",
  "ryu",
  "serde",
 ]
@@ -5957,7 +5948,7 @@ version = "2.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "835f51b9d7331b9d7fc48fc716c02306fa88c4a076b1573531910c91a525882d"
 dependencies = [
- "itoa 1.0.14",
+ "itoa",
  "ryu",
  "sval",
 ]
@@ -5968,7 +5959,7 @@ version = "2.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13cbfe3ef406ee2366e7e8ab3678426362085fa9eaedf28cb878a967159dced3"
 dependencies = [
- "itoa 1.0.14",
+ "itoa",
  "ryu",
  "sval",
 ]
@@ -6236,7 +6227,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743bd48c283afc0388f9b8827b976905fb217ad9e647fae3a379a9283c4def2c"
 dependencies = [
  "deranged",
- "itoa 1.0.14",
+ "itoa",
  "num-conv",
  "powerfmt",
  "serde_core",
@@ -6417,7 +6408,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "h2",
- "http 1.4.2",
+ "http",
  "http-body",
  "http-body-util",
  "hyper",
@@ -6498,7 +6489,7 @@ dependencies = [
  "bitflags",
  "bytes",
  "futures-util",
- "http 1.4.2",
+ "http",
  "http-body",
  "iri-string",
  "pin-project-lite",
@@ -6664,12 +6655,6 @@ checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
 name = "untrusted"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
-
-[[package]]
-name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
@@ -6770,7 +6755,7 @@ checksum = "9170e001f458781e92711d2ad666110f153e4e50bfd5cbd02db6547625714187"
 dependencies = [
  "float-cmp",
  "halfbrown",
- "itoa 1.0.14",
+ "itoa",
  "ryu",
 ]
 
@@ -7453,7 +7438,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33b729a08a9a6be689bbad3e2bf8015926db54b6622cc89c3a5f7dc174b9e918"
 dependencies = [
  "indexmap 2.12.1",
- "itoa 1.0.14",
+ "itoa",
  "libyaml-rs",
  "ryu",
  "serde",
