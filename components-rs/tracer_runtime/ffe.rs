@@ -1,4 +1,4 @@
-use datadog_ffe::cdn::{CdnConfig, CdnEndpoint, EndpointError};
+use datadog_ffe::cdn::{CdnConfig, CdnEndpoint, CdnProxy, EndpointError, InvalidConfig};
 use datadog_ffe::rules_based::{
     self as ffe, AssignmentReason, AssignmentValue, Attribute, Configuration, EvaluationContext,
     EvaluationError, ExpectedFlagType, Feature, FeatureValue, Str, UniversalFlagConfig,
@@ -194,6 +194,44 @@ pub enum FfeCdnConfigError {
     InvalidUrl,
 }
 
+/// Route CDN requests through the proxy the environment configures for the
+/// endpoint's scheme. libdatadog no longer reads these variables itself, so this
+/// keeps its former precedence: `HTTP(S)_PROXY`, then `ALL_PROXY`, uppercase
+/// names first, and `http` for a proxy without a scheme.
+///
+/// The sidecar rejects the whole subscription if the proxy is invalid, so a
+/// proxy that libdatadog cannot route through (e.g. SOCKS) is skipped instead.
+fn configure_proxy(config: &mut CdnConfig, env: impl Fn(&str) -> Option<String>) {
+    // Under CGI, the client controls HTTP_PROXY through the Proxy header (httpoxy).
+    if env("REQUEST_METHOD").is_some() {
+        return;
+    }
+    let first = |names: [&str; 2]| names.into_iter().find_map(&env).filter(|v| !v.is_empty());
+    let scheme_proxy = if config.endpoint.uri().scheme_str() == Some("https") {
+        ["HTTPS_PROXY", "https_proxy"]
+    } else {
+        ["HTTP_PROXY", "http_proxy"]
+    };
+    for names in [scheme_proxy, ["ALL_PROXY", "all_proxy"]] {
+        let Some(url) = first(names) else { continue };
+        let url = if url.contains("://") {
+            url
+        } else {
+            format!("http://{url}")
+        };
+        config.proxy = CdnProxy {
+            url: Some(url),
+            no_proxy: first(["NO_PROXY", "no_proxy"]),
+        };
+        if config.validate() != Err(InvalidConfig::Proxy) {
+            return;
+        }
+        // The value may contain credentials, so it is not logged.
+        debug!("Feature Flags: ignoring unsupported proxy URL in {}", names[0]);
+    }
+    config.proxy = CdnProxy::default();
+}
+
 /// A non-empty `base_url` is fetched as given and never receives the API key.
 /// Otherwise the managed endpoint of `site` is used, filtered to `env`.
 /// The intervals must already be within the ranges accepted by the sidecar.
@@ -226,14 +264,17 @@ pub extern "C" fn ddog_ffe_cdn_config_new(
         };
     })
     .ok()?;
-    Some(Box::new(FfeCdnConfig(CdnConfig {
+    let mut config = CdnConfig {
         endpoint,
         poll_interval: Duration::from_secs(poll_interval_secs.into()),
         request_timeout: Duration::from_secs(request_timeout_secs.into()),
         language: "php".to_string(),
         version: include_str!("../../VERSION").trim().into(),
         service: Some(service.to_utf8_lossy().into_owned()).filter(|s| !s.is_empty()),
-    })))
+        proxy: CdnProxy::default(),
+    };
+    configure_proxy(&mut config, |name| std::env::var(name).ok());
+    Some(Box::new(FfeCdnConfig(config)))
 }
 
 #[no_mangle]
@@ -660,6 +701,11 @@ fn result_from_assignment(assignment: Result<ffe::Assignment, EvaluationError>) 
                     AssignmentReason::TargetingMatch => REASON_TARGETING_MATCH,
                     AssignmentReason::Split => REASON_SPLIT,
                     AssignmentReason::Default => REASON_DEFAULT,
+                    // PHP has no UNKNOWN reason and already maps unrecognized ones to
+                    // DEFAULT. Only protobuf rules, which are not enabled here, yield it.
+                    AssignmentReason::Unknown => REASON_DEFAULT,
+                    // AssignmentReason is non-exhaustive.
+                    _ => REASON_DEFAULT,
                 },
                 error_code: ERROR_NONE,
                 serial_id: assignment.serial_id.unwrap_or(0),
@@ -763,6 +809,75 @@ mod tests {
         }
         for key in ["", "key\r\nInjected: value"] {
             assert!(ddog_ffe_evp_endpoint_new("datadoghq.com".into(), key.into()).is_none());
+        }
+    }
+
+    fn proxy_for(base_url: &str, env: &[(&str, &str)]) -> CdnProxy {
+        let mut config = CdnConfig {
+            endpoint: CdnEndpoint::custom(base_url).unwrap(),
+            poll_interval: Duration::from_secs(30),
+            request_timeout: Duration::from_secs(5),
+            language: "php".to_string(),
+            version: "1.0.0".to_string(),
+            service: None,
+            proxy: CdnProxy::default(),
+        };
+        configure_proxy(&mut config, |name| {
+            env.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        });
+        assert_eq!(config.validate(), Ok(()));
+        config.proxy
+    }
+
+    #[test]
+    fn cdn_proxy_follows_the_environment() {
+        let https = "https://cdn.example/config";
+        let http = "http://cdn.example/config";
+        let env = [
+            ("HTTPS_PROXY", "http://user:pass@secure:8080"),
+            ("http_proxy", "plain:3128"),
+            ("NO_PROXY", "internal.example"),
+        ];
+        let proxy = proxy_for(https, &env);
+        assert_eq!(proxy.url.as_deref(), Some("http://user:pass@secure:8080"));
+        assert_eq!(proxy.no_proxy.as_deref(), Some("internal.example"));
+        assert_eq!(
+            proxy_for(http, &env).url.as_deref(),
+            Some("http://plain:3128")
+        );
+
+        // An unusable scheme-specific proxy falls back to ALL_PROXY.
+        let env = [
+            ("HTTPS_PROXY", "socks5://socks:1080"),
+            ("ALL_PROXY", "http://all:8080"),
+        ];
+        assert_eq!(
+            proxy_for(https, &env).url.as_deref(),
+            Some("http://all:8080")
+        );
+    }
+
+    #[test]
+    fn cdn_proxy_is_unset_without_a_usable_proxy() {
+        let environments: [&[(&str, &str)]; 6] = [
+            &[],
+            &[("NO_PROXY", "internal.example")],
+            &[("HTTPS_PROXY", "")],
+            &[("HTTPS_PROXY", "socks5://socks:1080")],
+            &[("HTTPS_PROXY", "http://user@proxy:8080")],
+            &[
+                ("HTTPS_PROXY", "http://proxy:8080"),
+                ("REQUEST_METHOD", "GET"),
+            ],
+        ];
+        for env in environments {
+            assert_eq!(
+                proxy_for("https://cdn.example/config", env),
+                CdnProxy::default(),
+                "{env:?}"
+            );
         }
     }
 
