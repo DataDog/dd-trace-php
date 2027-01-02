@@ -26,7 +26,6 @@ class PHPRedisTest extends IntegrationTestCase
     private $port = 6379;
     private $portSecondInstance = '6380';
 
-    /** Redis */
     private $redis;
     private $redisSecondInstance;
     public function ddSetUp()

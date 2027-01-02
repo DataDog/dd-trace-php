@@ -6,7 +6,6 @@ use DDTrace\Data\SpanContext as SpanContextData;
 use DDTrace\Contracts\Span as SpanInterface;
 
 /**
- * Class Span
  * @property string $operationName
  * @property string $resource
  * @property string $service

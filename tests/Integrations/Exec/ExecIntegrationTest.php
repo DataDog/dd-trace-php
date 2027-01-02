@@ -786,7 +786,6 @@ class ExecIntegrationTest extends IntegrationTestCase
     }
 
     /**
-     * Wait for a process to exit.
      * @param $h resource a proc_open handle
      * @return void
      */
